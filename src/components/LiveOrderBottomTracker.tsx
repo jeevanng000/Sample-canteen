@@ -21,7 +21,7 @@ const DELIVERY_STAGES = [
 export const LiveOrderBottomTracker: React.FC<LiveOrderBottomTrackerProps> = ({
   onOpenOrders,
 }) => {
-  const { myOrders, settings, stepActiveOrderDemoStage } = useCanteen();
+  const { myOrders, settings, stepActiveOrderDemoStage, syncStatus } = useCanteen();
   const [showBillModal, setShowBillModal] = useState(false);
 
   // Pick the most recent active order (placed, preparing, or ready)
@@ -91,7 +91,7 @@ export const LiveOrderBottomTracker: React.FC<LiveOrderBottomTrackerProps> = ({
                 <span>{isKitchenAccepted ? 'GST Token Bill' : 'Token Slip'}</span>
               </button>
 
-              {settings.testMode && (
+              {settings.testMode && syncStatus === 'demo' && (
                 <button
                   type="button"
                   onClick={() => stepActiveOrderDemoStage(activeOrder.id)}

@@ -1,9 +1,10 @@
+import 'dotenv/config';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
-import path from 'path';
+import path from 'node:path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
-import {canteenServerVitePlugin} from './src/server/canteenServerPlugin';
+import {canteenServerVitePlugin} from './src/server/canteenServerPlugin.ts';
 
 export default defineConfig(() => {
   return {
@@ -16,8 +17,8 @@ export default defineConfig(() => {
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: '/',
-          name: 'Monien Campus Canteen',
-          short_name: 'Monien',
+          name: 'Saptien · SAPTHAGIRI NPS UNIVERSITY',
+          short_name: 'Saptien',
           description: 'Mobile-first college campus canteen pre-ordering PWA with live slot capacity, rush meter, quiet-slot discounts, kitchen queue, and Cashfree reconciliation.',
           theme_color: '#0f172a',
           background_color: '#f8fafc',
@@ -61,13 +62,17 @@ export default defineConfig(() => {
     appType: 'spa' as const,
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(import.meta.dirname, '.'),
       },
     },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',
+      // Accept preview/sandbox hosts (e.g. *.e2b.app, LAN IPs) so the app can be
+      // opened from any device on the network — required for multi-phone testing.
+      allowedHosts: true as const,
+      host: true,
       // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
     },

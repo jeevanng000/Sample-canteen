@@ -93,7 +93,7 @@ service cloud.firestore {
         data.dateStr is string && data.dateStr.size() >= 8 && data.dateStr.size() <= 16 &&
         data.timeStr is string && data.timeStr.size() >= 4 && data.timeStr.size() <= 10 &&
         data.bookedCount is number && data.bookedCount >= 0 &&
-        data.capacity is number && data.capacity >= 1 &&
+        data.capacity is number && data.capacity >= 1 && data.capacity <= 100 &&
         data.bookedCount <= data.capacity;
     }
 
@@ -139,7 +139,25 @@ service cloud.firestore {
         data.refundStatus in ['none', 'processing', 'processed', 'failed'] &&
         data.maxPrepTimeMinutes is number && data.maxPrepTimeMinutes >= 1 &&
         data.createdAtMs is number &&
-        data.updatedAtMs is number;
+        data.updatedAtMs is number &&
+        // Money invariants: the client cannot claim a total that does not match
+        // subtotal − discount, and the discount is bounded by the settings cap.
+        data.totalAmount == data.subtotal - data.discount &&
+        data.discount <= 500 &&
+        data.tokenNumber <= 99999 &&
+        // Line items must be well-formed (bounded price/quantity per item).
+        data.items.all(i,
+          i.itemId is string && i.itemId.size() <= 128 &&
+          i.name is string && i.name.size() <= 160 &&
+          i.price is number && i.price >= 1 && i.price <= 5000 &&
+          i.quantity is number && i.quantity >= 1 && i.quantity <= 9 &&
+          i.isVeg is bool &&
+          i.prepTimeMinutes is number && i.prepTimeMinutes >= 1 && i.prepTimeMinutes <= 120
+        ) &&
+        // Optional keys, when present, must be well-formed.
+        (!('refundId' in data) || (data.refundId is string && data.refundId.size() <= 128)) &&
+        (!('refundReason' in data) || (data.refundReason is string && data.refundReason.size() <= 400)) &&
+        (!('readyAtMs' in data) || data.readyAtMs is number);
     }
 
     // 1. User Profiles: Each user can read only their own profile and cannot edit the role field; only admin can change roles.
@@ -188,10 +206,25 @@ service cloud.firestore {
     match /slots/{slotId} {
       allow get: if isSignedIn() && isValidId(slotId);
       allow list: if isSignedIn() && resource.data.capacity >= 1;
-      allow create: if isSignedIn() && isValidId(slotId) && isValidSlotBooking(incoming());
+      // A slot may only be created with at most one seat already taken (the
+      // customer's own booking, written in the same transaction).
+      allow create: if isSignedIn() && isValidId(slotId) && isValidSlotBooking(incoming()) &&
+        incoming().bookedCount <= 1;
+      // Seats move by exactly one per order/transaction (booking, cancelling,
+      // releasing). Capacity edits are admin-only; staff can adjust capacity.
       allow update: if isSignedIn() && isValidId(slotId) && isValidSlotBooking(incoming()) &&
         incoming().slotId == existing().slotId &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['bookedCount', 'capacity', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['bookedCount', 'capacity', 'updatedAt']) &&
+        (
+          isAdmin() ||
+          (
+            !incoming().diff(existing()).affectedKeys().hasAny(['capacity']) &&
+            (
+              incoming().bookedCount == existing().bookedCount + 1 ||
+              incoming().bookedCount == existing().bookedCount - 1
+            )
+          )
+        );
       allow delete: if isAdmin() && isValidId(slotId);
     }
 
@@ -199,7 +232,9 @@ service cloud.firestore {
     match /counters/{dateStr} {
       allow get: if isSignedIn() && isValidId(dateStr);
       allow list: if isSignedIn() && resource.data.lastToken >= 100;
-      allow create: if isSignedIn() && isValidId(dateStr) && isValidDailyCounter(incoming());
+      // A new daily counter always starts at token 101 (never arbitrary values).
+      allow create: if isSignedIn() && isValidId(dateStr) && isValidDailyCounter(incoming()) &&
+        incoming().lastToken == 101;
       allow update: if isSignedIn() && isValidId(dateStr) && isValidDailyCounter(incoming()) &&
         incoming().dateStr == existing().dateStr &&
         incoming().lastToken == existing().lastToken + 1 &&

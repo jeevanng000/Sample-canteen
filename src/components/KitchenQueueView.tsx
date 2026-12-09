@@ -140,22 +140,38 @@ export const KitchenQueueView: React.FC = () => {
   };
 
   const handleReject = async (orderId: string, tokenNumber: number) => {
-    await rejectKitchenOrderWithRefund(
-      orderId,
-      'Rejected by kitchen — automatic Cashfree refund issued'
-    );
-    setFeedbackBanner(
-      `Order #${tokenNumber} rejected. Server-side Cashfree refund processed automatically.`
-    );
+    try {
+      const refund = await rejectKitchenOrderWithRefund(
+        orderId,
+        'Rejected by kitchen — automatic Cashfree refund issued'
+      );
+      if (refund?.refundStatus === 'processed') {
+        setFeedbackBanner(
+          `Order #${tokenNumber} rejected. Refund ${refund.refundId} processed automatically.`
+        );
+      } else if (refund) {
+        setFeedbackBanner(
+          `Order #${tokenNumber} rejected — the refund FAILED (${refund.refundReason}). Please retry it from the counter.`
+        );
+      }
+    } catch (err) {
+      setFeedbackBanner(err instanceof Error ? err.message : 'Could not reject the order.');
+    }
   };
 
   const handleStockToggle = async (itemId: string, itemName: string, nextAvailable: boolean) => {
-    await toggleMenuItemAvailability(itemId, nextAvailable);
-    setFeedbackBanner(
-      nextAvailable
-        ? `${itemName} marked back in stock.`
-        : `${itemName} marked Sold Out. Any unstarted 'placed' orders with this item were automatically refunded via Cashfree.`
-    );
+    try {
+      await toggleMenuItemAvailability(itemId, nextAvailable);
+      setFeedbackBanner(
+        nextAvailable
+          ? `${itemName} marked back in stock.`
+          : `${itemName} marked Sold Out. Any unstarted 'placed' orders with this item were automatically refunded via Cashfree.`
+      );
+    } catch (err) {
+      setFeedbackBanner(
+        err instanceof Error ? err.message : `Could not update ${itemName} stock.`
+      );
+    }
   };
 
   const handleRateWindowChange = async (windowMinutes: RateLimitWindowMinutes) => {
@@ -196,12 +212,12 @@ export const KitchenQueueView: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {orders.length > 0 && (
+          {orders.length > 0 && currentUser?.role === 'admin' && (
             <button
               type="button"
               onClick={async () => {
-                await clearAllOrders();
-                setFeedbackBanner('Cleared all orders — Kitchen queue reset to 0 orders.');
+                const res = await clearAllOrders();
+                setFeedbackBanner(res.message);
               }}
               className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
@@ -730,7 +746,13 @@ export const KitchenQueueView: React.FC = () => {
                           </button>
                           <button
                             type="button"
-                            onClick={() => simulateOrderAgedReadyForNoShow(order.id)}
+                            onClick={() => {
+                              simulateOrderAgedReadyForNoShow(order.id).catch((err) =>
+                                setFeedbackBanner(
+                                  err instanceof Error ? err.message : 'Could not mark no-show.'
+                                )
+                              );
+                            }}
                             className="flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
                           >
                             <Clock className="h-4 w-4 text-amber-600" />

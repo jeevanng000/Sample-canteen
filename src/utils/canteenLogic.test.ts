@@ -790,3 +790,71 @@ test('Classroom Student-Only QR URL locks portal routing strictly to Student Ord
   assert.equal(matrix[0][matrix.length - 1], true);
   assert.equal(matrix[matrix.length - 1][0], true);
 });
+
+test('computeAuthoritativeOrderSnapshot caps discount and clamps snapshot bounds to the security rules', async () => {
+  const { computeAuthoritativeOrderSnapshot } = await import('./canteenLogic');
+  const menu = [
+    {
+      id: 'm1',
+      name: 'Masala Dosa',
+      price: 60,
+      category: 'South Indian',
+      isVeg: true,
+      available: true,
+      prepTimeMinutes: 8,
+    },
+    {
+      id: 'm2',
+      name: 'Filter Coffee',
+      price: 25,
+      category: 'Beverages',
+      isVeg: true,
+      available: true,
+      prepTimeMinutes: 3,
+    },
+  ] as unknown as MenuItem[];
+
+  // Absurd server discount is capped: payable total never drops below ₹1.
+  const snapshot = computeAuthoritativeOrderSnapshot({ m1: 1, m2: 2 }, menu, 100000);
+  assert.equal(snapshot.subtotal, 110);
+  assert.equal(snapshot.discount, 109);
+  assert.equal(snapshot.totalAmount, 1);
+  assert.equal(snapshot.discount, snapshot.subtotal - snapshot.totalAmount);
+
+  // Normal quiet-slot discount passes through untouched.
+  const quiet = computeAuthoritativeOrderSnapshot({ m1: 1, m2: 2 }, menu, 10);
+  assert.equal(quiet.discount, 10);
+  assert.equal(quiet.totalAmount, 100);
+
+  // Quantity is capped at 9 per line item, sold-out lines are skipped.
+  const capped = computeAuthoritativeOrderSnapshot({ m1: 50, m2: 1 }, menu, 0);
+  assert.equal(capped.items.find((i) => i.itemId === 'm1')!.quantity, 9);
+});
+
+test('describeFirebaseAuthError turns Firebase codes into actionable messages', async () => {
+  const { describeFirebaseAuthError } = await import('./canteenLogic');
+
+  // Anti-enumeration: an unknown email must not reveal that the account is
+  // missing — it returns the same message as a wrong password.
+  const notFound = describeFirebaseAuthError({ code: 'auth/user-not-found' });
+  assert.match(notFound, /Incorrect email or password/i);
+
+  const wrong = describeFirebaseAuthError({ code: 'auth/wrong-password' });
+  assert.match(wrong, /password/i);
+
+  const invalidCred = describeFirebaseAuthError({ code: 'auth/invalid-credential' });
+  assert.match(invalidCred, /password/i);
+
+  const used = describeFirebaseAuthError({ code: 'auth/email-already-in-use' });
+  assert.match(used, /already/i);
+
+  const network = describeFirebaseAuthError({ code: 'auth/network-request-failed' });
+  assert.match(network, /connection/i);
+
+  // Unknown codes fall back to the plain error message, never an empty string.
+  const unknown = describeFirebaseAuthError(new Error('Something specific happened'));
+  assert.equal(unknown, 'Something specific happened');
+
+  const blank = describeFirebaseAuthError(undefined);
+  assert.ok(blank.length > 0);
+});

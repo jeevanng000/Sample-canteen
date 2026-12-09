@@ -22,8 +22,6 @@ import {
   buildCustomerDirectoryDetails,
   buildPortalShareUrl,
   computeCategorySalesBreakdown,
-  DEFAULT_ADMIN_CREDENTIALS,
-  DEFAULT_KITCHEN_CREDENTIALS,
   formatTime12Hour,
   type MenuItem,
   type ReconciliationRow,
@@ -80,7 +78,6 @@ export const AdminDashboardView: React.FC = () => {
   const [staffFullName, setStaffFullName] = useState('');
   const [staffEmail, setStaffEmail] = useState('');
   const [staffUniqueId, setStaffUniqueId] = useState('');
-  const [staffPassword, setStaffPassword] = useState('');
   const [staffRole, setStaffRole] = useState<'kitchen' | 'admin'>('kitchen');
   const [customerSearch, setCustomerSearch] = useState('');
 
@@ -94,7 +91,8 @@ export const AdminDashboardView: React.FC = () => {
     cfTotalCaptured: number;
   } | null>(null);
   const [reconcileLoading, setReconcileLoading] = useState(false);
-  const [simulateDiscrepancies, setSimulateDiscrepancies] = useState(true);
+  const [simulateDiscrepancies, setSimulateDiscrepancies] = useState(false);
+  const [clearOrdersMessage, setClearOrdersMessage] = useState<string | null>(null);
   const [reconcileFilter, setReconcileFilter] = useState<'all' | 'matched' | 'mismatch'>('all');
   const [reconcileSearch, setReconcileSearch] = useState('');
   const [selectedDayIdx, setSelectedDayIdx] = useState<number>(LAST_7_DAYS_SALES_SEED.length - 1);
@@ -265,7 +263,6 @@ export const AdminDashboardView: React.FC = () => {
       fullName: staffFullName,
       email: staffEmail,
       staffId: staffUniqueId,
-      password: staffPassword,
       role: staffRole,
     });
     setRoleMessage(res.message);
@@ -273,7 +270,6 @@ export const AdminDashboardView: React.FC = () => {
       setStaffFullName('');
       setStaffEmail('');
       setStaffUniqueId('');
-      setStaffPassword('');
     }
   };
 
@@ -1037,13 +1033,21 @@ export const AdminDashboardView: React.FC = () => {
               </div>
 
               {orders.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => void clearAllOrders()}
-                  className="rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-bold text-red-700 hover:bg-red-50 cursor-pointer"
-                >
-                  Clear All Kitchen Orders (0)
-                </button>
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await clearAllOrders();
+                      setClearOrdersMessage(res.message);
+                    }}
+                    className="rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-bold text-red-700 hover:bg-red-50 cursor-pointer"
+                  >
+                    Clear All Kitchen Orders ({orders.length})
+                  </button>
+                  {clearOrdersMessage && (
+                    <span className="text-xs font-medium text-slate-600">{clearOrdersMessage}</span>
+                  )}
+                </div>
               )}
             </div>
           </div>
@@ -1058,10 +1062,10 @@ export const AdminDashboardView: React.FC = () => {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="font-display text-base font-bold text-slate-900">
-                  3 Separate Website Links &amp; Unique Staff Credentials
+                  3 Separate Website Links &amp; Staff Access
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Share each dedicated URL with the corresponding campus group. Kitchen and Admin portals require unique ID + Password login.
+                  Share each dedicated URL with the corresponding campus group. Kitchen and Admin portals sign in with the member's campus email + password (promote staff under the Roles tab).
                 </p>
               </div>
             </div>
@@ -1105,13 +1109,11 @@ export const AdminDashboardView: React.FC = () => {
                   <p className="mt-1.5 break-all font-mono text-xs font-semibold text-slate-900">
                     {buildPortalShareUrl(PUBLIC_ORIGIN, 'kitchen')}
                   </p>
-                  <div className="mt-2 space-y-0.5 font-mono text-[11px] text-slate-700">
+                  <div className="mt-2 space-y-0.5 text-[11px] text-slate-700">
                     <p>
-                      Unique Kitchen ID: <strong>{DEFAULT_KITCHEN_CREDENTIALS.uniqueId}</strong>
+                      Sign in with <strong className="font-mono">staff email + password</strong>
                     </p>
-                    <p>
-                      Kitchen Password: <strong>{DEFAULT_KITCHEN_CREDENTIALS.password}</strong>
-                    </p>
+                    <p className="text-slate-500">Promote staff from the Roles tab</p>
                   </div>
                 </div>
                 <button
@@ -1136,13 +1138,11 @@ export const AdminDashboardView: React.FC = () => {
                   <p className="mt-1.5 break-all font-mono text-xs font-semibold text-slate-900">
                     {buildPortalShareUrl(PUBLIC_ORIGIN, 'admin')}
                   </p>
-                  <div className="mt-2 space-y-0.5 font-mono text-[11px] text-slate-700">
+                  <div className="mt-2 space-y-0.5 text-[11px] text-slate-700">
                     <p>
-                      Unique Admin ID: <strong>{DEFAULT_ADMIN_CREDENTIALS.uniqueId}</strong>
+                      Sign in with <strong className="font-mono">admin email + password</strong>
                     </p>
-                    <p>
-                      Admin Password: <strong>{DEFAULT_ADMIN_CREDENTIALS.password}</strong>
-                    </p>
+                    <p className="text-slate-500">Restricted to authorized administrators</p>
                   </div>
                 </div>
                 <button
@@ -1177,7 +1177,8 @@ export const AdminDashboardView: React.FC = () => {
                 </h2>
               </div>
               <p className="mt-1 text-xs text-slate-500">
-                Create a new Kitchen or Admin account with its own unique Staff/Admin ID and password
+                Grant Kitchen or Admin access to an existing Saptien account by email — staff keep
+                their own password (they sign up once on the Ordering website first)
               </p>
 
               <form onSubmit={handleAddStaffSubmit} className="mt-4 space-y-3.5">
@@ -1211,35 +1212,19 @@ export const AdminDashboardView: React.FC = () => {
                   />
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label htmlFor="staff-id" className="block text-xs font-semibold text-slate-700">
-                      Unique Staff / Admin ID
-                    </label>
-                    <input
-                      id="staff-id"
-                      type="text"
-                      required
-                      value={staffUniqueId}
-                      onChange={(e) => setStaffUniqueId(e.target.value)}
-                      placeholder="SAP-KIT-102"
-                      className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-300 px-3.5 py-2 font-mono text-xs text-slate-900"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="staff-pass" className="block text-xs font-semibold text-slate-700">
-                      Unique Password
-                    </label>
-                    <input
-                      id="staff-pass"
-                      type="text"
-                      required
-                      value={staffPassword}
-                      onChange={(e) => setStaffPassword(e.target.value)}
-                      placeholder="KitchenPass@2026"
-                      className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-300 px-3.5 py-2 font-mono text-xs text-slate-900"
-                    />
-                  </div>
+                <div>
+                  <label htmlFor="staff-id" className="block text-xs font-semibold text-slate-700">
+                    Unique Staff / Admin ID
+                  </label>
+                  <input
+                    id="staff-id"
+                    type="text"
+                    required
+                    value={staffUniqueId}
+                    onChange={(e) => setStaffUniqueId(e.target.value)}
+                    placeholder="SAP-KIT-102"
+                    className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-300 px-3.5 py-2 font-mono text-xs text-slate-900"
+                  />
                 </div>
 
                 <div>
@@ -1341,21 +1326,19 @@ export const AdminDashboardView: React.FC = () => {
                               {u.role}
                             </span>
                           </div>
-                          <p className="font-mono text-slate-500">
-                            {u.email}
-                            {u.accessPassword ? ` · Pass: ${u.accessPassword}` : ''}
-                          </p>
+                          <p className="font-mono text-slate-500">{u.email}</p>
                         </div>
 
                         <div className="flex items-center gap-2">
                           <button
                             type="button"
-                            onClick={() =>
-                              updateUserRoleByEmail(
+                            onClick={async () => {
+                              const res = await updateUserRoleByEmail(
                                 u.email,
                                 u.role === 'kitchen' ? 'admin' : 'kitchen'
-                              )
-                            }
+                              );
+                              setRoleMessage(res.message);
+                            }}
                             className="min-h-[36px] rounded-xl border border-slate-200 px-3 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
                           >
                             Switch to {u.role === 'kitchen' ? 'Admin' : 'Kitchen'}

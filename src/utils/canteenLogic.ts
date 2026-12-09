@@ -172,6 +172,58 @@ export function isValidCollegeEmail(email: string): boolean {
   );
 }
 
+/**
+ * Maps Firebase Authentication error codes to friendly, actionable messages.
+ * Keeping this pure makes it unit-testable and keeps the Auth screen free of
+ * raw Firebase error strings (e.g. "Firebase: Error (auth/operation-not-allowed).").
+ */
+export function describeFirebaseAuthError(error: unknown): string {
+  let rawCode = '';
+  let rawMessage = '';
+  if (typeof error === 'string') {
+    rawCode = error;
+  } else if (error && typeof error === 'object') {
+    const candidate = error as { code?: unknown; message?: unknown };
+    rawCode = typeof candidate.code === 'string' ? candidate.code : '';
+    rawMessage = typeof candidate.message === 'string' ? candidate.message : '';
+  }
+  const normalized = rawCode.trim().toLowerCase();
+  switch (normalized) {
+    case 'auth/operation-not-allowed':
+      return 'Email & password sign-in is not enabled for this app yet. In the Firebase Console open Authentication → Sign-in method and enable “Email/Password”, then reload this page.';
+    case 'auth/unauthorized-domain':
+      return 'This website’s domain is not authorized. In the Firebase Console open Authentication → Settings → Authorized domains, add it, then reload.';
+    case 'auth/invalid-email':
+      return 'That does not look like a valid email address. Please check and try again.';
+    case 'auth/missing-password':
+      return 'Please enter your password.';
+    case 'auth/weak-password':
+      return 'Please choose a stronger password (at least 6 characters).';
+    case 'auth/email-already-in-use':
+      return 'An account already exists for this email. Switch to “Log In” instead.';
+    case 'auth/wrong-password':
+    case 'auth/invalid-credential':
+    case 'auth/user-not-found':
+    case 'auth/user-mismatch':
+      return 'Incorrect email or password. Please try again.';
+    case 'auth/too-many-requests':
+      return 'Too many attempts. Please wait a minute and try again.';
+    case 'auth/network-request-failed':
+      return 'Network error — check your connection and try again.';
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return 'Google sign-in was cancelled before it finished.';
+    case 'auth/popup-blocked':
+      return 'Your browser blocked the Google sign-in popup. Allow popups for this site and try again.';
+    case 'auth/requires-recent-login':
+      return 'For security, please sign in again to continue.';
+    case '':
+      return rawMessage.trim() || 'Something went wrong signing in. Please try again.';
+    default:
+      return rawMessage.trim() || `Sign-in failed (${normalized}). Please try again.`;
+  }
+}
+
 export function getTodayDateStr(now: Date = new Date()): string {
   const year = now.getFullYear();
   const month = String(now.getMonth() + 1).padStart(2, '0');
@@ -374,11 +426,16 @@ export function computeAuthoritativeOrderSnapshot(
     }
     items.push({
       itemId: menuItem.id,
-      name: menuItem.name,
-      price: Number(menuItem.price),
+      // Snapshot values are clamped to the same bounds the security rules
+      // enforce, so a malformed menu doc can never block a real order.
+      name: String(menuItem.name).slice(0, 160),
+      price: Math.min(5000, Math.max(1, Math.round(Number(menuItem.price) || 0))),
       quantity: qty,
       isVeg: Boolean(menuItem.isVeg),
-      prepTimeMinutes: Math.max(1, Number(menuItem.prepTimeMinutes) || 10),
+      prepTimeMinutes: Math.min(
+        120,
+        Math.max(1, Math.round(Number(menuItem.prepTimeMinutes) || 10))
+      ),
     });
   }
 
@@ -387,9 +444,13 @@ export function computeAuthoritativeOrderSnapshot(
     (max, item) => Math.max(max, item.prepTimeMinutes),
     0
   );
+  // Discount is capped by the subtotal, the configured quiet-slot ceiling (500)
+  // and a ₹1 floor on the payable total — exactly what the rules validate.
   const safeDiscount =
-    subtotal > 0 ? Math.min(subtotal - 1, Math.max(0, Number(serverDiscount) || 0)) : 0;
-  const totalAmount = Math.max(0, subtotal - safeDiscount);
+    subtotal > 1
+      ? Math.min(subtotal - 1, 500, Math.max(0, Number(serverDiscount) || 0))
+      : 0;
+  const totalAmount = subtotal - safeDiscount;
 
   return {
     items,
@@ -1239,8 +1300,9 @@ export function buildCustomerDirectoryDetails(
  * Keeping `PROTOTYPE_UNIFIED_MODE = true` surfaces the unified 3-Website Prototype Dock
  * so evaluators can switch between Student Ordering (/), Kitchen KDS (/?portal=kitchen),
  * and Admin & Payment Console (/?portal=admin) inside one shell.
- * Set `PROTOTYPE_UNIFIED_MODE = false` (or `VITE_SEPARATE_PORTALS=true`) in production
- * to deploy the 3 websites as strictly isolated standalone applications.
+ * Set `PROTOTYPE_UNIFIED_MODE = false` in production to deploy the 3 websites as
+ * strictly isolated standalone applications (the dock disappears; each portal is
+ * reached through its own URL only).
  */
 export const PROTOTYPE_UNIFIED_MODE = true;
 

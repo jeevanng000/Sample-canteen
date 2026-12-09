@@ -45,6 +45,7 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
     cancelCustomerOrder,
     orderAgainFromPastOrder,
     stepActiveOrderDemoStage,
+    syncStatus,
     pushPermission,
     pushAlertsEnabled,
     enableBrowserPushNotifications,
@@ -102,9 +103,13 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
     setCancellingId(order.id);
     setActionFeedback(null);
     try {
-      await cancelCustomerOrder(order.id);
+      const refund = await cancelCustomerOrder(order.id);
       setActionFeedback(
-        `Token #${order.tokenNumber} cancelled. Automatic Cashfree refund of ₹${order.totalAmount} processed.`
+        refund?.refundStatus === 'processed'
+          ? `Token #${order.tokenNumber} cancelled${
+              refund.refundId ? ` · refund ${refund.refundId}` : ''
+            } of ₹${order.totalAmount} processed.`
+          : `Token #${order.tokenNumber} cancelled. The refund could not be completed automatically — please show your token at the counter.`
       );
     } catch (err: unknown) {
       setActionFeedback(err instanceof Error ? err.message : 'Could not cancel order.');
@@ -650,6 +655,7 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
                     )}
 
                     {settings.testMode &&
+                      syncStatus === 'demo' &&
                       (order.status === 'placed' ||
                         order.status === 'preparing' ||
                         order.status === 'ready') && (

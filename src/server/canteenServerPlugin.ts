@@ -5,7 +5,7 @@ import {
   reconcileOrdersWithCashfree,
   type CanteenOrder,
   type CashfreePaymentRecord,
-} from '../utils/canteenLogic';
+} from '../utils/canteenLogic.ts';
 
 // Server-side in-memory Cashfree settlement ledger (persisted while server runs)
 const cashfreeLedger = new Map<string, CashfreePaymentRecord>();
@@ -13,10 +13,14 @@ const cashfreeLedger = new Map<string, CashfreePaymentRecord>();
 function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
     let raw = '';
+    let settled = false;
     req.on('data', (chunk) => {
+      if (settled) return;
       raw += chunk;
       if (raw.length > 1_000_000) {
+        settled = true;
         reject(new Error('Payload too large'));
+        req.destroy();
       }
     });
     req.on('end', () => {
@@ -40,6 +44,35 @@ function sendJson(res: ServerResponse, statusCode: number, data: unknown) {
   res.end(JSON.stringify(data));
 }
 
+const ORDER_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+
+/**
+ * Trust check for the payment endpoints:
+ * 1) Browser requests must come from our own origin — this blocks cross-site
+ *    form posts (CSRF) from malicious websites trying to trigger refunds.
+ * 2) Non-browser clients (no Origin header) must present the shared bearer
+ *    token when CANTEEN_API_TOKEN is configured. Set CANTEEN_API_TOKEN before
+ *    enabling live Cashfree credentials; while unset the API stays open for
+ *    local prototype use.
+ */
+function isTrustedApiRequest(req: IncomingMessage): boolean {
+  const origin = req.headers.origin;
+  if (origin) {
+    const host = req.headers.host || '';
+    const appUrl = (process.env.APP_URL || '').replace(/\/$/, '');
+    return (
+      origin === `https://${host}` ||
+      origin === `http://${host}` ||
+      (appUrl.length > 0 && origin === appUrl)
+    );
+  }
+  const expectedToken = process.env.CANTEEN_API_TOKEN || '';
+  if (expectedToken) {
+    return (req.headers.authorization || '') === `Bearer ${expectedToken}`;
+  }
+  return true;
+}
+
 export async function handleCanteenApiRequest(
   req: IncomingMessage,
   res: ServerResponse
@@ -47,6 +80,11 @@ export async function handleCanteenApiRequest(
   const url = req.url || '';
   if (!url.startsWith('/api/')) {
     return false;
+  }
+
+  if (req.method === 'POST' && !isTrustedApiRequest(req)) {
+    sendJson(res, 403, { error: 'Forbidden: requests must originate from the Saptien app.' });
+    return true;
   }
 
   try {
@@ -87,18 +125,25 @@ export async function handleCanteenApiRequest(
       const customerEmail = String(body.customerEmail || 'student@college.edu');
       const capturedAmount = Number(body.capturedAmount || 0);
 
-      if (orderId) {
-        cashfreeLedger.set(orderId, {
-          cfPaymentId,
-          orderId,
-          tokenNumber,
-          customerEmail,
-          capturedAmount,
-          paymentStatus: 'SUCCESS',
-          refundedAmount: 0,
-          capturedAt: new Date().toISOString(),
-        });
+      if (!ORDER_ID_PATTERN.test(orderId)) {
+        sendJson(res, 400, { error: 'orderId is missing or malformed' });
+        return true;
       }
+      if (!Number.isFinite(capturedAmount) || capturedAmount < 0) {
+        sendJson(res, 400, { error: 'capturedAmount must be a non-negative number' });
+        return true;
+      }
+
+      cashfreeLedger.set(orderId, {
+        cfPaymentId,
+        orderId,
+        tokenNumber,
+        customerEmail,
+        capturedAmount,
+        paymentStatus: 'SUCCESS',
+        refundedAmount: 0,
+        capturedAt: new Date().toISOString(),
+      });
 
       sendJson(res, 200, {
         recorded: true,
@@ -115,8 +160,12 @@ export async function handleCanteenApiRequest(
       const refundAmount = Number(body.refundAmount || 0);
       const reason = String(body.reason || 'Order cancelled / rejected');
 
-      if (!orderId) {
-        sendJson(res, 400, { error: 'orderId is required for Cashfree refund' });
+      if (!ORDER_ID_PATTERN.test(orderId)) {
+        sendJson(res, 400, { error: 'orderId is missing or malformed' });
+        return true;
+      }
+      if (!Number.isFinite(refundAmount) || refundAmount <= 0) {
+        sendJson(res, 400, { error: 'refundAmount must be greater than 0' });
         return true;
       }
 
@@ -128,15 +177,17 @@ export async function handleCanteenApiRequest(
         secretKey !== 'TEST_CASHFREE_SECRET_KEY';
 
       const refundId = `cf_rfnd_${orderId.slice(-6)}_${Date.now().toString().slice(-5)}`;
-      let gatewayMode: 'cashfree_api' | 'sandbox_test_ledger' = 'sandbox_test_ledger';
 
       if (hasLiveCredentials) {
+        // Live/sandbox gateway mode: a refund that the gateway rejects or that
+        // cannot be reached is reported as FAILED — never as "processed".
         const baseUrl =
           process.env.CASHFREE_ENV === 'PRODUCTION'
             ? 'https://api.cashfree.com'
             : 'https://sandbox.cashfree.com';
+        let cfRes: Response;
         try {
-          const cfRes = await fetch(`${baseUrl}/pg/orders/${encodeURIComponent(orderId)}/refunds`, {
+          cfRes = await fetch(`${baseUrl}/pg/orders/${encodeURIComponent(orderId)}/refunds`, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -150,15 +201,28 @@ export async function handleCanteenApiRequest(
               refund_note: reason,
             }),
           });
-          if (cfRes.ok) {
-            gatewayMode = 'cashfree_api';
-          }
-        } catch {
-          // Fallback to sandbox test ledger if sandbox network is unreachable
-          gatewayMode = 'sandbox_test_ledger';
+        } catch (err) {
+          console.error('Cashfree refund request failed:', err);
+          sendJson(res, 502, {
+            refundStatus: 'failed',
+            refundId,
+            error: 'Cashfree gateway is unreachable — the refund was NOT issued. Please retry.',
+          });
+          return true;
+        }
+        if (!cfRes.ok) {
+          const detail = await cfRes.text().catch(() => '');
+          console.error(`Cashfree refund rejected (HTTP ${cfRes.status}):`, detail.slice(0, 300));
+          sendJson(res, 502, {
+            refundStatus: 'failed',
+            refundId,
+            error: `Cashfree rejected the refund (HTTP ${cfRes.status}) — the refund was NOT issued.`,
+          });
+          return true;
         }
       }
 
+      // Record the refund in the settlement ledger (both modes).
       const existing = cashfreeLedger.get(orderId);
       if (existing) {
         existing.paymentStatus = 'REFUNDED';
@@ -183,7 +247,7 @@ export async function handleCanteenApiRequest(
         refundId,
         refundAmount,
         reason,
-        gatewayMode,
+        gatewayMode: hasLiveCredentials ? 'cashfree_api' : 'sandbox_test_ledger',
         processedAt: new Date().toISOString(),
       });
       return true;
@@ -193,7 +257,9 @@ export async function handleCanteenApiRequest(
     if (url === '/api/cashfree/reconcile' && req.method === 'POST') {
       const body = await readJsonBody(req);
       const dbOrders = (Array.isArray(body.dbOrders) ? body.dbOrders : []) as CanteenOrder[];
-      const includeSimulatedDiscrepancies = body.includeSimulatedDiscrepancies !== false;
+      // Demo discrepancy rows are opt-in only — the default reconciliation
+      // reports the real ledger state, never fabricated records.
+      const includeSimulatedDiscrepancies = body.includeSimulatedDiscrepancies === true;
 
       const cfList: CashfreePaymentRecord[] = [];
 
