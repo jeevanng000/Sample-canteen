@@ -39,6 +39,7 @@ import { AdminDashboardView } from './components/AdminDashboardView';
 import { FirebaseGuideModal } from './components/FirebaseGuideModal';
 import { ClassroomQrModal } from './components/ClassroomQrModal';
 import { LiveOrderBottomTracker } from './components/LiveOrderBottomTracker';
+import { OrderFeedbackModal } from './components/OrderFeedbackModal';
 
 type CustomerTab = 'menu' | 'orders' | 'profile';
 
@@ -213,7 +214,15 @@ const StudentOrderingWebsite: React.FC<{
   isStudentOnlyPreview,
   onExitStudentOnlyPreview,
 }) => {
-  const { myOrders, readyBannerOrder, dismissReadyBanner } = useCanteen();
+  const {
+    myOrders,
+    readyBannerOrder,
+    dismissReadyBanner,
+    feedbackPromptOrder,
+    openOrderFeedbackModal,
+    closeOrderFeedbackModal,
+    submitOrderFeedback,
+  } = useCanteen();
   const [customerTab, setCustomerTab] = useState<CustomerTab>(() => {
     if (typeof window !== 'undefined') {
       const h = window.location.hash.replace(/^#\/?/, '').toLowerCase();
@@ -356,6 +365,13 @@ const StudentOrderingWebsite: React.FC<{
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
+                onClick={() => openOrderFeedbackModal(readyBannerOrder)}
+                className="mac-pill-inactive min-h-[34px] rounded-xl px-2.5 py-1 text-xs font-bold text-amber-700 cursor-pointer whitespace-nowrap"
+              >
+                Rate ★
+              </button>
+              <button
+                type="button"
                 onClick={() => selectTab('orders')}
                 className="mac-pill-active min-h-[34px] rounded-xl px-3 py-1 text-xs font-bold cursor-pointer whitespace-nowrap"
               >
@@ -394,6 +410,13 @@ const StudentOrderingWebsite: React.FC<{
           )}
         </div>
       </main>
+
+      {/* Customer Order Experience Feedback Modal (Auto-triggered on 'ready' transition or manual 'Rate Order Experience') */}
+      <OrderFeedbackModal
+        order={feedbackPromptOrder}
+        onClose={closeOrderFeedbackModal}
+        onSubmitFeedback={submitOrderFeedback}
+      />
 
       {/* Fixed Bottom Navigation Bar — Strictly 3 Customer Tabs (Menu, Orders, Profile) */}
       <nav

@@ -26,18 +26,27 @@ import {
   buildPortalRelativeUrl,
   calculateRushMeter,
   canUserAccessPortal,
+  clampCartToMenuInventory,
   computeAuthoritativeOrderSnapshot,
+  computeSlotBookingsFromOrders,
+  deductOrderItemsFromMenuInventory,
   DEFAULT_ADMIN_CREDENTIALS,
   DEFAULT_KITCHEN_CREDENTIALS,
+  DEFAULT_MENU_INVENTORY_COUNTS,
   evaluateOrderRateLimit,
   formatMinutesToTimeStr,
   generatePickupSlots,
+  getMaxOrderableQuantity,
   getTodayDateStr,
   isOrderExpiredNoShow,
   isValidCollegeEmail,
+  mergeSyncedOrders,
   resolveEffectiveTheme,
+  resolveMenuItemInventoryCount,
   resolvePortalFromPath,
+  shouldPromptOrderFeedbackOnReady,
   shouldTriggerOrderReadyPushNotification,
+  validateOrderFeedbackInput,
   type CanteenOrder,
   type CanteenPortal,
   type CanteenSettings,
@@ -103,6 +112,7 @@ interface CanteenContextValue {
   updateMenuItemPhoto: (itemId: string, photoUrl: string) => Promise<void>;
   deleteMenuItem: (id: string) => Promise<void>;
   toggleMenuItemAvailability: (id: string, available: boolean) => Promise<void>;
+  updateMenuItemInventory: (id: string, nextCount: number) => Promise<void>;
 
   // Slots, Rush Meter & Per-Hour / Per-30-Min Order Rate Limit
   slots: SlotInfo[];
@@ -121,11 +131,24 @@ interface CanteenContextValue {
     slotId: string;
   }) => Promise<CanteenOrder>;
 
-  // Orders, Kitchen Queue & Browser Push Notifications
+  // Orders, Kitchen Queue, Browser Push Notifications & Order Feedback
   orders: CanteenOrder[];
   myOrders: CanteenOrder[];
+  ordersLoading: boolean;
+  ordersSyncing: boolean;
   readyBannerOrder: CanteenOrder | null;
   dismissReadyBanner: () => void;
+  feedbackPromptOrder: CanteenOrder | null;
+  openOrderFeedbackModal: (order: CanteenOrder) => void;
+  closeOrderFeedbackModal: () => void;
+  submitOrderFeedback: (
+    orderId: string,
+    payload: { rating: number; tags: string[]; comment: string }
+  ) => Promise<void>;
+  latestIncomingOrder: CanteenOrder | null;
+  dismissIncomingOrder: () => void;
+  lastSyncedAtMs: number;
+  syncOrdersNow: (options?: { showSkeleton?: boolean }) => Promise<void>;
   pushPermission: BrowserPushPermissionState;
   pushAlertsEnabled: boolean;
   enableBrowserPushNotifications: () => Promise<BrowserPushPermissionState>;
@@ -395,11 +418,20 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
     return sample.initialOrders;
   });
+  const [ordersLoading, setOrdersLoading] = useState<boolean>(false);
+  const [ordersSyncing, setOrdersSyncing] = useState<boolean>(false);
 
   const [cart, setCart] = useState<Record<string, number>>({});
   const [readyBannerOrder, setReadyBannerOrder] = useState<CanteenOrder | null>(null);
+  const [feedbackPromptOrder, setFeedbackPromptOrder] = useState<CanteenOrder | null>(null);
+  const [latestIncomingOrder, setLatestIncomingOrder] = useState<CanteenOrder | null>(null);
+  const [lastSyncedAtMs, setLastSyncedAtMs] = useState<number>(() => Date.now());
   const previousStatusMapRef = useRef<Record<string, OrderStatus>>({});
   const notifiedReadyOrderIdsRef = useRef<Set<string>>(new Set());
+  const promptedFeedbackOrderIdsRef = useRef<Set<string>>(new Set());
+  const knownOrderIdsRef = useRef<Set<string>>(new Set(orders.map((o) => o.id)));
+  const clearedAtMsRef = useRef<number>(0);
+  const hasHydratedServerSyncRef = useRef<boolean>(false);
   const [clockTick, setClockTick] = useState<number>(Date.now());
 
   // Browser Push Notification state
@@ -440,6 +472,188 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       void enableBrowserPushNotifications();
     }
   };
+
+  const applyServerSyncPayload = React.useCallback(
+    (payload: {
+      orders?: CanteenOrder[];
+      clearedAtMs?: number;
+      menu?: MenuItem[] | null;
+      settings?: CanteenSettings | null;
+    }) => {
+      if (!payload || typeof payload !== 'object') return;
+      const incomingClearedAt = Number(payload.clearedAtMs || 0);
+      if (incomingClearedAt > clearedAtMsRef.current) {
+        clearedAtMsRef.current = incomingClearedAt;
+      }
+
+      if (Array.isArray(payload.orders)) {
+        const remoteOrders = payload.orders;
+        const wasHydrated = hasHydratedServerSyncRef.current;
+        hasHydratedServerSyncRef.current = true;
+
+        // Detect brand-new incoming order from another phone
+        let newestRemoteArrival: CanteenOrder | null = null;
+        for (const rem of remoteOrders) {
+          if (!rem || !rem.id) continue;
+          if (!knownOrderIdsRef.current.has(rem.id)) {
+            knownOrderIdsRef.current.add(rem.id);
+            if (wasHydrated && rem.status === 'placed') {
+              newestRemoteArrival = rem;
+            }
+          }
+        }
+
+        if (newestRemoteArrival) {
+          setLatestIncomingOrder(newestRemoteArrival);
+          triggerOrderReadyAlert();
+        }
+
+        setOrders((prev) => {
+          const merged = mergeSyncedOrders(prev, remoteOrders, clearedAtMsRef.current);
+          setSlotBookings(computeSlotBookingsFromOrders(merged));
+          return merged;
+        });
+      }
+
+      if (Array.isArray(payload.menu) && payload.menu.length > 0) {
+        setMenu(payload.menu);
+      }
+
+      if (payload.settings && typeof payload.settings === 'object') {
+        setSettings((prev) => ({ ...prev, ...payload.settings }));
+      }
+
+      setLastSyncedAtMs(Date.now());
+    },
+    []
+  );
+
+  const syncOrdersNow = React.useCallback(
+    async (options?: { showSkeleton?: boolean }) => {
+      const showSkeleton = Boolean(options?.showSkeleton);
+      const startedAt = Date.now();
+      if (showSkeleton) {
+        setOrdersSyncing(true);
+      }
+      try {
+        const res = await fetch('/api/sync/state', {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          cache: 'no-store',
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        applyServerSyncPayload(data);
+      } catch {
+        // ignore offline
+      } finally {
+        if (showSkeleton) {
+          const elapsed = Date.now() - startedAt;
+          const remainingMs = Math.max(0, 420 - elapsed);
+          if (remainingMs > 0) {
+            await new Promise((resolve) => setTimeout(resolve, remainingMs));
+          }
+          setOrdersSyncing(false);
+        }
+      }
+    },
+    [applyServerSyncPayload]
+  );
+
+  // Real-Time Cross-Phone Sync: SSE Stream (/api/sync/stream) + Fast Polling Fallback (/api/sync/state)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let isMounted = true;
+
+    // 1. Initial hydration + upload any local unsynced orders to shared campus server
+    void (async () => {
+      try {
+        const res = await fetch('/api/sync/state', {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          cache: 'no-store',
+        });
+        if (!res.ok || !isMounted) return;
+        const data = await res.json();
+        const serverIds = new Set(
+          Array.isArray(data.orders) ? data.orders.map((o: CanteenOrder) => o.id) : []
+        );
+        const serverClearedAt = Number(data.clearedAtMs || 0);
+        applyServerSyncPayload(data);
+
+        // Push any local orders created after serverClearedAt that the server hasn't seen yet
+        let savedLocal: CanteenOrder[] = [];
+        try {
+          const raw = localStorage.getItem(STORAGE_KEYS.ORDERS);
+          if (raw) savedLocal = JSON.parse(raw);
+        } catch {
+          // ignore
+        }
+        for (const locOrd of savedLocal) {
+          if (
+            locOrd &&
+            locOrd.id &&
+            !serverIds.has(locOrd.id) &&
+            (locOrd.createdAtMs || 0) > serverClearedAt
+          ) {
+            await fetch('/api/sync/order', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ order: locOrd }),
+            });
+          }
+        }
+      } catch {
+        // ignore
+      } finally {
+        if (isMounted) {
+          setOrdersLoading(false);
+        }
+      }
+    })();
+
+    // 2. Attach Server-Sent Events (SSE) stream for instant <50ms cross-phone order arrival
+    let eventSource: EventSource | null = null;
+    if (typeof EventSource !== 'undefined') {
+      try {
+        eventSource = new EventSource('/api/sync/stream');
+        eventSource.onmessage = (event) => {
+          if (!isMounted || !event.data) return;
+          try {
+            const parsed = JSON.parse(event.data);
+            applyServerSyncPayload(parsed);
+          } catch {
+            // ignore malformed frame
+          }
+        };
+      } catch {
+        // fallback to polling
+      }
+    }
+
+    // 3. Poll every 2.5s + on window focus/visibilitychange so mobile browsers never miss an order
+    const pollInterval = setInterval(() => {
+      void syncOrdersNow();
+    }, 2500);
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void syncOrdersNow();
+      }
+    };
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
+    return () => {
+      isMounted = false;
+      clearInterval(pollInterval);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      if (eventSource) {
+        eventSource.close();
+      }
+    };
+  }, [applyServerSyncPayload, syncOrdersNow]);
 
   // Persist local mirror state
   useEffect(() => {
@@ -540,7 +754,22 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
           snap.forEach((docSnap) => {
             items.push({ id: docSnap.id, ...(docSnap.data() as Omit<MenuItem, 'id'>) });
           });
-          setMenu(items);
+          setMenu((prev) => {
+            const prevById = new Map(prev.map((m) => [m.id, m]));
+            return items.map((item) => {
+              const existing = prevById.get(item.id);
+              const resolvedCount =
+                typeof item.inventoryCount === 'number'
+                  ? item.inventoryCount
+                  : existing && typeof existing.inventoryCount === 'number'
+                    ? existing.inventoryCount
+                    : resolveMenuItemInventoryCount(item);
+              return {
+                ...item,
+                inventoryCount: item.available ? resolvedCount : 0,
+              };
+            });
+          });
         }
       },
       (error) => {
@@ -602,7 +831,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
           snap.forEach((d) => {
             list.push({ id: d.id, ...(d.data() as Omit<CanteenOrder, 'id'>) });
           });
-          setOrders(list);
+          setOrders((prev) => mergeSyncedOrders(prev, list, clearedAtMsRef.current));
         }
       },
       (error) => {
@@ -622,19 +851,11 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
   }, [isFirebaseConnectedUser, currentUser?.role]);
 
-  // Remove any sold-out items or closed canteen items from cart automatically
+  // Remove any sold-out items or clamp cart quantities down when live stock drops
   useEffect(() => {
     setCart((prev) => {
-      let changed = false;
-      const next = { ...prev };
-      for (const itemId of Object.keys(next)) {
-        const item = menu.find((m) => m.id === itemId);
-        if (!item || !item.available) {
-          delete next[itemId];
-          changed = true;
-        }
-      }
-      return changed ? next : prev;
+      const { nextCart, changed } = clampCartToMenuInventory(prev, menu);
+      return changed ? nextCart : prev;
     });
   }, [menu]);
 
@@ -658,6 +879,13 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       ) {
         notifiedReadyOrderIdsRef.current.add(order.id);
         setReadyBannerOrder(order);
+        if (
+          shouldPromptOrderFeedbackOnReady(prevStatus, order) &&
+          !promptedFeedbackOrderIdsRef.current.has(order.id)
+        ) {
+          promptedFeedbackOrderIdsRef.current.add(order.id);
+          setFeedbackPromptOrder(order);
+        }
         if (pushAlertsEnabled) {
           void sendOrderReadyBrowserPushNotification(order);
         } else {
@@ -962,6 +1190,16 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
     setSettings(nextSettings);
 
+    try {
+      await fetch('/api/sync/menu-settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ settings: nextSettings }),
+      });
+    } catch {
+      // ignore offline
+    }
+
     if (isFirebaseConnectedUser && auth.currentUser) {
       try {
         await setDoc(doc(db, 'settings', 'global'), nextSettings);
@@ -986,10 +1224,20 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       available: Boolean(item.available),
     };
 
-    setMenu((prev) => {
-      const exists = prev.some((m) => m.id === itemId);
-      return exists ? prev.map((m) => (m.id === itemId ? cleanItem : m)) : [cleanItem, ...prev];
-    });
+    const nextMenu = menu.some((m) => m.id === itemId)
+      ? menu.map((m) => (m.id === itemId ? cleanItem : m))
+      : [cleanItem, ...menu];
+    setMenu(nextMenu);
+
+    try {
+      await fetch('/api/sync/menu-settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ menu: nextMenu }),
+      });
+    } catch {
+      // ignore offline
+    }
 
     if (isFirebaseConnectedUser && auth.currentUser) {
       try {
@@ -1006,9 +1254,20 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const defaultItem = SEED_SOUTH_INDIAN_MENU.find((m) => m.id === itemId);
     const resolvedPhoto = trimmed || defaultItem?.photo || SEED_SOUTH_INDIAN_MENU[0].photo;
 
-    setMenu((prev) =>
-      prev.map((m) => (m.id === itemId ? { ...m, photo: resolvedPhoto } : m))
+    const nextMenu = menu.map((m) =>
+      m.id === itemId ? { ...m, photo: resolvedPhoto } : m
     );
+    setMenu(nextMenu);
+
+    try {
+      await fetch('/api/sync/menu-settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ menu: nextMenu }),
+      });
+    } catch {
+      // ignore offline
+    }
 
     if (
       isFirebaseConnectedUser &&
@@ -1025,7 +1284,19 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const deleteMenuItem = async (id: string) => {
     if (currentUser?.role !== 'admin') return;
-    setMenu((prev) => prev.filter((m) => m.id !== id));
+    const nextMenu = menu.filter((m) => m.id !== id);
+    setMenu(nextMenu);
+
+    try {
+      await fetch('/api/sync/menu-settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ menu: nextMenu }),
+      });
+    } catch {
+      // ignore offline
+    }
+
     if (isFirebaseConnectedUser && auth.currentUser) {
       try {
         await deleteDoc(doc(db, 'menu', id));
@@ -1037,7 +1308,27 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const toggleMenuItemAvailability = async (id: string, available: boolean) => {
     if (currentUser?.role !== 'admin' && currentUser?.role !== 'kitchen') return;
-    setMenu((prev) => prev.map((m) => (m.id === id ? { ...m, available } : m)));
+    const nextMenu = menu.map((m) => {
+      if (m.id !== id) return m;
+      const currentCount = resolveMenuItemInventoryCount(m);
+      const nextCount = available
+        ? currentCount > 0
+          ? currentCount
+          : Math.max(10, DEFAULT_MENU_INVENTORY_COUNTS[id] || 12)
+        : 0;
+      return { ...m, available, inventoryCount: nextCount };
+    });
+    setMenu(nextMenu);
+
+    try {
+      await fetch('/api/sync/menu-settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ menu: nextMenu }),
+      });
+    } catch {
+      // ignore offline
+    }
 
     // If an item runs out (!available), automatically refund any 'placed' orders containing this item!
     if (!available) {
@@ -1061,10 +1352,53 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   };
 
+  const updateMenuItemInventory = async (id: string, nextCount: number) => {
+    if (currentUser?.role !== 'admin' && currentUser?.role !== 'kitchen') return;
+    const clamped = Math.max(0, Math.min(200, Math.floor(Number(nextCount) || 0)));
+    const nextAvailable = clamped > 0;
+
+    const nextMenu = menu.map((m) =>
+      m.id === id ? { ...m, inventoryCount: clamped, available: nextAvailable } : m
+    );
+    setMenu(nextMenu);
+
+    try {
+      await fetch('/api/sync/menu-settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ menu: nextMenu }),
+      });
+    } catch {
+      // ignore offline
+    }
+
+    if (!nextAvailable) {
+      const affectedOrders = orders.filter(
+        (o) => o.status === 'placed' && o.items.some((i) => i.itemId === id)
+      );
+      for (const ord of affectedOrders) {
+        await rejectKitchenOrderWithRefund(
+          ord.id,
+          'Item inventory reached 0 units — automatic Cashfree refund triggered'
+        );
+      }
+    }
+
+    if (isFirebaseConnectedUser && auth.currentUser) {
+      try {
+        await updateDoc(doc(db, 'menu', id), { available: nextAvailable });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `menu/${id}`);
+      }
+    }
+  };
+
   const setItemQuantity = (itemId: string, qty: number) => {
     const targetItem = menu.find((m) => m.id === itemId);
     if (!targetItem || !targetItem.available) return;
-    const clamped = Math.min(9, Math.max(0, Math.floor(qty)));
+    const maxAllowed = getMaxOrderableQuantity(targetItem);
+    if (maxAllowed <= 0) return;
+    const clamped = Math.min(maxAllowed, Math.max(0, Math.floor(qty)));
     setCart((prev) => {
       const next = { ...prev };
       if (clamped <= 0) {
@@ -1085,12 +1419,13 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     for (const snapItem of order.items) {
       const liveItem = menu.find((m) => m.id === snapItem.itemId);
-      if (!liveItem || !liveItem.available) {
+      const maxAllowed = liveItem ? getMaxOrderableQuantity(liveItem) : 0;
+      if (!liveItem || !liveItem.available || maxAllowed <= 0) {
         skippedNames.push(snapItem.name);
         continue;
       }
       const existingQty = nextCart[liveItem.id] || 0;
-      nextCart[liveItem.id] = Math.min(9, existingQty + snapItem.quantity);
+      nextCart[liveItem.id] = Math.min(maxAllowed, existingQty + snapItem.quantity);
       addedCount += 1;
     }
 
@@ -1165,7 +1500,8 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const dateStr = getTodayDateStr();
     const nowMs = Date.now();
-    const orderId = `ord_${nowMs}`;
+    const randomSuffix = Math.floor(Math.random() * 900 + 100);
+    const orderId = `ord_${nowMs}_${randomSuffix}`;
     const paymentId = `cf_pay_${nowMs.toString().slice(-6)}`;
 
     let assignedToken = 101;
@@ -1259,7 +1595,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       assignedToken = maxExistingToken + 1;
     }
 
-    const createdOrder: CanteenOrder = {
+    let createdOrder: CanteenOrder = {
       id: orderId,
       userId: currentUser.uid,
       userEmail: currentUser.email,
@@ -1284,31 +1620,41 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       updatedAtMs: nowMs,
     };
 
+    // Mark as known on this phone so we don't chime our own newly placed order as a remote arrival
+    knownOrderIdsRef.current.add(orderId);
+
+    // Deduct ordered quantities from live menu stock and sync across all phones
+    const nextMenuAfterOrder = deductOrderItemsFromMenuInventory(menu, snapshot.items);
+    setMenu(nextMenuAfterOrder);
+
+    // 4. Broadcast order and updated menu stock to all phones via /api/sync/order (also assigns authoritative campus-wide token # and records Cashfree payment)
+    try {
+      const syncRes = await fetch('/api/sync/order', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ order: createdOrder, menu: nextMenuAfterOrder }),
+      });
+      if (syncRes.ok) {
+        const syncData = await syncRes.json();
+        if (syncData.order) {
+          createdOrder = syncData.order as CanteenOrder;
+        }
+        if (syncData.state) {
+          applyServerSyncPayload(syncData.state);
+        }
+      }
+    } catch {
+      // Fallback if offline
+    }
+
     // Update slot booking count & orders state
     setSlotBookings((prev) => ({
       ...prev,
       [resolvedSlotId]: (prev[resolvedSlotId] || 0) + 1,
     }));
-    setOrders((prev) => [createdOrder, ...prev]);
+    setOrders((prev) => mergeSyncedOrders(prev, [createdOrder], clearedAtMsRef.current));
     previousStatusMapRef.current[orderId] = 'placed';
     setCart({});
-
-    // Record payment in server-side Cashfree ledger for daily reconciliation
-    try {
-      await fetch('/api/cashfree/record-payment', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          orderId: createdOrder.id,
-          paymentId: createdOrder.paymentId,
-          tokenNumber: createdOrder.tokenNumber,
-          customerEmail: createdOrder.userEmail,
-          capturedAmount: createdOrder.totalAmount,
-        }),
-      });
-    } catch {
-      // ignore
-    }
 
     return createdOrder;
   };
@@ -1358,19 +1704,17 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     );
 
     const nowMs = Date.now();
+    const updatedOrder: CanteenOrder = {
+      ...target,
+      status: 'cancelled',
+      refundStatus: refundInfo.refundStatus,
+      refundId: refundInfo.refundId,
+      refundReason: refundInfo.refundReason,
+      updatedAtMs: nowMs,
+    };
+
     setOrders((prev) =>
-      prev.map((o) =>
-        o.id === orderId
-          ? {
-              ...o,
-              status: 'cancelled',
-              refundStatus: refundInfo.refundStatus,
-              refundId: refundInfo.refundId,
-              refundReason: refundInfo.refundReason,
-              updatedAtMs: nowMs,
-            }
-          : o
-      )
+      prev.map((o) => (o.id === orderId ? updatedOrder : o))
     );
 
     // Release slot capacity
@@ -1378,6 +1722,16 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       ...prev,
       [target.slotId]: Math.max(0, (prev[target.slotId] || 1) - 1),
     }));
+
+    try {
+      await fetch('/api/sync/order-update', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ orderId, order: updatedOrder }),
+      });
+    } catch {
+      // ignore offline
+    }
 
     if (isFirebaseConnectedUser && auth.currentUser) {
       try {
@@ -1414,6 +1768,13 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     ) {
       notifiedReadyOrderIdsRef.current.add(target.id);
       setReadyBannerOrder(updatedOrder);
+      if (
+        shouldPromptOrderFeedbackOnReady(target.status, updatedOrder) &&
+        !promptedFeedbackOrderIdsRef.current.has(target.id)
+      ) {
+        promptedFeedbackOrderIdsRef.current.add(target.id);
+        setFeedbackPromptOrder(updatedOrder);
+      }
       if (pushAlertsEnabled) {
         void sendOrderReadyBrowserPushNotification(updatedOrder);
       } else {
@@ -1426,6 +1787,16 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setOrders((prev) =>
       prev.map((o) => (o.id === orderId ? updatedOrder : o))
     );
+
+    try {
+      await fetch('/api/sync/order-update', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ orderId, order: updatedOrder }),
+      });
+    } catch {
+      // ignore offline
+    }
 
     if (isFirebaseConnectedUser && auth.currentUser) {
       try {
@@ -1447,26 +1818,33 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const refundInfo = await triggerServerCashfreeRefund(target, reason);
     const nowMs = Date.now();
+    const updatedOrder: CanteenOrder = {
+      ...target,
+      status: 'rejected',
+      refundStatus: refundInfo.refundStatus,
+      refundId: refundInfo.refundId,
+      refundReason: refundInfo.refundReason,
+      updatedAtMs: nowMs,
+    };
 
     setOrders((prev) =>
-      prev.map((o) =>
-        o.id === orderId
-          ? {
-              ...o,
-              status: 'rejected',
-              refundStatus: refundInfo.refundStatus,
-              refundId: refundInfo.refundId,
-              refundReason: refundInfo.refundReason,
-              updatedAtMs: nowMs,
-            }
-          : o
-      )
+      prev.map((o) => (o.id === orderId ? updatedOrder : o))
     );
 
     setSlotBookings((prev) => ({
       ...prev,
       [target.slotId]: Math.max(0, (prev[target.slotId] || 1) - 1),
     }));
+
+    try {
+      await fetch('/api/sync/order-update', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ orderId, order: updatedOrder }),
+      });
+    } catch {
+      // ignore offline
+    }
 
     if (isFirebaseConnectedUser && auth.currentUser) {
       try {
@@ -1485,46 +1863,58 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const simulateOrderAgedReadyForNoShow = async (orderId: string) => {
     if (currentUser?.role !== 'kitchen' && currentUser?.role !== 'admin') return;
+    const target = orders.find((o) => o.id === orderId);
+    if (!target) return;
     const nowMs = Date.now();
     const expiredReadyAt = nowMs - (settings.noShowMinutes + 1) * 60 * 1000;
+    const updatedOrder: CanteenOrder = {
+      ...target,
+      status: 'no_show',
+      readyAtMs: expiredReadyAt,
+      refundStatus: 'none',
+      refundReason: `No-show after ${settings.noShowMinutes} mins in Ready state (no refund)`,
+      updatedAtMs: nowMs,
+    };
 
     setOrders((prev) =>
-      prev.map((o) =>
-        o.id === orderId
-          ? {
-              ...o,
-              status: 'no_show',
-              readyAtMs: expiredReadyAt,
-              refundStatus: 'none',
-              refundReason: `No-show after ${settings.noShowMinutes} mins in Ready state (no refund)`,
-              updatedAtMs: nowMs,
-            }
-          : o
-      )
+      prev.map((o) => (o.id === orderId ? updatedOrder : o))
     );
+
+    try {
+      await fetch('/api/sync/order-update', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ orderId, order: updatedOrder }),
+      });
+    } catch {
+      // ignore offline
+    }
   };
 
   const stepActiveOrderDemoStage = (orderId: string) => {
     const nowMs = Date.now();
+    let syncedNextOrder: CanteenOrder | null = null;
     setOrders((prev) =>
       prev.map((o) => {
         if (o.id !== orderId) return o;
         const elapsedSec = (nowMs - o.createdAtMs) / 1000;
         if (o.status === 'placed' && elapsedSec < 90) {
           // Move from "About to be accepted" -> "Order accepted"
-          return {
+          syncedNextOrder = {
             ...o,
             createdAtMs: nowMs - 180 * 1000,
             updatedAtMs: nowMs,
           };
+          return syncedNextOrder;
         }
         if (o.status === 'placed') {
           // Move from "Order accepted" -> "Preparing"
-          return {
+          syncedNextOrder = {
             ...o,
             status: 'preparing',
-            updatedAtMs: nowMs - 120 * 1000,
+            updatedAtMs: nowMs,
           };
+          return syncedNextOrder;
         }
         if (o.status === 'preparing') {
           // Move from "Preparing" -> "Prepared (Ready)"
@@ -1544,19 +1934,33 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
           }
           previousStatusMapRef.current[o.id] = 'ready';
           setReadyBannerOrder(readyOrd);
+          if (!promptedFeedbackOrderIdsRef.current.has(o.id) && !readyOrd.feedbackRating) {
+            promptedFeedbackOrderIdsRef.current.add(o.id);
+            setFeedbackPromptOrder(readyOrd);
+          }
+          syncedNextOrder = readyOrd;
           return readyOrd;
         }
         if (o.status === 'ready') {
           // Move from "Prepared" -> "Collected"
-          return {
+          syncedNextOrder = {
             ...o,
             status: 'collected',
             updatedAtMs: nowMs,
           };
+          return syncedNextOrder;
         }
         return o;
       })
     );
+
+    if (syncedNextOrder) {
+      void fetch('/api/sync/order-update', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ orderId, order: syncedNextOrder }),
+      }).catch(() => {});
+    }
   };
 
   const updateUserRoleByEmail = async (
@@ -1693,12 +2097,83 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
   };
 
+  const openOrderFeedbackModal = (order: CanteenOrder) => {
+    setFeedbackPromptOrder(order);
+  };
+
+  const closeOrderFeedbackModal = () => {
+    setFeedbackPromptOrder(null);
+  };
+
+  const submitOrderFeedback = async (
+    orderId: string,
+    payload: { rating: number; tags: string[]; comment: string }
+  ) => {
+    const validation = validateOrderFeedbackInput(
+      payload.rating,
+      payload.tags,
+      payload.comment
+    );
+    if (!validation.valid) {
+      throw new Error(validation.error || 'Invalid feedback rating.');
+    }
+
+    const nowMs = Date.now();
+    let updatedTarget: CanteenOrder | null = null;
+
+    setOrders((prev) =>
+      prev.map((o) => {
+        if (o.id !== orderId) return o;
+        updatedTarget = {
+          ...o,
+          feedbackRating: validation.sanitizedRating,
+          feedbackTags: validation.sanitizedTags,
+          feedbackComment: validation.sanitizedComment,
+          feedbackSubmittedAtMs: nowMs,
+          updatedAtMs: nowMs,
+        };
+        return updatedTarget;
+      })
+    );
+
+    if (readyBannerOrder?.id === orderId && updatedTarget) {
+      setReadyBannerOrder(updatedTarget);
+    }
+    setFeedbackPromptOrder(null);
+
+    if (updatedTarget) {
+      try {
+        await fetch('/api/sync/order-update', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ orderId, order: updatedTarget }),
+        });
+      } catch {
+        // ignore offline
+      }
+    }
+  };
+
   const clearAllOrders = async () => {
+    clearedAtMsRef.current = Date.now();
     setOrders([]);
     setSlotBookings({});
     setReadyBannerOrder(null);
+    setFeedbackPromptOrder(null);
+    setLatestIncomingOrder(null);
     previousStatusMapRef.current = {};
     notifiedReadyOrderIdsRef.current.clear();
+    promptedFeedbackOrderIdsRef.current.clear();
+    knownOrderIdsRef.current.clear();
+
+    try {
+      await fetch('/api/sync/clear-orders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+    } catch {
+      // ignore offline
+    }
   };
 
   const sendTestOrderReadyPush = async () => {
@@ -1743,8 +2218,20 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         updatedAtMs: Date.now(),
       };
 
-    setReadyBannerOrder({ ...sampleOrder, status: 'ready' });
-    await sendOrderReadyBrowserPushNotification(sampleOrder);
+    const readySample: CanteenOrder = {
+      ...sampleOrder,
+      status: 'ready',
+      readyAtMs: sampleOrder.readyAtMs || Date.now(),
+      updatedAtMs: Date.now(),
+    };
+    setOrders((prev) =>
+      prev.some((o) => o.id === readySample.id)
+        ? prev.map((o) => (o.id === readySample.id ? readySample : o))
+        : [readySample, ...prev]
+    );
+    setReadyBannerOrder(readySample);
+    setFeedbackPromptOrder(readySample);
+    await sendOrderReadyBrowserPushNotification(readySample);
   };
 
   return (
@@ -1773,6 +2260,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         updateMenuItemPhoto,
         deleteMenuItem,
         toggleMenuItemAvailability,
+        updateMenuItemInventory,
         slots,
         rushMeter,
         slotBookings,
@@ -1784,8 +2272,18 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         placeOrder,
         orders,
         myOrders,
+        ordersLoading,
+        ordersSyncing,
         readyBannerOrder,
         dismissReadyBanner: () => setReadyBannerOrder(null),
+        feedbackPromptOrder,
+        openOrderFeedbackModal,
+        closeOrderFeedbackModal,
+        submitOrderFeedback,
+        latestIncomingOrder,
+        dismissIncomingOrder: () => setLatestIncomingOrder(null),
+        lastSyncedAtMs,
+        syncOrdersNow,
         pushPermission,
         pushAlertsEnabled,
         enableBrowserPushNotifications,

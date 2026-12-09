@@ -92,29 +92,67 @@ export const FirebaseGuideModal: React.FC<FirebaseGuideModalProps> = ({ isOpen, 
             </ol>
           </section>
 
+          <section className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4">
+            <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900">
+              <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+              3. How to Connect Cashfree Payment Gateway (Sandbox &amp; Production)
+            </h3>
+            <ol className="mt-2 list-decimal space-y-1.5 pl-5 text-xs text-slate-700">
+              <li>
+                <strong>Get API Keys:</strong> Log in to{' '}
+                <code className="font-mono font-semibold">merchant.cashfree.com</code> &rarr;{' '}
+                <strong>Developers &rarr; API Keys</strong> and copy your{' '}
+                <code className="font-mono">App ID (x-client-id)</code> and{' '}
+                <code className="font-mono">Secret Key (x-client-secret)</code>.
+              </li>
+              <li>
+                <strong>Set Server Environment Variables:</strong> Add them to your{' '}
+                <code className="font-mono">.env</code> file (never expose the Secret Key in frontend code):
+                <pre className="mt-1 overflow-x-auto rounded-lg bg-slate-900 p-2.5 font-mono text-[11px] text-amber-300">
+{`CASHFREE_APP_ID=your_cashfree_app_id
+CASHFREE_SECRET_KEY=your_cashfree_secret_key
+CASHFREE_ENV=SANDBOX   # Change to PRODUCTION when going live`}
+                </pre>
+              </li>
+              <li>
+                <strong>Built-In Backend Endpoints (Already Wired in Saptien):</strong>
+                <ul className="mt-1 list-disc pl-4 space-y-0.5 text-[11px] text-slate-600">
+                  <li>
+                    <code className="font-mono font-semibold">POST /api/cashfree/create-order</code>: Calls Cashfree PG v2023-08-01 (<code className="font-mono">/pg/orders</code>) to generate a <code className="font-mono">payment_session_id</code>.
+                  </li>
+                  <li>
+                    <code className="font-mono font-semibold">POST /api/cashfree/refund</code>: Issues instant automated refunds (<code className="font-mono">/pg/orders/&#123;order_id&#125;/refunds</code>) when a student cancels while <code className="font-mono">placed</code> or Kitchen marks an item Sold Out.
+                  </li>
+                  <li>
+                    <code className="font-mono font-semibold">POST /api/cashfree/reconcile</code>: Reconciles database orders vs. Cashfree settlement records in the <strong>Admin &rarr; Cashfree</strong> tab.
+                  </li>
+                </ul>
+              </li>
+              <li>
+                <strong>Switch from Test Mode to Live Cashfree Checkout:</strong> Open{' '}
+                <strong>3. Payment &amp; Admin &rarr; Overview / Controls</strong> and toggle{' '}
+                <strong>Payment Mode</strong> from <em>Test Mode</em> to <em>Live Cashfree PG</em>.
+              </li>
+            </ol>
+          </section>
+
           <section className="rounded-xl border border-slate-200 bg-slate-50 p-4">
             <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900">
               <Terminal className="h-4 w-4 text-slate-700" />
-              3. Running Locally & Cashfree Environment Variables
+              4. Running Locally &amp; Testing
             </h3>
             <div className="mt-2 space-y-1.5 text-xs text-slate-600">
               <p>
-                • Install dependencies & start dev server:{' '}
+                • Install dependencies &amp; start dev server:{' '}
                 <code className="rounded bg-white px-1.5 py-0.5 font-mono text-slate-900">
                   npm install &amp;&amp; npm run dev
                 </code>
               </p>
               <p>
-                • Run unit tests & security rule tests:{' '}
+                • Run unit tests &amp; security rule tests:{' '}
                 <code className="rounded bg-white px-1.5 py-0.5 font-mono text-slate-900">
                   npx tsx --test src/utils/canteenLogic.test.ts firestore.rules.test.ts
                 </code>
-              </p>
-              <p>
-                • For live Cashfree PG refunds &amp; settlement reconciliation, set{' '}
-                <code className="font-mono text-slate-800">CASHFREE_APP_ID</code> and{' '}
-                <code className="font-mono text-slate-800">CASHFREE_SECRET_KEY</code> in{' '}
-                <code className="font-mono text-slate-800">.env</code>.
               </p>
             </div>
           </section>
