@@ -73,3 +73,31 @@ test('firestore.rules enforces all Dirty Dozen security invariants and RBAC gate
     'refundId must be bounded when present'
   );
 });
+
+test('firestore.rules covers the subtle write paths used by the app', () => {
+  const rules = fs.readFileSync(rulesPath, 'utf8');
+
+  // Self-service profile edits send ONE field, so a full-document check cannot gate them.
+  assert.ok(
+    rules.includes("!incoming().diff(existing()).affectedKeys().hasAny(['uid', 'email', 'role'])"),
+    'Users may not change uid/email/role on their own profile'
+  );
+
+  // Owner bootstrap must not depend on email_verified during the very first signup.
+  assert.ok(
+    rules.includes('isVerifiedOwner()') && rules.includes('incoming().role == \'admin\' && isVerifiedOwner()'),
+    'Only the owner address can bootstrap an admin profile'
+  );
+
+  // Menu documents may carry the optional dietary badge key.
+  assert.ok(
+    rules.includes("data.dietaryBadge in ['Vegan', 'High Protein', 'Spicy']"),
+    'Optional dietary badge must be validated when present'
+  );
+
+  // Capacity changes are admin-only; a seat still moves by exactly one.
+  assert.ok(
+    rules.includes("!incoming().diff(existing()).affectedKeys().hasAny(['capacity'])"),
+    'Non-admin slot updates may not change capacity'
+  );
+});

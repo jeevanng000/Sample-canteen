@@ -131,12 +131,36 @@ export const KitchenQueueView: React.FC = () => {
   }, [orders]);
 
   const handleAcceptAndPrintBill = async (order: CanteenOrder) => {
-    await advanceKitchenOrderStatus(order.id, 'preparing');
+    try {
+      await advanceKitchenOrderStatus(order.id, 'preparing');
+    } catch (err) {
+      setFeedbackBanner(err instanceof Error ? err.message : 'Could not accept the order.');
+      return;
+    }
     const bill = generateGstTaxBill({ ...order, status: 'preparing' });
     setPrintedBillOrderId(order.id);
     setFeedbackBanner(
       `Order #${order.tokenNumber} accepted! Generated 80mm Physical GST Tax Invoice (${bill.invoiceNumber}) & Counter Collection Token #${order.tokenNumber} for student pickup.`
     );
+  };
+
+  // Status buttons must report failures (e.g. the shared queue rejected the
+  // write) instead of silently doing nothing on the kitchen screen.
+  const handleAdvanceStatus = async (
+    orderId: string,
+    tokenNumber: number,
+    nextStatus: CanteenOrder['status']
+  ) => {
+    try {
+      await advanceKitchenOrderStatus(orderId, nextStatus);
+      if (nextStatus === 'ready') {
+        setFeedbackBanner(`Order #${tokenNumber} marked READY — the student was notified.`);
+      } else if (nextStatus === 'collected') {
+        setFeedbackBanner(`Token #${tokenNumber} verified and handed over.`);
+      }
+    } catch (err) {
+      setFeedbackBanner(err instanceof Error ? err.message : 'Could not update the order.');
+    }
   };
 
   const handleReject = async (orderId: string, tokenNumber: number) => {
@@ -707,7 +731,7 @@ export const KitchenQueueView: React.FC = () => {
                         <div className="grid grid-cols-2 gap-2">
                           <button
                             type="button"
-                            onClick={() => advanceKitchenOrderStatus(order.id, 'ready')}
+                            onClick={() => handleAdvanceStatus(order.id, order.tokenNumber, 'ready')}
                             className="flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl bg-emerald-700 px-4 py-2.5 text-xs font-bold text-white hover:bg-emerald-600 cursor-pointer"
                           >
                             <Bell className="h-4 w-4" />
@@ -738,7 +762,7 @@ export const KitchenQueueView: React.FC = () => {
                         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                           <button
                             type="button"
-                            onClick={() => advanceKitchenOrderStatus(order.id, 'collected')}
+                            onClick={() => handleAdvanceStatus(order.id, order.tokenNumber, 'collected')}
                             className="flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-bold text-white hover:bg-slate-800 cursor-pointer"
                           >
                             <CheckCircle2 className="h-4 w-4 text-emerald-400" />

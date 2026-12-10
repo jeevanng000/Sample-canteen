@@ -131,12 +131,16 @@ async function fetchCashfreeOrderStatus(orderId: string) {
 function isTrustedApiRequest(req: IncomingMessage): boolean {
   const origin = req.headers.origin;
   if (origin) {
+    // Same-host is always trusted; anything else needs an explicit allowlist
+    // (APP_URL plus ALLOWED_ORIGINS for extra domains/ports).
     const host = req.headers.host || '';
-    const appUrl = (process.env.APP_URL || '').replace(/\/$/, '');
+    const allowlist = [process.env.APP_URL || '', ...(process.env.ALLOWED_ORIGINS || '').split(',')]
+      .map((value) => value.trim().replace(/\/$/, ''))
+      .filter(Boolean);
     return (
       origin === `https://${host}` ||
       origin === `http://${host}` ||
-      (appUrl.length > 0 && origin === appUrl)
+      allowlist.includes(origin)
     );
   }
   const expectedToken = process.env.CANTEEN_API_TOKEN || '';

@@ -999,7 +999,6 @@ export const DEFAULT_KITCHEN_CREDENTIALS = {
   staffId: 'SAP-KIT-101',
   uniqueId: 'SAP-KIT-101',
   email: 'chef.murugan@snpsu.edu.in',
-  password: 'SaptienKitchen@2026',
   fullName: 'Chef Murugan S',
 } as const;
 
@@ -1007,7 +1006,6 @@ export const DEFAULT_ADMIN_CREDENTIALS = {
   staffId: 'SAP-ADM-001',
   uniqueId: 'SAP-ADM-001',
   email: BOOTSTRAPPED_ADMIN_EMAIL,
-  password: 'SaptienAdmin#2026',
   fullName: 'Canteen Administrator',
 } as const;
 
@@ -1193,7 +1191,6 @@ export interface AccountRecord {
   fullName: string;
   studentStaffId: string;
   role: UserRole;
-  accessPassword?: string;
 }
 
 export interface CustomerDetailSummary {

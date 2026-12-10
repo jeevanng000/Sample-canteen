@@ -404,10 +404,11 @@ test('system/light/dark theme resolution, unique staff credentials, and customer
 
   assert.equal(DEFAULT_KITCHEN_CREDENTIALS.staffId, 'SAP-KIT-101');
   assert.equal(DEFAULT_KITCHEN_CREDENTIALS.uniqueId, 'SAP-KIT-101');
-  assert.equal(DEFAULT_KITCHEN_CREDENTIALS.password, 'SaptienKitchen@2026');
+  // Shared/seeded passwords are gone: staff use their own Firebase credentials.
+  assert.equal('password' in DEFAULT_KITCHEN_CREDENTIALS, false);
   assert.equal(DEFAULT_ADMIN_CREDENTIALS.staffId, 'SAP-ADM-001');
   assert.equal(DEFAULT_ADMIN_CREDENTIALS.uniqueId, 'SAP-ADM-001');
-  assert.equal(DEFAULT_ADMIN_CREDENTIALS.password, 'SaptienAdmin#2026');
+  assert.equal('password' in DEFAULT_ADMIN_CREDENTIALS, false);
 
   const details = buildCustomerDirectoryDetails(
     [

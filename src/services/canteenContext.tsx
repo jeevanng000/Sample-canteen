@@ -2,6 +2,8 @@ import React, { createContext, useContext, useEffect, useMemo, useRef, useState 
 import {
   createUserWithEmailAndPassword,
   onAuthStateChanged,
+  sendEmailVerification,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
@@ -65,7 +67,6 @@ export interface UserProfile {
   fullName: string;
   studentStaffId: string;
   role: UserRole;
-  accessPassword?: string;
 }
 
 interface CanteenContextValue {
@@ -103,6 +104,7 @@ interface CanteenContextValue {
   ) => Promise<void>;
   loginWithGoogle: () => Promise<void>;
   quickDemoLogin: (role: UserRole) => void;
+  requestPasswordReset: (email: string) => Promise<{ ok: boolean; message: string }>;
   logout: () => Promise<void>;
   updateOwnProfile: (fullName: string, studentStaffId: string) => Promise<void>;
 
@@ -215,7 +217,6 @@ function buildInitialSampleState() {
         fullName: 'Ananya Krishnan',
         studentStaffId: 'CS23B018',
         role: 'customer' as UserRole,
-        accessPassword: 'campus123',
       },
       {
         uid: 'demo_user_2',
@@ -223,7 +224,6 @@ function buildInitialSampleState() {
         fullName: 'Rohan Menon',
         studentStaffId: 'EE22B044',
         role: 'customer' as UserRole,
-        accessPassword: 'campus123',
       },
       {
         uid: 'demo_kitchen_uid',
@@ -231,7 +231,6 @@ function buildInitialSampleState() {
         fullName: DEFAULT_KITCHEN_CREDENTIALS.fullName,
         studentStaffId: DEFAULT_KITCHEN_CREDENTIALS.staffId,
         role: 'kitchen' as UserRole,
-        accessPassword: DEFAULT_KITCHEN_CREDENTIALS.password,
       },
       {
         uid: 'demo_admin_uid',
@@ -239,7 +238,6 @@ function buildInitialSampleState() {
         fullName: DEFAULT_ADMIN_CREDENTIALS.fullName,
         studentStaffId: DEFAULT_ADMIN_CREDENTIALS.staffId,
         role: 'admin' as UserRole,
-        accessPassword: DEFAULT_ADMIN_CREDENTIALS.password,
       },
     ],
   };
@@ -297,7 +295,11 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [registeredUsers, setRegisteredUsers] = useState<UserProfile[]>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEYS.USERS_LIST);
-      if (saved) return JSON.parse(saved);
+      if (saved) {
+        // Older builds cached plaintext demo passwords on this device — drop them.
+        const parsed = JSON.parse(saved) as (UserProfile & { accessPassword?: string })[];
+        return parsed.map(({ accessPassword: _legacy, ...rest }) => rest as UserProfile);
+      }
     } catch {
       // ignore
     }
@@ -854,6 +856,10 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         role: assignedRole,
       };
       await setDoc(doc(db, 'users', cred.user.uid), profile);
+      // Verification email: needed for staff promotion and the owner bootstrap.
+      await sendEmailVerification(cred.user).catch((err) => {
+        console.warn('Verification email could not be sent:', err);
+      });
       setFirebaseProfile(profile);
       setRegisteredUsers((prev) => [
         ...prev.filter((u) => u.email !== cleanEmail),
@@ -894,7 +900,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
     if (!lowerInput.includes('@')) {
       setAuthError(
-        'Please enter your full email address — staff IDs are only for the one-tap demo button.'
+        'Please enter your full email address (for example chef.murugan@snpsu.edu.in). Staff IDs are not used for sign-in.'
       );
       return;
     }
@@ -919,6 +925,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         return;
       }
       setFirebaseProfile(profile);
+      setAuthError(null);
     } catch (err: unknown) {
       console.error('Sign-in failed:', err);
       const code = firebaseErrCode(err);
@@ -954,6 +961,30 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       );
     } finally {
       setAuthLoading(false);
+    }
+  };
+
+  /**
+   * Sends a Firebase password-reset email. This is the ONLY way to recover a
+   * staff account — no shared passwords are stored anywhere in the app.
+   */
+  const requestPasswordReset = async (email: string): Promise<{ ok: boolean; message: string }> => {
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail.includes('@')) {
+      return { ok: false, message: 'Enter the email address of the account first.' };
+    }
+    try {
+      await sendPasswordResetEmail(auth, cleanEmail);
+      return {
+        ok: true,
+        message: `Password reset link sent to ${cleanEmail}. Check the inbox (and spam) on that account.`,
+      };
+    } catch (err) {
+      console.error('Password reset failed:', err);
+      return {
+        ok: false,
+        message: describeFirebaseAuthError(err),
+      };
     }
   };
 
@@ -1012,21 +1043,16 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       fullName: cleanName,
       studentStaffId: cleanId,
     };
+    if (isFirebaseConnectedUser && auth.currentUser) {
+      await updateDoc(doc(db, 'users', auth.currentUser.uid), {
+        fullName: cleanName,
+        studentStaffId: cleanId,
+      });
+    }
     setCurrentUser(updated);
     setRegisteredUsers((prev) =>
       prev.map((u) => (u.uid === currentUser.uid ? updated : u))
     );
-
-    if (isFirebaseConnectedUser && auth.currentUser) {
-      try {
-        await updateDoc(doc(db, 'users', auth.currentUser.uid), {
-          fullName: cleanName,
-          studentStaffId: cleanId,
-        });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `users/${auth.currentUser.uid}`);
-      }
-    }
   };
 
   const updateSettings = async (partial: Partial<CanteenSettings>) => {
@@ -1036,15 +1062,20 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       ...settings,
       ...partial,
     };
-    setSettings(nextSettings);
+    // Firestore rejects `undefined` values, and the rules allow only known keys,
+    // so drop empty/undefined fields before the write.
+    const payload: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(nextSettings)) {
+      if (value === undefined || value === null) continue;
+      payload[key] = value;
+    }
 
     if (isFirebaseConnectedUser && auth.currentUser) {
-      try {
-        await setDoc(doc(db, 'settings', 'global'), nextSettings);
-      } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, 'settings/global');
-      }
+      // Connected mode: the shared doc is the source of truth. If the write is
+      // rejected the UI must NOT pretend the setting changed.
+      await setDoc(doc(db, 'settings', 'global'), payload);
     }
+    setSettings(nextSettings);
   };
 
   const saveMenuItem = async (item: Omit<MenuItem, 'id'> & { id?: string }) => {
@@ -1062,19 +1093,16 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       available: Boolean(item.available),
     };
 
+    if (isFirebaseConnectedUser && auth.currentUser) {
+      // Only the fields the security rules accept (dietaryBadge is derived from
+      // the name/description and is never persisted).
+      const { id: _id, dietaryBadge: _badge, createdAt: _c, updatedAt: _u, ...payload } = cleanItem;
+      await setDoc(doc(db, 'menu', itemId), { ...payload, updatedAt: Date.now() });
+    }
     setMenu((prev) => {
       const exists = prev.some((m) => m.id === itemId);
       return exists ? prev.map((m) => (m.id === itemId ? cleanItem : m)) : [cleanItem, ...prev];
     });
-
-    if (isFirebaseConnectedUser && auth.currentUser) {
-      try {
-        const { id: _id, ...payload } = cleanItem;
-        await setDoc(doc(db, 'menu', itemId), payload);
-      } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `menu/${itemId}`);
-      }
-    }
   };
 
   const updateMenuItemPhoto = async (itemId: string, photoUrl: string) => {
@@ -1085,33 +1113,30 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const defaultItem = SEED_SOUTH_INDIAN_MENU.find((m) => m.id === itemId);
     const resolvedPhoto = trimmed || defaultItem?.photo || SEED_SOUTH_INDIAN_MENU[0].photo;
 
+    if (isFirebaseConnectedUser && auth.currentUser) {
+      await updateDoc(doc(db, 'menu', itemId), { photo: resolvedPhoto });
+    }
     setMenu((prev) =>
       prev.map((m) => (m.id === itemId ? { ...m, photo: resolvedPhoto } : m))
     );
-
-    if (isFirebaseConnectedUser && auth.currentUser) {
-      try {
-        await updateDoc(doc(db, 'menu', itemId), { photo: resolvedPhoto });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `menu/${itemId}`);
-      }
-    }
   };
 
   const deleteMenuItem = async (id: string) => {
     if (currentUser?.role !== 'admin') return;
-    setMenu((prev) => prev.filter((m) => m.id !== id));
     if (isFirebaseConnectedUser && auth.currentUser) {
-      try {
-        await deleteDoc(doc(db, 'menu', id));
-      } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, `menu/${id}`);
-      }
+      await deleteDoc(doc(db, 'menu', id));
     }
+    setMenu((prev) => prev.filter((m) => m.id !== id));
   };
 
   const toggleMenuItemAvailability = async (id: string, available: boolean) => {
     if (currentUser?.role !== 'admin' && currentUser?.role !== 'kitchen') return;
+
+    // Write the shared doc FIRST: if stock could not be updated, the kitchen
+    // must not be told the item is sold out (and must not refund orders).
+    if (isFirebaseConnectedUser && auth.currentUser) {
+      await updateDoc(doc(db, 'menu', id), { available });
+    }
     setMenu((prev) => prev.map((m) => (m.id === id ? { ...m, available } : m)));
 
     // If an item runs out (!available), automatically refund any 'placed' orders containing this item!
@@ -1127,13 +1152,6 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     }
 
-    if (isFirebaseConnectedUser && auth.currentUser) {
-      try {
-        await updateDoc(doc(db, 'menu', id), { available });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `menu/${id}`);
-      }
-    }
   };
 
   const setItemQuantity = (itemId: string, qty: number) => {
@@ -1315,6 +1333,15 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const snapshot = computeAuthoritativeOrderSnapshot(cart, menu, serverDiscount);
     if (snapshot.items.length === 0) {
       throw new Error('Your cart has no available items.');
+    }
+    if (snapshot.skippedSoldOutNames.length > 0) {
+      throw new Error(
+        `Just sold out: ${snapshot.skippedSoldOutNames.join(', ')}. ${
+          snapshot.items.length > 0
+            ? 'Remove it to continue with the rest of your cart.'
+            : 'Please pick something else.'
+        }`
+      );
     }
 
     const dateStr = getTodayDateStr();
@@ -1675,6 +1702,24 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       updatedAtMs: nowMs,
     };
 
+    // Shared queue first: only show the new status locally once Firestore has
+    // accepted it, otherwise the kitchen screen would lie about the order.
+    if (isFirebaseConnectedUser && auth.currentUser) {
+      try {
+        await updateDoc(doc(db, 'orders', orderId), {
+          status: nextStatus,
+          ...(readyAtMs ? { readyAtMs } : {}),
+          updatedAtMs: nowMs,
+        });
+      } catch (err) {
+        console.error(`Could not move order ${orderId} to ${nextStatus}:`, err);
+        throw new Error(
+          'The shared kitchen queue did not accept that update. Check the connection and try again.'
+        );
+      }
+    }
+
+    // Only announce "ready" once the write really landed.
     if (
       nextStatus === 'ready' &&
       !notifiedReadyOrderIdsRef.current.has(target.id)
@@ -1693,18 +1738,6 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setOrders((prev) =>
       prev.map((o) => (o.id === orderId ? updatedOrder : o))
     );
-
-    if (isFirebaseConnectedUser && auth.currentUser) {
-      try {
-        await updateDoc(doc(db, 'orders', orderId), {
-          status: nextStatus,
-          ...(readyAtMs ? { readyAtMs } : {}),
-          updatedAtMs: nowMs,
-        });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `orders/${orderId}`);
-      }
-    }
   };
 
   const rejectKitchenOrderWithRefund = async (orderId: string, reason: string) => {
@@ -2188,6 +2221,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         signupWithEmail,
         loginWithGoogle,
         quickDemoLogin,
+        requestPasswordReset,
         logout,
         updateOwnProfile,
         menu,

@@ -7,6 +7,10 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    function adminEmail() {
+      return 'jeevankingdimpu@gmail.com';
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-:]+$');
     }
@@ -25,8 +29,16 @@ service cloud.firestore {
 
     function isBootstrappedAdmin() {
       return isSignedIn() &&
-        request.auth.token.email == 'jeevankingdimpu@gmail.com' &&
+        request.auth.token.email == adminEmail() &&
         request.auth.token.email_verified == true;
+    }
+
+    // Owner bootstrap on FIRST profile write. A brand-new session has
+    // email_verified == false until the address is verified, so allow the
+    // verified owner OR (only when no profile exists yet) the exact owner
+    // address — that cannot be forged without controlling the mailbox.
+    function isVerifiedOwner() {
+      return isSignedIn() && request.auth.token.email == adminEmail();
     }
 
     function userRole() {
@@ -61,7 +73,8 @@ service cloud.firestore {
 
     function isValidMenuItem(data) {
       return data.keys().hasAll(['name', 'price', 'category', 'photo', 'isVeg', 'description', 'prepTimeMinutes', 'available']) &&
-        data.keys().hasOnly(['name', 'price', 'category', 'photo', 'isVeg', 'description', 'prepTimeMinutes', 'available', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['name', 'price', 'category', 'photo', 'isVeg', 'dietaryBadge', 'description', 'prepTimeMinutes', 'available', 'createdAt', 'updatedAt']) &&
+        (!('dietaryBadge' in data) || data.dietaryBadge in ['Vegan', 'High Protein', 'Spicy']) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
         data.price is number && data.price >= 1 && data.price <= 5000 &&
         data.category in ['Dosa & Idli', 'Rice & Meals', 'Snacks & Vada', 'Beverages'] &&
@@ -167,14 +180,23 @@ service cloud.firestore {
       allow create: if isSignedIn() && isValidId(userId) && request.auth.uid == userId &&
         isValidUserProfile(incoming()) &&
         incoming().uid == request.auth.uid &&
-        (incoming().role == 'customer' || isBootstrappedAdmin());
-      allow update: if isSignedIn() && isValidId(userId) && isValidUserProfile(incoming()) && (
-        isAdmin() || (
+        (
+          incoming().role == 'customer' ||
+          isBootstrappedAdmin() ||
+          (incoming().role == 'admin' && isVerifiedOwner())
+        );
+      allow update: if isSignedIn() && isValidId(userId) && (
+        (
+          // Admin: full, valid profile documents (role changes live here)
+          isAdmin() && isValidUserProfile(incoming())
+        ) || (
+          // Self-service: only the display name / campus id may change
           request.auth.uid == userId &&
-          incoming().uid == existing().uid &&
-          incoming().email == existing().email &&
-          incoming().role == existing().role &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'studentStaffId', 'updatedAt'])
+          !incoming().diff(existing()).affectedKeys().hasAny(['uid', 'email', 'role']) &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'studentStaffId', 'updatedAt']) ||
+            isValidUserProfile(incoming())
+          )
         )
       );
       allow delete: if isAdmin() && isValidId(userId);

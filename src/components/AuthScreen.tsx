@@ -26,6 +26,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
     signupWithEmail,
     loginWithGoogle,
     quickDemoLogin,
+    requestPasswordReset,
     logout,
     authLoading,
     authError,
@@ -39,6 +40,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
   const [studentStaffId, setStudentStaffId] = useState('');
+  const [resetMessage, setResetMessage] = useState<string | null>(null);
 
   useEffect(() => {
     setMode('login');
@@ -48,7 +50,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
     setPassword('');
     setFullName('');
     setStudentStaffId('');
+    setResetMessage(null);
   }, [activePortal]);
+
+  // Kitchen/Admin staff sign up on the Ordering website first (real Firebase
+  // account with their own password); an admin then promotes that email. The
+  // staff portals therefore only ever LOG IN.
+  const takesStaffSignup = activePortal === 'kitchen' || activePortal === 'admin';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -116,6 +124,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
     { id: 'light', label: 'Light', icon: Sun },
     { id: 'dark', label: 'Dark', icon: Moon },
   ];
+
+  const handlePasswordReset = async () => {
+    const res = await requestPasswordReset(email);
+    setResetMessage(res.message);
+  };
 
   return (
     <div className="ios-ambient-canvas min-h-screen px-4 py-8 sm:px-6 lg:px-8">
@@ -284,6 +297,23 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
                   </span>
                 )}
 
+                {takesStaffSignup && mode === 'login' && (
+                  <p className="mt-3 text-[11px] leading-relaxed text-slate-500">
+                    First time? Sign up once on the{' '}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        window.open(`${window.location.origin}/?portal=order`, '_blank', 'noopener')
+                      }
+                      className="font-semibold text-slate-700 underline underline-offset-2 cursor-pointer"
+                    >
+                      Ordering website
+                    </button>{' '}
+                    with the same email, then ask an admin to grant{' '}
+                    {activePortal === 'kitchen' ? 'Kitchen' : 'Admin'} access under Roles.
+                  </p>
+                )}
+
                 <button
                   type="button"
                   onClick={onOpenGuide}
@@ -400,6 +430,21 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
                   />
                 </div>
 
+                {mode === 'login' && (
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={handlePasswordReset}
+                      className="text-[11px] font-semibold text-slate-600 underline underline-offset-2 hover:text-slate-900 cursor-pointer"
+                    >
+                      Forgot password?
+                    </button>
+                    <span className="text-[11px] text-slate-400">
+                      Resets go to your email
+                    </span>
+                  </div>
+                )}
+
                 <button
                   type="submit"
                   disabled={authLoading}
@@ -408,6 +453,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
                   {authLoading ? 'Please wait...' : portalMeta.submitLabel}
                 </button>
               </form>
+
+              {resetMessage && (
+                <p
+                  role="status"
+                  className="mt-3 rounded-xl bg-slate-50 px-3 py-2 text-[11px] font-medium leading-relaxed text-slate-700"
+                >
+                  {resetMessage}
+                </p>
+              )}
 
               <div className="mt-4">
                 <button
