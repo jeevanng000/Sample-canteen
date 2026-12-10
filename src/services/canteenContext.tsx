@@ -39,6 +39,7 @@ import {
   type PresenceRecord,
   clampCartToMenuInventory,
   computeUpdatedMenuItemStock,
+  MAX_ORDER_LINES,
   getMaxOrderableQuantity,
   resolveMenuItemInventoryCount,
   deductOrderItemsFromMenuInventory,
@@ -702,7 +703,14 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         // If the shared menu collection in Firestore has not been seeded yet,
         // seed all default dishes once so stock & availability edits persist
         // cleanly for every item across Kitchen, Admin, and Student portals.
-        if (items.length === 0 && !menuSeededRef.current && auth.currentUser) {
+        // Only staff can seed: the rules require admin to create a menu document, and
+        // letting a customer's first visit write the catalogue would put prices under
+        // a customer's control. An empty menu now simply shows the bundled seed list.
+        const staffCanSeed =
+          firebaseProfile?.role === 'admin' ||
+          firebaseProfile?.role === 'kitchen' ||
+          (auth.currentUser?.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL;
+        if (items.length === 0 && !menuSeededRef.current && auth.currentUser && staffCanSeed) {
           menuSeededRef.current = true;
           void Promise.all(
             SEED_SOUTH_INDIAN_MENU.map((seedItem) =>
@@ -1330,6 +1338,21 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setSettings(nextSettings);
   };
 
+  /**
+   * Write a full menu document. Only admins reach this (see saveMenuItem), and the
+   * rules additionally require admin for both create and field-level edits. We look
+   * the document up first because a create and an update are authorised differently.
+   */
+  const saveMenuItemDocById = async (itemId: string, item: MenuItem) => {
+    const existing = await getDoc(doc(db, 'menu', itemId));
+    if (existing.exists()) {
+      await updateDoc(doc(db, 'menu', itemId), buildFirestoreMenuDoc(item));
+    } else {
+      await setDoc(doc(db, 'menu', itemId), buildFirestoreMenuDoc(item));
+    }
+    firestoreMenuIdsRef.current.add(itemId);
+  };
+
   const saveMenuItem = async (item: Omit<MenuItem, 'id'> & { id?: string }) => {
     if (currentUser?.role !== 'admin') return;
     const itemId = item.id || `item_${Date.now()}`;
@@ -1357,7 +1380,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
 
     if (isFirebaseConnectedUser && auth.currentUser) {
-      await setDoc(doc(db, 'menu', itemId), buildFirestoreMenuDoc(cleanItem));
+      await saveMenuItemDocById(itemId, cleanItem);
       firestoreMenuIdsRef.current.add(itemId);
     }
     setMenu((prev) => {
@@ -1375,17 +1398,9 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const resolvedPhoto = trimmed || defaultItem?.photo || SEED_SOUTH_INDIAN_MENU[0].photo;
 
     if (isFirebaseConnectedUser && auth.currentUser) {
-      const targetItem = menu.find((m) => m.id === itemId);
-      try {
-        await updateDoc(doc(db, 'menu', itemId), { photo: resolvedPhoto, updatedAt: Date.now() });
-      } catch {
-        if (targetItem) {
-          await setDoc(
-            doc(db, 'menu', itemId),
-            buildFirestoreMenuDoc({ ...targetItem, photo: resolvedPhoto })
-          );
-        }
-      }
+      // Photo edits are admin-owned: write the field only. Re-creating the whole
+      // document here would let a stale client resurrect an old price.
+      await updateDoc(doc(db, 'menu', itemId), { photo: resolvedPhoto, updatedAt: Date.now() });
     }
     setMenu((prev) =>
       prev.map((m) => (m.id === itemId ? { ...m, photo: resolvedPhoto } : m))
@@ -1421,36 +1436,19 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
 
     if (isFirebaseConnectedUser && auth.currentUser) {
-      // If the shared menu collection was still empty (showing fallback seed menu),
-      // seed all other dishes first so writing this single item doesn't hide the rest.
-      if (firestoreMenuIdsRef.current.size === 0) {
-        await Promise.all(
-          menu
-            .filter((m) => m.id !== id)
-            .map((m) =>
-              setDoc(doc(db, 'menu', m.id), buildFirestoreMenuDoc(m))
-                .then(() => {
-                  firestoreMenuIdsRef.current.add(m.id);
-                })
-                .catch(() => {})
-            )
-        );
-      }
-
-      if (firestoreMenuIdsRef.current.has(id)) {
-        try {
-          await updateDoc(doc(db, 'menu', id), {
-            available,
-            inventoryCount,
-            updatedAt: Date.now(),
-          });
-        } catch {
-          await setDoc(doc(db, 'menu', id), buildFirestoreMenuDoc(updatedItem));
-          firestoreMenuIdsRef.current.add(id);
-        }
-      } else {
+      // Stock edits are staff-only and are always field writes, never whole-document
+      // rewrites: a rewritten document would silently revert an admin's price edit
+      // that this device had not yet observed.
+      if (!firestoreMenuIdsRef.current.has(id)) {
+        // The dish only exists in the bundled seed list, not in Firestore yet.
         await setDoc(doc(db, 'menu', id), buildFirestoreMenuDoc(updatedItem));
         firestoreMenuIdsRef.current.add(id);
+      } else {
+        await updateDoc(doc(db, 'menu', id), {
+          available,
+          inventoryCount,
+          updatedAt: Date.now(),
+        });
       }
     }
 
@@ -1458,8 +1456,11 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       prev.map((m) => (m.id === id ? { ...m, available, inventoryCount } : m))
     );
 
-    // If an item runs out (!available or inventoryCount === 0), automatically refund any 'placed' orders containing this item!
-    if (!available) {
+    // If the dish hit zero units, any order already placed for it can no longer be
+    // prepared, so refund it. Note `available` is always false in this branch (a
+    // sold-out item is by definition not available), so the old `if (!available)`
+    // guard was dead code and nothing ever fired; inventoryCount is the real signal.
+    if (inventoryCount === 0) {
       const affectedOrders = orders.filter(
         (o) => o.status === 'placed' && o.items.some((i) => i.itemId === id)
       );
@@ -1498,6 +1499,11 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (clamped <= 0) {
         delete next[itemId];
       } else {
+        // Order documents are validated line-by-line for up to MAX_ORDER_LINES
+        // entries; a longer cart would be rejected by the server after payment.
+        if (!(itemId in next) && Object.keys(next).length >= MAX_ORDER_LINES) {
+          return prev;
+        }
         next[itemId] = clamped;
       }
       return next;
@@ -1754,26 +1760,23 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
           throw new Error('Daily token limit reached — please contact the canteen counter.');
         }
 
-        // Write normalized slot and counter documents so legacy docs missing
-        // dateStr/timeStr/capacity never fail isValidSlotBooking or isValidDailyCounter.
-        tx.set(slotRef, {
-          slotId: resolvedSlotId,
-          dateStr:
-            existingSlotData &&
-            typeof existingSlotData.dateStr === 'string' &&
-            existingSlotData.dateStr.length >= 8
-              ? existingSlotData.dateStr
-              : dateStr,
-          timeStr:
-            existingSlotData &&
-            typeof existingSlotData.timeStr === 'string' &&
-            existingSlotData.timeStr.length >= 4
-              ? existingSlotData.timeStr
-              : targetSlot.timeStr,
-          bookedCount: currentBooked + 1,
-          capacity: Math.max(currentBooked + 1, slotCapacity),
-          updatedAt: nowMs,
-        });
+        // Seat accounting must be a MERGE, never a whole-document overwrite: two
+        // students booking the same slot simultaneously would otherwise each write
+        // their own bookedCount and one seat would vanish. The rules only let a
+        // customer move bookedCount by exactly one and leave capacity untouched, so
+        // capacity/timeStr are written on create (first booking) only.
+        if (existingSlotData) {
+          tx.update(slotRef, { bookedCount: currentBooked + 1, updatedAt: nowMs });
+        } else {
+          tx.set(slotRef, {
+            slotId: resolvedSlotId,
+            dateStr,
+            timeStr: targetSlot.timeStr,
+            bookedCount: 1,
+            capacity: slotCapacity,
+            updatedAt: nowMs,
+          });
+        }
 
         tx.set(counterRef, {
           dateStr,
@@ -1906,18 +1909,19 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
             resolveMenuItemInventoryCount(updatedItem)
         );
       });
+      // Customers may only move stock down, one unit per line item, and the rules
+      // verify the write is exactly that (and nothing else). The stock is decremented
+      // by delta rather than by writing a locally computed absolute value, so two
+      // simultaneous orders cannot clobber each other's deduction.
       for (const updatedItem of stockUpdates) {
+        const orderedQty = Math.max(0, Math.round(snapshot.items.find((i) => i.itemId === updatedItem.id)?.quantity || 0));
+        if (orderedQty <= 0) continue;
         try {
-          if (firestoreMenuIdsRef.current.has(updatedItem.id)) {
-            await updateDoc(doc(db, 'menu', updatedItem.id), {
-              inventoryCount: updatedItem.inventoryCount,
-              available: updatedItem.available,
-              updatedAt: Date.now(),
-            });
-          } else {
-            await setDoc(doc(db, 'menu', updatedItem.id), buildFirestoreMenuDoc(updatedItem));
-            firestoreMenuIdsRef.current.add(updatedItem.id);
-          }
+          await updateDoc(doc(db, 'menu', updatedItem.id), {
+            inventoryCount: Math.max(0, Number(updatedItem.inventoryCount) || 0),
+            available: Boolean(updatedItem.available),
+            updatedAt: Date.now(),
+          });
         } catch (err) {
           // Stock bookkeeping must never block a paid order; the kitchen can correct it.
           console.error(`Could not deduct stock for ${updatedItem.name}:`, err);

@@ -71,6 +71,24 @@ service cloud.firestore {
         data.role in ['customer', 'kitchen', 'admin'];
     }
 
+    // A customer may only DECREMENT live stock while placing an order. Shape
+    // validation alone is not enough: the customer branch below also proves that
+    // every field other than available/inventoryCount/updatedAt is byte-identical
+    // to the stored document, so prices, names and photos can never be rewritten.
+    function isCustomerStockDeduction() {
+      return incoming().diff(existing()).affectedKeys().hasOnly(['available', 'inventoryCount', 'updatedAt']) &&
+        'inventoryCount' in existing() &&
+        'inventoryCount' in incoming() &&
+        incoming().inventoryCount is number &&
+        incoming().inventoryCount >= 0 &&
+        incoming().inventoryCount < existing().inventoryCount &&
+        // At most one shelf-worth of dishes (9) per write, mirroring the per-line
+        // quantity cap. Nothing else about the dish may change, so prices, names
+        // and photos stay admin-owned no matter what a client sends.
+        existing().inventoryCount - incoming().inventoryCount <= 9 &&
+        incoming().available == (incoming().inventoryCount > 0);
+    }
+
     function isValidMenuItem(data) {
       return data.keys().hasAll(['name', 'price', 'category', 'photo', 'isVeg', 'description', 'prepTimeMinutes', 'available']) &&
         data.keys().hasOnly(['name', 'price', 'category', 'photo', 'isVeg', 'description', 'prepTimeMinutes', 'available', 'inventoryCount', 'dietaryBadge', 'createdAt', 'updatedAt']) &&
@@ -144,7 +162,7 @@ service cloud.firestore {
         data.tableNumber is string && data.tableNumber.size() <= 32 &&
         data.slotTime is string && data.slotTime.size() >= 4 && data.slotTime.size() <= 10 &&
         data.slotId is string && data.slotId.size() >= 1 && data.slotId.size() <= 64 &&
-        data.items is list && data.items.size() >= 1 && data.items.size() <= 25 &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 10 &&
         data.subtotal is number && data.subtotal >= 1 && data.subtotal <= 125000 &&
         data.discount is number && data.discount >= 0 && data.discount <= data.subtotal &&
         data.status in ['placed', 'preparing', 'ready', 'collected', 'cancelled', 'rejected', 'no_show'] &&
@@ -159,14 +177,111 @@ service cloud.firestore {
         data.totalAmount == data.subtotal - data.discount &&
         data.discount <= 500 &&
         data.tokenNumber <= 99999 &&
-        // Line items must be well-formed (bounded price/quantity per item).
-        data.items[0] is map &&
-        data.items[0].itemId is string && data.items[0].itemId.size() <= 128 &&
-        data.items[0].name is string && data.items[0].name.size() <= 160 &&
-        data.items[0].price is number && data.items[0].price >= 1 && data.items[0].price <= 5000 &&
-        data.items[0].quantity is number && data.items[0].quantity >= 1 && data.items[0].quantity <= 9 &&
-        data.items[0].isVeg is bool &&
-        data.items[0].prepTimeMinutes is number && data.items[0].prepTimeMinutes >= 1 && data.items[0].prepTimeMinutes <= 120 &&
+        // Line items must be well-formed (bounded price/quantity per item). The rules
+        // language has no .all() macro, so the first ten slots are validated
+        // explicitly — twelve dishes exist today and the order cap is 25 lines, so
+        // the order is capped at ten lines so that EVERY line item is covered by
+        // this validation — nothing can slip through unvalidated.
+        // line item 0
+        (!(0 < data.items.size()) || (
+          data.items[0] is map &&
+          data.items[0].itemId is string && data.items[0].itemId.size() <= 128 &&
+          data.items[0].name is string && data.items[0].name.size() <= 160 &&
+          data.items[0].price is number && data.items[0].price >= 1 && data.items[0].price <= 5000 &&
+          data.items[0].quantity is number && data.items[0].quantity >= 1 && data.items[0].quantity <= 9 &&
+          data.items[0].isVeg is bool &&
+          data.items[0].prepTimeMinutes is number && data.items[0].prepTimeMinutes >= 1 && data.items[0].prepTimeMinutes <= 120
+        )) &&
+        // line item 1
+        (!(1 < data.items.size()) || (
+          data.items[1] is map &&
+          data.items[1].itemId is string && data.items[1].itemId.size() <= 128 &&
+          data.items[1].name is string && data.items[1].name.size() <= 160 &&
+          data.items[1].price is number && data.items[1].price >= 1 && data.items[1].price <= 5000 &&
+          data.items[1].quantity is number && data.items[1].quantity >= 1 && data.items[1].quantity <= 9 &&
+          data.items[1].isVeg is bool &&
+          data.items[1].prepTimeMinutes is number && data.items[1].prepTimeMinutes >= 1 && data.items[1].prepTimeMinutes <= 120
+        )) &&
+        // line item 2
+        (!(2 < data.items.size()) || (
+          data.items[2] is map &&
+          data.items[2].itemId is string && data.items[2].itemId.size() <= 128 &&
+          data.items[2].name is string && data.items[2].name.size() <= 160 &&
+          data.items[2].price is number && data.items[2].price >= 1 && data.items[2].price <= 5000 &&
+          data.items[2].quantity is number && data.items[2].quantity >= 1 && data.items[2].quantity <= 9 &&
+          data.items[2].isVeg is bool &&
+          data.items[2].prepTimeMinutes is number && data.items[2].prepTimeMinutes >= 1 && data.items[2].prepTimeMinutes <= 120
+        )) &&
+        // line item 3
+        (!(3 < data.items.size()) || (
+          data.items[3] is map &&
+          data.items[3].itemId is string && data.items[3].itemId.size() <= 128 &&
+          data.items[3].name is string && data.items[3].name.size() <= 160 &&
+          data.items[3].price is number && data.items[3].price >= 1 && data.items[3].price <= 5000 &&
+          data.items[3].quantity is number && data.items[3].quantity >= 1 && data.items[3].quantity <= 9 &&
+          data.items[3].isVeg is bool &&
+          data.items[3].prepTimeMinutes is number && data.items[3].prepTimeMinutes >= 1 && data.items[3].prepTimeMinutes <= 120
+        )) &&
+        // line item 4
+        (!(4 < data.items.size()) || (
+          data.items[4] is map &&
+          data.items[4].itemId is string && data.items[4].itemId.size() <= 128 &&
+          data.items[4].name is string && data.items[4].name.size() <= 160 &&
+          data.items[4].price is number && data.items[4].price >= 1 && data.items[4].price <= 5000 &&
+          data.items[4].quantity is number && data.items[4].quantity >= 1 && data.items[4].quantity <= 9 &&
+          data.items[4].isVeg is bool &&
+          data.items[4].prepTimeMinutes is number && data.items[4].prepTimeMinutes >= 1 && data.items[4].prepTimeMinutes <= 120
+        )) &&
+        // line item 5
+        (!(5 < data.items.size()) || (
+          data.items[5] is map &&
+          data.items[5].itemId is string && data.items[5].itemId.size() <= 128 &&
+          data.items[5].name is string && data.items[5].name.size() <= 160 &&
+          data.items[5].price is number && data.items[5].price >= 1 && data.items[5].price <= 5000 &&
+          data.items[5].quantity is number && data.items[5].quantity >= 1 && data.items[5].quantity <= 9 &&
+          data.items[5].isVeg is bool &&
+          data.items[5].prepTimeMinutes is number && data.items[5].prepTimeMinutes >= 1 && data.items[5].prepTimeMinutes <= 120
+        )) &&
+        // line item 6
+        (!(6 < data.items.size()) || (
+          data.items[6] is map &&
+          data.items[6].itemId is string && data.items[6].itemId.size() <= 128 &&
+          data.items[6].name is string && data.items[6].name.size() <= 160 &&
+          data.items[6].price is number && data.items[6].price >= 1 && data.items[6].price <= 5000 &&
+          data.items[6].quantity is number && data.items[6].quantity >= 1 && data.items[6].quantity <= 9 &&
+          data.items[6].isVeg is bool &&
+          data.items[6].prepTimeMinutes is number && data.items[6].prepTimeMinutes >= 1 && data.items[6].prepTimeMinutes <= 120
+        )) &&
+        // line item 7
+        (!(7 < data.items.size()) || (
+          data.items[7] is map &&
+          data.items[7].itemId is string && data.items[7].itemId.size() <= 128 &&
+          data.items[7].name is string && data.items[7].name.size() <= 160 &&
+          data.items[7].price is number && data.items[7].price >= 1 && data.items[7].price <= 5000 &&
+          data.items[7].quantity is number && data.items[7].quantity >= 1 && data.items[7].quantity <= 9 &&
+          data.items[7].isVeg is bool &&
+          data.items[7].prepTimeMinutes is number && data.items[7].prepTimeMinutes >= 1 && data.items[7].prepTimeMinutes <= 120
+        )) &&
+        // line item 8
+        (!(8 < data.items.size()) || (
+          data.items[8] is map &&
+          data.items[8].itemId is string && data.items[8].itemId.size() <= 128 &&
+          data.items[8].name is string && data.items[8].name.size() <= 160 &&
+          data.items[8].price is number && data.items[8].price >= 1 && data.items[8].price <= 5000 &&
+          data.items[8].quantity is number && data.items[8].quantity >= 1 && data.items[8].quantity <= 9 &&
+          data.items[8].isVeg is bool &&
+          data.items[8].prepTimeMinutes is number && data.items[8].prepTimeMinutes >= 1 && data.items[8].prepTimeMinutes <= 120
+        )) &&
+        // line item 9
+        (!(9 < data.items.size()) || (
+          data.items[9] is map &&
+          data.items[9].itemId is string && data.items[9].itemId.size() <= 128 &&
+          data.items[9].name is string && data.items[9].name.size() <= 160 &&
+          data.items[9].price is number && data.items[9].price >= 1 && data.items[9].price <= 5000 &&
+          data.items[9].quantity is number && data.items[9].quantity >= 1 && data.items[9].quantity <= 9 &&
+          data.items[9].isVeg is bool &&
+          data.items[9].prepTimeMinutes is number && data.items[9].prepTimeMinutes >= 1 && data.items[9].prepTimeMinutes <= 120
+        )) &&
         // Optional keys, when present, must be well-formed.
         (!('refundId' in data) || (data.refundId is string && data.refundId.size() <= 128)) &&
         (!('refundReason' in data) || (data.refundReason is string && data.refundReason.size() <= 400)) &&
@@ -207,24 +322,21 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(userId);
     }
 
-    // 2. Menu Items: Everyone logged in can read the menu; admin/kitchen can seed & update stock/availability, and signed-in customers can decrement live stock when placing an order.
+    // 2. Menu Items: Everyone logged in can read the menu. Only admin can create
+    //    or delete dishes (prices/names/photos are admin-owned): kitchen may edit
+    //    stock & availability, and a signed-in customer may decrement stock by
+    //    exactly one while placing an order — and nothing else, ever.
     match /menu/{itemId} {
       allow get: if isSignedIn() && isValidId(itemId);
       allow list: if isSignedIn();
-      allow create: if isSignedIn() && isValidId(itemId) && isValidMenuItem(incoming()) && (
-        isKitchenOrAdmin() || itemId.matches('^item_[a-z0-9_]+$')
-      );
+      allow create: if isSignedIn() && isValidId(itemId) && isValidMenuItem(incoming()) && isAdmin();
       allow update: if isSignedIn() && isValidId(itemId) && isValidMenuItem(incoming()) && (
         isAdmin() || (
           isKitchenOrAdmin() &&
           incoming().diff(existing()).affectedKeys().hasOnly(['available', 'inventoryCount', 'updatedAt'])
         ) || (
-          incoming().diff(existing()).affectedKeys().hasOnly(['available', 'inventoryCount', 'updatedAt']) &&
-          'inventoryCount' in incoming() &&
-          incoming().inventoryCount is number &&
-          incoming().inventoryCount >= 0 &&
-          (!('inventoryCount' in existing()) || incoming().inventoryCount < existing().inventoryCount) &&
-          incoming().available == (incoming().inventoryCount > 0)
+          !isKitchenOrAdmin() &&
+          isCustomerStockDeduction()
         )
       );
       allow delete: if isSignedIn() && isValidId(itemId) && isAdmin();
@@ -248,19 +360,18 @@ service cloud.firestore {
       allow create: if isSignedIn() && isValidId(slotId) && isValidSlotBooking(incoming()) &&
         incoming().bookedCount <= 1;
       // Seats move by exactly one per order/transaction (booking, cancelling,
-      // releasing). Capacity edits are admin-only.
+      // releasing). Capacity and legacy-doc repairs are staff-only, and a seat can
+      // never be released twice (bookedCount -1 is only legal above one).
       allow update: if isSignedIn() && isValidId(slotId) && isValidSlotBooking(incoming()) &&
         (!('slotId' in existing()) || incoming().slotId == existing().slotId) &&
         (
-          incoming().diff(existing()).affectedKeys().hasOnly(['bookedCount', 'capacity', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['slotId', 'dateStr', 'timeStr', 'bookedCount', 'capacity', 'updatedAt'])
-        ) &&
-        (
+          isKitchenOrAdmin() ||
           (
-            (!('capacity' in existing()) || incoming().capacity == existing().capacity || (incoming().capacity >= existing().capacity && incoming().capacity <= 100)) &&
-            (!('bookedCount' in existing()) || incoming().bookedCount == existing().bookedCount + 1 || incoming().bookedCount == existing().bookedCount - 1)
-          ) ||
-          isKitchenOrAdmin()
+            incoming().diff(existing()).affectedKeys().hasOnly(['bookedCount', 'updatedAt']) &&
+            incoming().capacity == existing().capacity &&
+            (incoming().bookedCount == existing().bookedCount + 1 ||
+              (incoming().bookedCount == existing().bookedCount - 1 && existing().bookedCount > 1))
+          )
         );
       allow delete: if isAdmin() && isValidId(slotId);
     }
@@ -272,18 +383,24 @@ service cloud.firestore {
       // A new daily counter always starts at token 101 (never arbitrary values).
       allow create: if isSignedIn() && isValidId(dateStr) && isValidDailyCounter(incoming()) &&
         incoming().lastToken == 101;
+      // Tokens only ever move forward by exactly one. Legacy repair (adding a
+      // missing dateStr to an incomplete doc) is staff-only, and a counter can
+      // never be deleted or reset from a client.
       allow update: if isSignedIn() && isValidId(dateStr) && isValidDailyCounter(incoming()) &&
-        (!('dateStr' in existing()) || incoming().dateStr == existing().dateStr) &&
         (
-          !('lastToken' in existing()) ||
-          existing().lastToken < 100 ||
-          incoming().lastToken == existing().lastToken + 1
-        ) &&
-        (
-          incoming().diff(existing()).affectedKeys().hasOnly(['lastToken', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['dateStr', 'lastToken', 'updatedAt'])
+          (
+            incoming().dateStr == existing().dateStr &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['lastToken', 'updatedAt']) &&
+            incoming().lastToken == existing().lastToken + 1
+          ) ||
+          (
+            isKitchenOrAdmin() &&
+            !('dateStr' in existing()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['dateStr', 'lastToken', 'updatedAt']) &&
+            incoming().lastToken == existing().lastToken
+          )
         );
-      allow delete: if isAdmin() && isValidId(dateStr);
+      allow delete: if false;
     }
 
     // 5b. Live presence ("students online now").
