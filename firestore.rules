@@ -268,6 +268,26 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // 5b. Live presence ("students online now").
+    // Every open tab writes ONE heartbeat document under its own uid; anyone
+    // signed in can read the room so the header counter is realtime. Writes are
+    // limited to the owner's own doc and a bounded heartbeat timestamp, so a
+    // client can never fake another person being online for long.
+    match /presence/{presenceId} {
+      allow get, list: if isSignedIn() && isValidId(presenceId);
+      allow create, update: if isSignedIn() && isValidId(presenceId) &&
+        incoming().userId == request.auth.uid &&
+        incoming().keys().hasAll(['userId', 'portal', 'role', 'lastSeenMs']) &&
+        incoming().keys().hasOnly(['userId', 'portal', 'role', 'lastSeenMs']) &&
+        incoming().portal in ['order', 'kitchen', 'admin'] &&
+        incoming().role in ['customer', 'kitchen', 'admin'] &&
+        incoming().lastSeenMs is number &&
+        // Heartbeats may not be dated in the past or far into the future.
+        incoming().lastSeenMs <= request.time.toMillis() + 120000 &&
+        incoming().lastSeenMs >= request.time.toMillis() - 300000;
+      allow delete: if isSignedIn() && resource.data.userId == request.auth.uid;
+    }
+
     // 6. Orders: Customer creates and reads own orders (can cancel only while placed); Kitchen/Admin manages queue & refunds.
     match /orders/{orderId} {
       allow get: if isSignedIn() && isValidId(orderId) && (

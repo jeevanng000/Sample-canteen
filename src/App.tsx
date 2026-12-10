@@ -18,6 +18,7 @@ import {
   ShoppingBag,
   Sun,
   User,
+  Users,
   UtensilsCrossed,
   X,
 } from 'lucide-react';
@@ -244,6 +245,52 @@ export const SyncStatusPill: React.FC = () => {
 };
 
 /**
+ * "Students online now" — a realtime headcount of people browsing the ordering
+ * website (heartbeat presence docs, stale tabs excluded). Kitchen/admin tabs are
+ * not counted because they cannot place orders.
+ */
+export const StudentsOnlinePill: React.FC = () => {
+  const { studentsOnline, syncStatus } = useCanteen();
+  const [pulse, setPulse] = useState(false);
+
+  // Brief pulse whenever the number changes, so staff notice arrivals/departures.
+  const previous = React.useRef(studentsOnline);
+  useEffect(() => {
+    if (previous.current === studentsOnline) return;
+    previous.current = studentsOnline;
+    setPulse(true);
+    const timer = window.setTimeout(() => setPulse(false), 900);
+    return () => window.clearTimeout(timer);
+  }, [studentsOnline]);
+
+  if (syncStatus === 'signed-out') return null;
+
+  const label = studentsOnline === 1 ? '1 student online' : `${studentsOnline} students online`;
+
+  return (
+    <span
+      title="People on the ordering website right now. Counted from live heartbeats on this device network."
+      aria-live="polite"
+      className={`inline-flex min-h-[28px] items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-semibold transition-colors ${
+        pulse
+          ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+          : 'border-slate-200 bg-white/80 text-slate-600'
+      }`}
+    >
+      <span className="relative flex h-1.5 w-1.5 shrink-0">
+        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-70" />
+        <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-emerald-500" />
+      </span>
+      <Users className="hidden h-3 w-3 sm:inline" aria-hidden="true" />
+      <span className="whitespace-nowrap">
+        <span className="sm:hidden">{studentsOnline}</span>
+        <span className="hidden sm:inline">{label}</span>
+      </span>
+    </span>
+  );
+};
+
+/**
  * Global, dismissible warning shown when a signed-in device loses its realtime
  * connection to the shared canteen data. Without it, users would silently see a
  * frozen queue and assume orders are not reaching the kitchen.
@@ -401,6 +448,7 @@ const StudentOrderingWebsite: React.FC<{
               <span>Exit Student-Only Preview</span>
             </button>
           )}
+          <StudentsOnlinePill />
           <SyncStatusPill />
           <ThemeModeControl />
           {!isUrlStudentOnly && (
@@ -560,6 +608,7 @@ const KitchenPortalWebsite: React.FC<{ onOpenGuide: () => void }> = ({ onOpenGui
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          <StudentsOnlinePill />
           <SyncStatusPill />
           <ThemeModeControl />
           <button
@@ -612,6 +661,7 @@ const AdminAndPaymentWebsite: React.FC<{ onOpenGuide: () => void }> = ({ onOpenG
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          <StudentsOnlinePill />
           <SyncStatusPill />
           <ThemeModeControl />
           <button

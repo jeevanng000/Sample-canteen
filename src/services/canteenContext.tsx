@@ -33,6 +33,10 @@ import {
   DEFAULT_KITCHEN_CREDENTIALS,
   describeFirebaseAuthError,
   validateOrderFeedbackInput,
+  buildPresenceId,
+  countStudentsOnline,
+  PRESENCE_HEARTBEAT_MS,
+  type PresenceRecord,
   clampCartToMenuInventory,
   getMaxOrderableQuantity,
   deductOrderItemsFromMenuInventory,
@@ -102,6 +106,10 @@ interface CanteenContextValue {
   /** True while a manual refresh is running (drives the skeleton). */
   ordersSyncing: boolean;
   syncOrdersNow: (options?: { showSkeleton?: boolean }) => Promise<void>;
+  /** Students currently browsing the ordering website (realtime). */
+  studentsOnline: number;
+  /** Full presence breakdown (ordering vs other portals) for dashboards. */
+  presenceSummary: { total: number; ordering: number; otherPortals: number };
   /** Order whose rating modal is open (post-order feedback). */
   feedbackPromptOrder: CanteenOrder | null;
   openOrderFeedbackModal: (order: CanteenOrder) => void;
@@ -198,6 +206,7 @@ const STORAGE_KEYS = {
   ORDERS: 'saptien_orders_v10',
   SLOTS: 'saptien_slots_v10',
   COUNTER: 'saptien_counter_v10',
+  PRESENCE_TAB: 'saptien_presence_tab_v1',
 };
 
 function buildInitialSampleState() {
@@ -405,6 +414,9 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [ordersLoading, setOrdersLoading] = useState<boolean>(false);
   const [ordersSyncing, setOrdersSyncing] = useState<boolean>(false);
   const [feedbackPromptOrder, setFeedbackPromptOrder] = useState<CanteenOrder | null>(null);
+  // Live presence: raw heartbeat docs + a ticking clock so stale rows age out.
+  const [presenceRecords, setPresenceRecords] = useState<PresenceRecord[]>([]);
+  const [presenceTick, setPresenceTick] = useState<number>(Date.now());
 
   const isFirebaseConnectedUserRef = useRef<boolean>(false);
   isFirebaseConnectedUserRef.current = isFirebaseConnectedUser;
@@ -731,6 +743,102 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       usersUnsub?.();
     };
   }, [isFirebaseConnectedUser, currentUser?.role]);
+
+  // ---------------------------------------------------------------------
+  // Live presence — "students online now"
+  // Each open tab writes a heartbeat doc (own uid + stable per-tab id) every
+  // PRESENCE_HEARTBEAT_MS and everyone subscribes to the collection, so the
+  // counter updates on every device in realtime. Unsigned-in visitors cannot
+  // write; they simply see the count once they sign in.
+  // ---------------------------------------------------------------------
+  useEffect(() => {
+    if (!isFirebaseConnectedUser || !firebaseProfile || !auth.currentUser) {
+      setPresenceRecords([]);
+      return;
+    }
+
+    // Stable per-tab identity (survives reloads, two tabs = two viewers).
+    let tabId = '';
+    try {
+      tabId = sessionStorage.getItem(STORAGE_KEYS.PRESENCE_TAB) || '';
+      if (!tabId) {
+        tabId =
+          typeof crypto !== 'undefined' && 'randomUUID' in crypto
+            ? crypto.randomUUID().replace(/-/g, '').slice(0, 16)
+            : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+        sessionStorage.setItem(STORAGE_KEYS.PRESENCE_TAB, tabId);
+      }
+    } catch {
+      tabId = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+    }
+
+    const presenceRef = doc(db, 'presence', buildPresenceId(firebaseProfile.uid, tabId));
+    const portal = activePortalRef.current;
+    const role = firebaseProfile.role;
+
+    const beat = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return; // a backgrounded tab is not ordering right now
+      }
+      void setDoc(
+        presenceRef,
+        { userId: firebaseProfile.uid, portal, role, lastSeenMs: Date.now() },
+        { merge: true }
+      ).catch((err) => {
+        console.warn('Presence heartbeat failed (counter disabled for this tab):', err);
+      });
+    };
+
+    beat();
+    const heartbeat = window.setInterval(beat, PRESENCE_HEARTBEAT_MS);
+
+    // Come back to the tab → re-announce immediately, don't wait for the tick.
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') beat();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    const presenceUnsub = onSnapshot(
+      collection(db, 'presence'),
+      (snap) => {
+        const list: PresenceRecord[] = [];
+        snap.forEach((d) => {
+          const data = d.data() as Omit<PresenceRecord, 'id'>;
+          list.push({
+            id: d.id,
+            portal: String(data.portal || ''),
+            role: (data.role || 'customer') as PresenceRecord['role'],
+            lastSeenMs: Number(data.lastSeenMs || 0),
+          });
+        });
+        setPresenceRecords(list);
+        setPresenceTick(Date.now());
+      },
+      (error) => {
+        // Presence is a nicety — never turn it into a sync error banner.
+        console.warn('Presence listener error:', error);
+      }
+    );
+
+    return () => {
+      window.clearInterval(heartbeat);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      presenceUnsub();
+      // Announce the tab closed so the counter drops immediately.
+      void deleteDoc(presenceRef).catch(() => {});
+    };
+  }, [isFirebaseConnectedUser, firebaseProfile, activePortal]);
+
+  // Age stale heartbeats out of the count even when nothing is written.
+  useEffect(() => {
+    const timer = window.setInterval(() => setPresenceTick(Date.now()), PRESENCE_HEARTBEAT_MS);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const presenceSummary = useMemo(
+    () => countStudentsOnline(presenceRecords, presenceTick),
+    [presenceRecords, presenceTick]
+  );
 
   // Remove sold-out items and cap quantities to live stock as the menu changes
   useEffect(() => {
@@ -2363,6 +2471,8 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         ordersLoading,
         ordersSyncing,
         syncOrdersNow,
+        studentsOnline: presenceSummary.total,
+        presenceSummary,
         feedbackPromptOrder,
         openOrderFeedbackModal,
         closeOrderFeedbackModal,
