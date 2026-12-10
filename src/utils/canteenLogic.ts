@@ -231,6 +231,67 @@ export function describeFirebaseAuthError(error: unknown): string {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Live "students online" presence
+// ---------------------------------------------------------------------------
+
+/** How often each open tab refreshes its heartbeat (ms). */
+export const PRESENCE_HEARTBEAT_MS = 30_000;
+
+/** A tab is counted as online while its heartbeat is this fresh (ms). */
+export const PRESENCE_STALE_MS = 90_000;
+
+export interface PresenceRecord {
+  /** Presence doc id (uid + stable per-tab id). */
+  id: string;
+  /** Portal the tab is sitting on. */
+  portal: string;
+  role: 'customer' | 'kitchen' | 'admin';
+  /** Last heartbeat, epoch ms. */
+  lastSeenMs: number;
+}
+
+/**
+ * Builds a stable-per-tab presence id. The tab id lives in sessionStorage so a
+ * reload keeps the same identity, while two tabs count as two viewers.
+ */
+export function buildPresenceId(uid: string, tabId: string): string {
+  const safeUid = String(uid || 'anon').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 60);
+  const safeTab = String(tabId || 'tab').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40);
+  return `p_${safeUid}_${safeTab}`;
+}
+
+/**
+ * Counts students currently browsing the ordering website. Kitchen/admin tabs and
+ * stale heartbeats (closed tab, sleeping phone, dead battery) are excluded, so the
+ * number reflects people who can actually order right now.
+ */
+export function countStudentsOnline(
+  records: PresenceRecord[],
+  nowMs: number,
+  staleMs: number = PRESENCE_STALE_MS
+): { total: number; ordering: number; otherPortals: number } {
+  let ordering = 0;
+  let otherPortals = 0;
+  const seen = new Set<string>();
+
+  for (const record of records) {
+    if (!record || !record.id) continue;
+    // De-duplicate per uid+tab identity in case a listener delivers twice.
+    if (seen.has(record.id)) continue;
+    seen.add(record.id);
+
+    if (record.role === 'kitchen' || record.role === 'admin') continue;
+    const lastSeen = Number(record.lastSeenMs);
+    if (!Number.isFinite(lastSeen) || nowMs - lastSeen > staleMs) continue;
+
+    if (record.portal === 'order') ordering += 1;
+    else otherPortals += 1;
+  }
+
+  return { total: ordering, ordering, otherPortals };
+}
+
 export function getTodayDateStr(now: Date = new Date()): string {
   const year = now.getFullYear();
   const month = String(now.getMonth() + 1).padStart(2, '0');

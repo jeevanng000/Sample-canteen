@@ -859,3 +859,44 @@ test('describeFirebaseAuthError turns Firebase codes into actionable messages', 
   const blank = describeFirebaseAuthError(undefined);
   assert.ok(blank.length > 0);
 });
+
+test('countStudentsOnline counts only fresh student heartbeats and ignores staff tabs', async () => {
+  const { countStudentsOnline, PRESENCE_STALE_MS, PRESENCE_HEARTBEAT_MS } = await import(
+    './canteenLogic'
+  );
+  const now = 1_700_000_000_000;
+
+  const records = [
+    // two students actively ordering
+    { id: 'p_a', portal: 'order', role: 'customer', lastSeenMs: now - 5_000 },
+    { id: 'p_b', portal: 'order', role: 'customer', lastSeenMs: now - 20_000 },
+    // stale tab (closed phone / sleeping) — must not count
+    { id: 'p_stale', portal: 'order', role: 'customer', lastSeenMs: now - PRESENCE_STALE_MS - 1 },
+    // staff tabs never count as students ordering
+    { id: 'p_k', portal: 'kitchen', role: 'kitchen', lastSeenMs: now },
+    { id: 'p_adm', portal: 'admin', role: 'admin', lastSeenMs: now },
+    // student sitting on another portal
+    { id: 'p_prof', portal: 'profile', role: 'customer', lastSeenMs: now - 1_000 },
+  ] as never;
+
+  const summary = countStudentsOnline(records, now);
+  assert.equal(summary.total, 2);
+  assert.equal(summary.ordering, 2);
+  assert.equal(summary.otherPortals, 1);
+
+  // Duplicate delivery of the same presence doc must not double-count.
+  const withDupes = countStudentsOnline([...records, records[0]], now);
+  assert.equal(withDupes.ordering, 2);
+
+  // Everyone gone → zero, never negative.
+  assert.equal(countStudentsOnline([], now).total, 0);
+
+  // Heartbeat cadence must be comfortably below the staleness window, otherwise
+  // active students would blink out of the count.
+  assert.ok(PRESENCE_HEARTBEAT_MS * 2 < PRESENCE_STALE_MS);
+
+  // Presence ids are stable, deterministic and safe for a Firestore doc id.
+  const { buildPresenceId } = await import('./canteenLogic');
+  assert.equal(buildPresenceId('uid 123', 'tab:1'), 'p_uid123_tab1');
+  assert.equal(buildPresenceId('uid 123', 'tab:1'), buildPresenceId('uid 123', 'tab:1'));
+});

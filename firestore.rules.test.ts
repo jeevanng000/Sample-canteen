@@ -493,3 +493,24 @@ test('server-side scrypt password hashing and HMAC session tokens reject tamperi
   const tamperedToken = `${token.slice(0, -4)}aaaa`;
   assert.equal(verifyServerSessionToken(tamperedToken), null);
 });
+
+test('presence rules keep the online counter honest and owner-scoped', () => {
+  const rules = fs.readFileSync(rulesPath, 'utf8');
+  assert.ok(rules.includes('match /presence/{presenceId}'), 'Presence collection must exist');
+  assert.ok(
+    rules.includes('incoming().userId == request.auth.uid'),
+    'A device may only write its own presence heartbeat'
+  );
+  assert.ok(
+    rules.includes("incoming().portal in ['order', 'kitchen', 'admin']"),
+    'Presence portal values must be constrained'
+  );
+  assert.ok(
+    rules.includes('incoming().lastSeenMs <= request.time.toMillis() + 120000'),
+    'Heartbeat timestamps must be bounded so nobody can fake lasting presence'
+  );
+  assert.ok(
+    rules.includes("resource.data.userId == request.auth.uid"),
+    'Only the owner may delete their presence document'
+  );
+});
