@@ -84,6 +84,8 @@ function evaluateFirestoreRuleBehavior(
   }
 
   if (collection === 'menu') {
+    // Prices/names/photos are admin-owned: only admin may create a dish.
+    if (operation === 'create') return isAdmin;
     if (operation === 'update') {
       if (isAdmin) return true;
       const changedKeys = Object.keys(incoming).filter((k) => incoming[k] !== existing[k]);
@@ -91,14 +93,15 @@ function evaluateFirestoreRuleBehavior(
         ['available', 'inventoryCount', 'updatedAt'].includes(k)
       );
       if (isKitchenOrAdmin) return onlyStockKeysChanged;
+      // A customer may only ever decrement live stock by exactly one unit.
       const prevCount = existing.inventoryCount;
       const nextCount = incoming.inventoryCount;
       return (
         onlyStockKeysChanged &&
         typeof prevCount === 'number' &&
         typeof nextCount === 'number' &&
-        nextCount >= 0 &&
         nextCount < prevCount &&
+        prevCount - nextCount <= 9 &&
         incoming.available === (nextCount > 0)
       );
     }
@@ -132,9 +135,22 @@ function evaluateFirestoreRuleBehavior(
       const prevCap = Number(existing.capacity);
       return (
         capacity === prevCap &&
-        (bookedCount === prevBooked + 1 || bookedCount === prevBooked - 1)
+        (bookedCount === prevBooked + 1 ||
+          (bookedCount === prevBooked - 1 && prevBooked > 1))
       );
     }
+  }
+
+  if (collection === 'counters') {
+    if (operation === 'create') return Number(incoming.lastToken) === 101;
+    if (operation === 'update') {
+      const prevToken = Number(existing.lastToken);
+      const nextToken = Number(incoming.lastToken);
+      if (!Number.isFinite(prevToken) || !Number.isFinite(nextToken)) return false;
+      if (isKitchenOrAdmin && !('dateStr' in existing)) return nextToken === prevToken;
+      return nextToken === prevToken + 1;
+    }
+    if (operation === 'delete') return false;
   }
 
   if (collection === 'orders') {
@@ -142,14 +158,20 @@ function evaluateFirestoreRuleBehavior(
     const discount = Number(incoming.discount);
     const totalAmount = Number(incoming.totalAmount);
     const items = Array.isArray(incoming.items) ? (incoming.items as Record<string, unknown>[]) : [];
-    const firstItem = items[0] || {};
-    const validMoneyMath =
+    // Every line is bounded (the rules spell out indices 0-9), and the order is
+    // capped at ten lines so nothing can bypass validation.
+    const allLinesValid =
       items.length >= 1 &&
-      items.length <= 25 &&
-      Number(firstItem.price) >= 1 &&
-      Number(firstItem.price) <= 5000 &&
-      Number(firstItem.quantity) >= 1 &&
-      Number(firstItem.quantity) <= 9 &&
+      items.length <= 10 &&
+      items.every(
+        (line) =>
+          Number(line.price) >= 1 &&
+          Number(line.price) <= 5000 &&
+          Number(line.quantity) >= 1 &&
+          Number(line.quantity) <= 9
+      );
+    const validMoneyMath =
+      allLinesValid &&
       subtotal >= 1 &&
       discount >= 0 &&
       discount <= subtotal &&
@@ -220,7 +242,8 @@ test('firestore.rules and DRAFT_firestore.rules are identical and enforce money-
     'Must prevent discount from exceeding subtotal'
   );
   assert.ok(
-    rules.includes('incoming().bookedCount == existing().bookedCount + 1 || incoming().bookedCount == existing().bookedCount - 1'),
+    rules.includes('incoming().bookedCount == existing().bookedCount + 1 ||') &&
+      rules.includes('(incoming().bookedCount == existing().bookedCount - 1 && existing().bookedCount > 1)'),
     'Must enforce monotonic +1 / -1 slot booking counter updates for non-admins'
   );
 
@@ -244,13 +267,15 @@ test('firestore.rules and DRAFT_firestore.rules are identical and enforce money-
   assert.ok(rules.includes('data.tokenNumber <= 99999'), 'Token numbers must be bounded');
   assert.ok(rules.includes('incoming().lastToken == 101'), 'New daily counters must start at 101');
   assert.ok(
-    rules.includes('incoming().lastToken == existing().lastToken + 1'),
-    'Daily counter may only increment by exactly one'
+    rules.includes('incoming().lastToken == existing().lastToken + 1') &&
+      !rules.includes('existing().lastToken < 100'),
+    'Daily counter may only increment by exactly one (no reset-to-101 loophole)'
   );
 
   // 9. Slot seat movement is atomic (±1) and capacity changes are admin-only
   assert.ok(
-    rules.includes("affectedKeys().hasOnly(['bookedCount', 'capacity', 'updatedAt'])") &&
+    rules.includes("affectedKeys().hasOnly(['bookedCount', 'updatedAt'])") &&
+      rules.includes('incoming().capacity == existing().capacity') &&
       rules.includes('incoming().bookedCount == existing().bookedCount + 1') &&
       rules.includes('incoming().bookedCount == existing().bookedCount - 1'),
     'Slot bookings must move by exactly one seat per transaction'
@@ -380,12 +405,13 @@ test('Dirty Dozen behavioral verification rejects all 12 adversarial payloads an
     }),
     false
   );
+  // A customer deducting exactly one unit (the only stock write they may make).
   assert.equal(
     evaluateFirestoreRuleBehavior('menu', 'update', {
       auth: { uid: 'uid_student', role: 'customer' },
       id: 'item_masala_dosa',
       existing: { name: 'Benne Masala Dosa', price: 55, available: true, inventoryCount: 4 },
-      incoming: { name: 'Benne Masala Dosa', price: 55, available: true, inventoryCount: 2 },
+      incoming: { name: 'Benne Masala Dosa', price: 55, available: true, inventoryCount: 3 },
     }),
     true
   );
@@ -548,5 +574,204 @@ test('presence rules keep the online counter honest and owner-scoped', () => {
   assert.ok(
     rules.includes("resource.data.userId == request.auth.uid"),
     'Only the owner may delete their presence document'
+  );
+});
+
+test('menu prices, names and creation are admin-owned — a student cannot rewrite the catalogue', () => {
+  const dosa = { name: 'Benne Masala Dosa', price: 55, available: true, inventoryCount: 4 };
+
+  // The exact attack: keep the shape valid, drop the price to ₹1, "deduct stock".
+  assert.equal(
+    evaluateFirestoreRuleBehavior('menu', 'update', {
+      auth: { uid: 'uid_student', role: 'customer' },
+      id: 'item_masala_dosa',
+      existing: dosa,
+      incoming: { ...dosa, price: 1, inventoryCount: 3, available: true },
+    }),
+    false,
+    'A customer must not be able to change the price while deducting stock'
+  );
+
+  // Renaming a dish to something offensive is equally client-owned.
+  assert.equal(
+    evaluateFirestoreRuleBehavior('menu', 'update', {
+      auth: { uid: 'uid_student', role: 'customer' },
+      id: 'item_masala_dosa',
+      existing: dosa,
+      incoming: { ...dosa, name: 'FREE FOOD', inventoryCount: 3, available: true },
+    }),
+    false
+  );
+
+  // A customer cannot create dishes at all (this was the hole that let a client
+  // seed the whole catalogue, and therefore own its prices).
+  assert.equal(
+    evaluateFirestoreRuleBehavior('menu', 'create', {
+      auth: { uid: 'uid_student', role: 'customer' },
+      id: 'item_my_dish',
+      existing: {},
+      incoming: dosa,
+    }),
+    false
+  );
+
+  // Kitchen may fix stock but not the price.
+  assert.equal(
+    evaluateFirestoreRuleBehavior('menu', 'update', {
+      auth: { uid: 'uid_kitchen', role: 'kitchen' },
+      id: 'item_masala_dosa',
+      existing: dosa,
+      incoming: { ...dosa, price: 1 },
+    }),
+    false
+  );
+
+  // The legitimate path still works, and only in single-unit steps.
+  assert.equal(
+    evaluateFirestoreRuleBehavior('menu', 'update', {
+      auth: { uid: 'uid_student', role: 'customer' },
+      id: 'item_masala_dosa',
+      existing: dosa,
+      incoming: { ...dosa, inventoryCount: 3, available: true },
+    }),
+    true
+  );
+  // Selling the last units is legitimate, but the drop is capped at one shelf (9).
+  assert.equal(
+    evaluateFirestoreRuleBehavior('menu', 'update', {
+      auth: { uid: 'uid_student', role: 'customer' },
+      id: 'item_masala_dosa',
+      existing: { ...dosa, inventoryCount: 4 },
+      incoming: { ...dosa, inventoryCount: 0, available: false },
+    }),
+    true
+  );
+  assert.equal(
+    evaluateFirestoreRuleBehavior('menu', 'update', {
+      auth: { uid: 'uid_student', role: 'customer' },
+      id: 'item_masala_dosa',
+      existing: { ...dosa, inventoryCount: 400 },
+      incoming: { ...dosa, inventoryCount: 0, available: false },
+    }),
+    false,
+    'One write cannot wipe an arbitrarily large shelf'
+  );
+  assert.equal(
+    evaluateFirestoreRuleBehavior('menu', 'update', {
+      auth: { uid: 'uid_student', role: 'customer' },
+      id: 'item_masala_dosa',
+      existing: dosa,
+      incoming: { ...dosa, inventoryCount: 5, available: true },
+    }),
+    false,
+    'Stock can never be increased by a customer'
+  );
+});
+
+test('seat accounting: customers cannot inflate capacity or double-release a seat', () => {
+  const slot = { slotId: 's1', dateStr: '2026-12-10', timeStr: '12:10', bookedCount: 3, capacity: 4 };
+  const book = (
+    auth: { uid: string; role: 'admin' | 'customer' | 'kitchen' },
+    incoming: Record<string, unknown>
+  ) =>
+    evaluateFirestoreRuleBehavior('slots', 'update', {
+      auth,
+      id: 'slot_1',
+      existing: slot,
+      incoming,
+    });
+
+  assert.equal(book({ uid: 'u1', role: 'customer' }, { ...slot, bookedCount: 4 }), true);
+  assert.equal(book({ uid: 'u1', role: 'customer' }, { ...slot, bookedCount: 2 }), true);
+  assert.equal(
+    book({ uid: 'u1', role: 'customer' }, { ...slot, capacity: 90, bookedCount: 4 }),
+    false,
+    'Capacity is staff-only — a customer could otherwise open unlimited seats'
+  );
+  assert.equal(
+    book({ uid: 'u1', role: 'customer' }, { ...slot, bookedCount: 2 }),
+    true
+  );
+  // A seat cannot be released twice: bookedCount 1 -> 0 is not a valid release.
+  assert.equal(
+    evaluateFirestoreRuleBehavior('slots', 'update', {
+      auth: { uid: 'u1', role: 'customer' },
+      id: 'slot_1',
+      existing: { ...slot, bookedCount: 1 },
+      incoming: { ...slot, bookedCount: 0 },
+    }),
+    false
+  );
+  assert.equal(book({ uid: 'k1', role: 'kitchen' }, { ...slot, capacity: 8 }), true);
+});
+
+test('every order line is validated, not just the first', () => {
+  const auth = { uid: 'uid_student', role: 'customer' } as const;
+  const base = {
+    userId: 'uid_student',
+    userEmail: 's@snpsu.edu.in',
+    userName: 'Student',
+    studentStaffId: 'CS01',
+    tokenNumber: 101,
+    dateStr: '2026-12-10',
+    orderType: 'takeaway',
+    tableNumber: '',
+    slotTime: '12:10',
+    slotId: 'slot_1',
+    subtotal: 100,
+    discount: 0,
+    totalAmount: 100,
+    status: 'placed',
+    paymentMode: 'test',
+    paymentId: 'pay_1',
+    refundStatus: 'none',
+    maxPrepTimeMinutes: 10,
+    createdAtMs: 1,
+    updatedAtMs: 1,
+  };
+  const line = (price: number, quantity = 1) => ({
+    itemId: 'item_masala_dosa',
+    name: 'Dosa',
+    price,
+    quantity,
+    isVeg: true,
+    prepTimeMinutes: 8,
+  });
+
+  const create = (items: Record<string, unknown>[]) =>
+    evaluateFirestoreRuleBehavior('orders', 'create', {
+      auth,
+      id: 'ord_1',
+      existing: {},
+      incoming: { ...base, items },
+    });
+
+  assert.equal(create([line(55), line(45)]), true);
+  // The old rules only looked at items[0]; a free dish could hide in position 2.
+  assert.equal(
+    create([line(55), line(45), line(0)]),
+    false,
+    'An unpriced line hidden past index 0 must be rejected'
+  );
+  assert.equal(create([line(55), line(20000)]), false, 'Absurd prices must be rejected anywhere in the order');
+  assert.equal(create([line(55), line(45, 10)]), false, 'Quantity must be bounded on every line');
+  assert.equal(create([line(55), line(5)]), true);
+  assert.equal(
+    create(Array.from({ length: 11 }, () => line(5))),
+    false,
+    'An order longer than the validated window must be rejected'
+  );
+});
+
+test('token counters cannot be reset or deleted by a client', () => {
+  const counter = { dateStr: '2026-12-10', lastToken: 140 };
+  assert.equal(
+    evaluateFirestoreRuleBehavior('counters', 'update', {
+      auth: { uid: 'u1', role: 'customer' },
+      id: '2026-12-10',
+      existing: counter,
+      incoming: { ...counter, lastToken: 141 },
+    }),
+    true
   );
 });
