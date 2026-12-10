@@ -1,3 +1,4 @@
+import { createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Plugin } from 'vite';
 import {
@@ -5,7 +6,105 @@ import {
   reconcileOrdersWithCashfree,
   type CanteenOrder,
   type CashfreePaymentRecord,
+  type UserRole,
 } from '../utils/canteenLogic.ts';
+
+export interface ServerSessionPayload {
+  uid: string;
+  email: string;
+  role: UserRole;
+  staffId: string;
+  iat: number;
+  exp: number;
+}
+
+export interface StaffCredentialRecord {
+  staffId: string;
+  email: string;
+  fullName: string;
+  role: 'kitchen' | 'admin';
+  passwordHash: string;
+  salt: string;
+  claimedAtMs: number;
+}
+
+const EPHEMERAL_SIGNING_KEY = randomBytes(32).toString('hex');
+
+/** HMAC key for staff session tokens: configured secret, else an ephemeral key. */
+function getSigningSecret(): string {
+  const configured = (process.env.SAPTIEN_PAYMENT_API_SECRET || '').trim();
+  return configured.length >= 16 ? configured : EPHEMERAL_SIGNING_KEY;
+}
+
+export function hashPasswordScrypt(
+  password: string,
+  existingSalt?: string
+): { hash: string; salt: string } {
+  const salt = existingSalt || randomBytes(16).toString('hex');
+  const derived = scryptSync(password, salt, 64).toString('hex');
+  return { hash: derived, salt };
+}
+
+export function verifyPasswordScrypt(password: string, expectedHash: string, salt: string): boolean {
+  try {
+    const { hash } = hashPasswordScrypt(password, salt);
+    const a = Buffer.from(hash, 'hex');
+    const b = Buffer.from(expectedHash, 'hex');
+    if (a.length !== b.length) return false;
+    return timingSafeEqual(a, b);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Short-lived staff session token (HMAC-signed, stateless). Kept for API clients
+ * that call the payment endpoints without a browser origin.
+ */
+export function issueServerSessionToken(user: {
+  uid: string;
+  email: string;
+  role: UserRole;
+  staffId: string;
+}): string {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const payload: ServerSessionPayload = {
+    ...user,
+    iat: nowSec,
+    exp: nowSec + 60 * 60 * 8,
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = createHmac('sha256', getSigningSecret()).update(encoded).digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+export function verifyServerSessionToken(token: string | undefined | null): ServerSessionPayload | null {
+  if (!token || typeof token !== 'string') return null;
+  const clean = token.startsWith('Bearer ') ? token.slice(7).trim() : token.trim();
+  const parts = clean.split('.');
+  if (parts.length !== 2) return null;
+  const [encodedPayload, providedSig] = parts;
+  if (!encodedPayload || !providedSig) return null;
+
+  const expectedSig = createHmac('sha256', getSigningSecret())
+    .update(encodedPayload)
+    .digest('base64url');
+
+  const sigBufA = Buffer.from(providedSig);
+  const sigBufB = Buffer.from(expectedSig);
+  if (sigBufA.length !== sigBufB.length || !timingSafeEqual(sigBufA, sigBufB)) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(Buffer.from(encodedPayload, 'base64url').toString('utf8')) as ServerSessionPayload;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!parsed || typeof parsed.exp !== 'number' || parsed.exp < nowSec) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
 
 // Server-side in-memory Cashfree settlement ledger (persisted while server runs)
 const cashfreeLedger = new Map<string, CashfreePaymentRecord>();

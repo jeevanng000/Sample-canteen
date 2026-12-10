@@ -36,6 +36,7 @@ import { CustomerMenuView } from './components/CustomerMenuView';
 import { CustomerOrdersView } from './components/CustomerOrdersView';
 import { CustomerProfileView } from './components/CustomerProfileView';
 import { FirebaseGuideModal } from './components/FirebaseGuideModal';
+import { OrderFeedbackModal } from './components/OrderFeedbackModal';
 
 import { ClassroomQrModal } from './components/ClassroomQrModal';
 import { LiveOrderBottomTracker } from './components/LiveOrderBottomTracker';
@@ -639,7 +640,14 @@ const AdminAndPaymentWebsite: React.FC<{ onOpenGuide: () => void }> = ({ onOpenG
 };
 
 const MainShell: React.FC = () => {
-  const { activePortal, currentUser, navigateToPortal } = useCanteen();
+  const {
+    activePortal,
+    currentUser,
+    navigateToPortal,
+    feedbackPromptOrder,
+    closeOrderFeedbackModal,
+    submitOrderFeedback,
+  } = useCanteen();
   const [isGuideOpen, setIsGuideOpen] = useState(false);
   const [isClassQrOpen, setIsClassQrOpen] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -736,6 +744,13 @@ const MainShell: React.FC = () => {
       />
 
       <FirebaseGuideModal isOpen={isGuideOpen} onClose={() => setIsGuideOpen(false)} />
+
+      {/* Post-order rating modal (auto-prompted when an order turns 'ready') */}
+      <OrderFeedbackModal
+        order={feedbackPromptOrder}
+        onClose={closeOrderFeedbackModal}
+        onSubmitFeedback={submitOrderFeedback}
+      />
     </div>
   );
 };

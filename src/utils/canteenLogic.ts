@@ -26,6 +26,8 @@ export interface MenuItem {
   description: string;
   prepTimeMinutes: number;
   available: boolean;
+  /** Optional stock count; the app falls back to a default when absent. */
+  inventoryCount?: number;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -90,6 +92,11 @@ export interface CanteenOrder {
   refundId?: string;
   refundReason?: string;
   maxPrepTimeMinutes: number;
+  // Optional post-order rating (Order Feedback modal)
+  feedbackRating?: number;
+  feedbackTags?: string[];
+  feedbackComment?: string;
+  feedbackSubmittedAtMs?: number;
   readyAtMs?: number;
   createdAtMs: number;
   updatedAtMs: number;
@@ -1639,5 +1646,465 @@ export function buildOrderReadyPushPayload(
       tokenNumber: order.tokenNumber,
     },
   };
+}
+
+// ---------------------------------------------------------------------------
+// Ported from main: inventory, payment terms, order feedback, skeletons & merge
+// ---------------------------------------------------------------------------
+
+export function mergeSyncedOrders(
+  localOrders: CanteenOrder[],
+  remoteOrders: CanteenOrder[],
+  clearedAtMs: number = 0
+): CanteenOrder[] {
+  const map = new Map<string, CanteenOrder>();
+
+  for (const ord of localOrders) {
+    if (!ord || !ord.id) continue;
+    if (clearedAtMs > 0 && (ord.createdAtMs || 0) <= clearedAtMs) continue;
+    map.set(ord.id, ord);
+  }
+
+  for (const rem of remoteOrders) {
+    if (!rem || !rem.id) continue;
+    if (clearedAtMs > 0 && (rem.createdAtMs || 0) <= clearedAtMs) continue;
+    const existing = map.get(rem.id);
+    if (!existing) {
+      map.set(rem.id, rem);
+    } else {
+      const remUpdated = Number(rem.updatedAtMs || rem.createdAtMs || 0);
+      const locUpdated = Number(existing.updatedAtMs || existing.createdAtMs || 0);
+      if (remUpdated >= locUpdated) {
+        map.set(rem.id, rem);
+      }
+    }
+  }
+
+  return Array.from(map.values()).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+}
+
+export function computeSlotBookingsFromOrders(
+  orders: Pick<CanteenOrder, 'slotId' | 'status'>[]
+): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const ord of orders) {
+    if (!ord.slotId) continue;
+    if (ord.status === 'cancelled' || ord.status === 'rejected') continue;
+    counts[ord.slotId] = (counts[ord.slotId] || 0) + 1;
+  }
+  return counts;
+}
+
+export const LOW_INVENTORY_THRESHOLD = 5;
+
+export const DEFAULT_MENU_INVENTORY_COUNTS: Record<string, number> = {
+  item_masala_dosa: 18,
+  item_idli_sambar: 24,
+  item_onion_uttapam: 3, // < 5 units (Low Stock Warning)
+  item_medu_vada: 2, // < 5 units (Low Stock Warning)
+  item_chow_chow_bath: 14,
+  item_veg_biryani: 16,
+  item_chicken_biryani: 4, // < 5 units (Low Stock Warning)
+  item_ven_pongal: 15,
+  item_curd_rice: 20,
+  item_mysore_bonda: 0, // Sold Out (0 units)
+  item_filter_coffee: 30,
+  item_badam_milk: 12,
+};
+
+export interface MenuItemInventoryStatus {
+  inventoryCount: number;
+  isBelowThreshold: boolean;
+  isLowStockWarning: boolean;
+  isOutOfStock: boolean;
+  warningLabel: string | null;
+}
+
+export function resolveMenuItemInventoryCount(
+  item: Pick<MenuItem, 'id' | 'available' | 'inventoryCount'>
+): number {
+  if (!item.available) return 0;
+  if (typeof item.inventoryCount === 'number' && Number.isFinite(item.inventoryCount)) {
+    return Math.max(0, Math.floor(item.inventoryCount));
+  }
+  const fallback = DEFAULT_MENU_INVENTORY_COUNTS[item.id];
+  return typeof fallback === 'number' ? Math.max(1, fallback) : 12;
+}
+
+export function evaluateMenuItemInventory(
+  item: Pick<MenuItem, 'id' | 'available' | 'inventoryCount'>,
+  threshold: number = LOW_INVENTORY_THRESHOLD
+): MenuItemInventoryStatus {
+  const inventoryCount = resolveMenuItemInventoryCount(item);
+  const isBelowThreshold = inventoryCount < threshold;
+  const isOutOfStock = !item.available || inventoryCount === 0;
+  const isLowStockWarning = item.available && inventoryCount > 0 && inventoryCount < threshold;
+
+  let warningLabel: string | null = null;
+  if (isOutOfStock) {
+    warningLabel = '0 units · Out of Stock (<5)';
+  } else if (isLowStockWarning) {
+    warningLabel = `Low Stock · ${inventoryCount} ${
+      inventoryCount === 1 ? 'unit' : 'units'
+    } left (<${threshold})`;
+  }
+
+  return {
+    inventoryCount,
+    isBelowThreshold,
+    isLowStockWarning,
+    isOutOfStock,
+    warningLabel,
+  };
+}
+
+export const MAX_ORDERABLE_QTY_PER_ITEM = 9;
+
+export function getMaxOrderableQuantity(
+  item: Pick<MenuItem, 'id' | 'available' | 'inventoryCount'>
+): number {
+  if (!item.available) return 0;
+  const availableStock = resolveMenuItemInventoryCount(item);
+  return Math.max(0, Math.min(MAX_ORDERABLE_QTY_PER_ITEM, availableStock));
+}
+
+export function clampCartToMenuInventory(
+  cart: Record<string, number>,
+  menu: MenuItem[]
+): {
+  nextCart: Record<string, number>;
+  changed: boolean;
+} {
+  let changed = false;
+  const nextCart: Record<string, number> = {};
+  const menuById = new Map(menu.map((item) => [item.id, item]));
+
+  for (const [itemId, rawQty] of Object.entries(cart)) {
+    const currentQty = Math.floor(Number(rawQty) || 0);
+    const item = menuById.get(itemId);
+    if (!item || !item.available || currentQty <= 0) {
+      changed = true;
+      continue;
+    }
+    const maxAllowed = getMaxOrderableQuantity(item);
+    if (maxAllowed <= 0) {
+      changed = true;
+      continue;
+    }
+    const clampedQty = Math.min(maxAllowed, currentQty);
+    if (clampedQty !== rawQty) {
+      changed = true;
+    }
+    nextCart[itemId] = clampedQty;
+  }
+
+  return { nextCart, changed };
+}
+
+export function deductOrderItemsFromMenuInventory(
+  menu: MenuItem[],
+  orderedItems: Pick<OrderItemSnapshot, 'itemId' | 'quantity'>[]
+): MenuItem[] {
+  const orderedQtyById = new Map<string, number>();
+  for (const ordItem of orderedItems) {
+    const qty = Math.max(0, Math.floor(Number(ordItem.quantity) || 0));
+    if (qty > 0) {
+      orderedQtyById.set(ordItem.itemId, (orderedQtyById.get(ordItem.itemId) || 0) + qty);
+    }
+  }
+
+  if (orderedQtyById.size === 0) return menu;
+
+  return menu.map((item) => {
+    const deducted = orderedQtyById.get(item.id) || 0;
+    if (deducted <= 0) return item;
+    const currentStock = resolveMenuItemInventoryCount(item);
+    const nextStock = Math.max(0, currentStock - deducted);
+    return {
+      ...item,
+      inventoryCount: nextStock,
+      available: nextStock > 0,
+    };
+  });
+}
+
+export type PaymentTermsCategory =
+  | 'all'
+  | 'gateway_security'
+  | 'cancellation_refunds'
+  | 'pickup_noshow'
+  | 'gst_pricing';
+
+export interface PaymentTermsSection {
+  id: string;
+  sectionNumber: string;
+  category: Exclude<PaymentTermsCategory, 'all'>;
+  categoryLabel: string;
+  title: string;
+  summaryBadge: string;
+  clauses: string[];
+}
+
+export interface PaymentTermsSection {
+  id: string;
+  sectionNumber: string;
+  category: Exclude<PaymentTermsCategory, 'all'>;
+  categoryLabel: string;
+  title: string;
+  summaryBadge: string;
+  clauses: string[];
+}
+
+export interface PaymentTermsHighlight {
+  id: string;
+  label: string;
+  value: string;
+  detail: string;
+  tone: 'emerald' | 'amber' | 'sky' | 'slate';
+}
+
+export const PAYMENT_TERMS_HIGHLIGHTS: PaymentTermsHighlight[] = [
+  {
+    id: 'cancel_window',
+    label: 'Free Cancellation',
+    value: '100% Refund while Placed',
+    detail: 'Cancel anytime before Kitchen accepts and starts cooking',
+    tone: 'emerald',
+  },
+  {
+    id: 'cooking_lock',
+    label: 'Once Preparing / Ready',
+    value: 'No Cancellation',
+    detail: 'Locked after kitchen acceptance to prevent food wastage',
+    tone: 'amber',
+  },
+  {
+    id: 'noshow_window',
+    label: 'Counter Pickup Window',
+    value: '20 Mins from Ready',
+    detail: 'Uncollected orders after 20m expire as No-Show (no refund)',
+    tone: 'sky',
+  },
+  {
+    id: 'gst_settlement',
+    label: 'GST & Auto-Refunds',
+    value: '5% GST · T+2–5 Days',
+    detail: '2.5% CGST + 2.5% SGST included; instant UPI / Cashfree refunds',
+    tone: 'slate',
+  },
+];
+
+export const PAYMENT_TERMS_AND_CONDITIONS: PaymentTermsSection[] = [
+  {
+    id: 'gateway_authorization',
+    sectionNumber: '01',
+    category: 'gateway_security',
+    categoryLabel: 'Payments & Security',
+    title: 'Digital Payment & Gateway Authorization (Cashfree / UPI / Cards)',
+    summaryBadge: 'PCI-DSS & RBI Compliant',
+    clauses: [
+      'All online payments on Saptien (SAPTHAGIRI NPS UNIVERSITY) are processed through Cashfree Payments (RBI-authorized Payment Aggregator, PCI-DSS Level 1 certified) supporting UPI (GPay, PhonePe, Paytm, BHIM), Debit/Credit Cards, and NetBanking.',
+      'Authoritative Server-Side Pricing: Your payable total is computed strictly from official Saptien campus menu prices on the server. Client-side price edits or stale cart values are automatically rejected.',
+      'Zero Credential Storage: Saptien never stores your UPI MPIN, card CVV, or banking passwords. A digital Collection Token (#) is issued immediately upon verified payment confirmation.',
+    ],
+  },
+  {
+    id: 'cancellation_policy',
+    sectionNumber: '02',
+    category: 'cancellation_refunds',
+    categoryLabel: 'Cancellations & Refunds',
+    title: 'Order Modification & Cancellation Policy (Pre-Order Standard)',
+    summaryBadge: '100% Refund Before Cooking',
+    clauses: [
+      '100% Refund While "Placed": You may cancel your pre-order directly from the "My Orders" screen at any time while the order status is "Placed" (awaiting kitchen acceptance) for an automatic 100% refund.',
+      'Locked Once "Preparing" or "Ready": In accordance with standard food-service terms (Swiggy / Zomato / Campus QSR guidelines), once Kitchen Staff accepts your order and transitions it to "Preparing" or "Ready", ingredients are committed and the order cannot be cancelled or modified by the customer.',
+      'Per-Item Quantity Cap: To ensure fair pickup slot capacity during campus break hours, each dish is capped at a maximum of 9 units per order.',
+    ],
+  },
+  {
+    id: 'refund_settlement',
+    sectionNumber: '03',
+    category: 'cancellation_refunds',
+    categoryLabel: 'Cancellations & Refunds',
+    title: 'Automatic Refunds, Stock-Outs & Failed Debit Settlement Timelines',
+    summaryBadge: 'Auto-Refund via Cashfree',
+    clauses: [
+      'Kitchen Rejection or Item Sold Out: If the kitchen rejects an order or marks a dish Sold Out before preparation begins, a 100% automatic refund is triggered immediately via the Cashfree Refunds API to your original payment method.',
+      'Refund Settlement Speed: Approved refunds reflect within 5–30 minutes for UPI and within T+2 to T+5 banking business days for Debit/Credit Cards and NetBanking, depending on your issuing bank.',
+      'Amount Debited but Token Not Generated: If a network drop or UPI bank timeout debits your account without generating a Saptien Token #, the payment gateway automatically reconciles and reverses the amount to your source account within 24–72 hours.',
+    ],
+  },
+  {
+    id: 'pickup_noshow_policy',
+    sectionNumber: '04',
+    category: 'pickup_noshow',
+    categoryLabel: 'Pickup & No-Show',
+    title: 'Pickup Slot Punctuality & 20-Minute No-Show Expiry Rule',
+    summaryBadge: '20-Min Collection Window',
+    clauses: [
+      'Fresh Preparation Schedule: Kitchen stations begin cooking your meal based on your selected pickup slot (Start Cooking Time = Slot Time minus Dish Prep Time) so your food is hot on arrival.',
+      '20-Minute Ready Collection Window: When Kitchen marks your order "Ready for Collection" (triggering a browser push alert and counter token display), you must collect your meal within 20 minutes.',
+      'No-Show Forfeiture: Orders left uncollected for more than 20 minutes after being marked "Ready" are automatically flagged as "Expired (No-Show)" under campus food-safety standards and are non-refundable.',
+    ],
+  },
+  {
+    id: 'gst_tax_and_offers',
+    sectionNumber: '05',
+    category: 'gst_pricing',
+    categoryLabel: 'GST & Campus Offers',
+    title: 'GST Tax Invoice, Packaging & Campus Offer Rules',
+    summaryBadge: '5% GST (SAC 996331)',
+    clauses: [
+      'Official 80mm GST Tax Invoice: Upon kitchen acceptance, Saptien generates a downloadable and printable 80mm GST Tax Invoice under SAC Code 996331 (Restaurant & Canteen Services) with 5% GST split equally into 2.5% CGST and 2.5% SGST.',
+      'Campus Price Offers & Quiet-Slot Discounts: Promotional discounts (such as the Flat ₹3 OFF Campus Offer or Quiet-Slot incentive) are applied automatically to qualifying orders, are non-transferable, and cannot be exchanged for cash.',
+      'Refund Calculation on Discounted Orders: If a discounted order is refunded, the refund equals the exact net amount paid (Grand Total Paid after discount) as recorded on your payment receipt.',
+    ],
+  },
+  {
+    id: 'verification_and_disputes',
+    sectionNumber: '06',
+    category: 'gateway_security',
+    categoryLabel: 'Payments & Security',
+    title: 'Counter Token Verification, Campus Eligibility & Support',
+    summaryBadge: 'Token # + Campus ID',
+    clauses: [
+      'Counter Handover Verification: Please present your live digital Token # or printed 80mm GST Token Slip (with Pickup Verification PIN) at the Saptien pickup counter to collect your order.',
+      'Campus Account Responsibility: Pre-ordering is provided for SAPTHAGIRI NPS UNIVERSITY students, faculty, and authorized guests. Misuse or repeated fraudulent chargebacks may result in account suspension.',
+      'Payment Grievance & Reconciliation Desk: For any billing discrepancy, quote your Order ID (ord_*) or Cashfree Payment Reference (cf_pay_*) at the Saptien Admin Counter for same-day ledger verification.',
+    ],
+  },
+];
+
+export function filterPaymentTermsSections(
+  category: PaymentTermsCategory = 'all',
+  searchQuery: string = ''
+): PaymentTermsSection[] {
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  return PAYMENT_TERMS_AND_CONDITIONS.filter((section) => {
+    if (category !== 'all' && section.category !== category) {
+      return false;
+    }
+    if (!normalizedQuery) return true;
+    const inTitle = section.title.toLowerCase().includes(normalizedQuery);
+    const inBadge = section.summaryBadge.toLowerCase().includes(normalizedQuery);
+    const inCategory = section.categoryLabel.toLowerCase().includes(normalizedQuery);
+    const inClauses = section.clauses.some((clause) =>
+      clause.toLowerCase().includes(normalizedQuery)
+    );
+    return inTitle || inBadge || inCategory || inClauses;
+  });
+}
+
+export const ORDER_FEEDBACK_QUICK_TAGS: readonly string[] = [
+  'Hot & Fresh',
+  'Fast Prep Time',
+  'Authentic Bengaluru Taste',
+  'Generous Portion',
+  'Clean Counter Pickup',
+  'Great Value',
+];
+
+export const ORDER_RATING_LABELS: Record<number, string> = {
+  1: 'Needs Improvement (1/5)',
+  2: 'Below Average (2/5)',
+  3: 'Good Campus Meal (3/5)',
+  4: 'Very Good Experience (4/5)',
+  5: 'Loved It · 5-Star Campus Meal! (5/5)',
+};
+
+export function canRateOrderExperience(
+  order: Pick<CanteenOrder, 'status'> | null | undefined
+): boolean {
+  if (!order) return false;
+  return order.status === 'ready' || order.status === 'collected';
+}
+
+export function shouldPromptOrderFeedbackOnReady(
+  previousStatus: OrderStatus | undefined,
+  nextOrder: Pick<CanteenOrder, 'status' | 'feedbackRating'>
+): boolean {
+  if (nextOrder.status !== 'ready') return false;
+  if (typeof nextOrder.feedbackRating === 'number' && nextOrder.feedbackRating >= 1) {
+    return false;
+  }
+  return previousStatus === 'placed' || previousStatus === 'preparing';
+}
+
+export interface OrderFeedbackValidationResult {
+  valid: boolean;
+  error?: string;
+  sanitizedRating: number;
+  sanitizedTags: string[];
+  sanitizedComment: string;
+}
+
+export function validateOrderFeedbackInput(
+  rating: number,
+  tags: string[] = [],
+  comment: string = ''
+): OrderFeedbackValidationResult {
+  const numRating = Math.round(Number(rating));
+  if (!Number.isFinite(numRating) || numRating < 1 || numRating > 5) {
+    return {
+      valid: false,
+      error: 'Please select a star rating from 1 to 5 stars.',
+      sanitizedRating: 0,
+      sanitizedTags: [],
+      sanitizedComment: '',
+    };
+  }
+
+  const uniqueTags = Array.from(
+    new Set(
+      (Array.isArray(tags) ? tags : [])
+        .map((t) => String(t).trim())
+        .filter((t) => t.length > 0 && t.length <= 48)
+    )
+  ).slice(0, 6);
+
+  const cleanComment = String(comment || '')
+    .trim()
+    .slice(0, 280);
+
+  return {
+    valid: true,
+    sanitizedRating: numRating,
+    sanitizedTags: uniqueTags,
+    sanitizedComment: cleanComment,
+  };
+}
+
+export const SKELETON_CARD_COUNTS = {
+  customerSummaryMetrics: 4,
+  customerOrders: 2,
+  kitchenTickets: 2,
+  kitchenInventoryItems: 6,
+}
+
+export function shouldShowOrdersSkeleton(params: {
+  ordersLoading: boolean;
+  ordersSyncing?: boolean;
+  search?: string;
+  hash?: string;
+}): boolean {
+  if (params.ordersLoading || params.ordersSyncing) return true;
+  const searchStr = String(params.search || '');
+  const hashStr = String(params.hash || '');
+  try {
+    const searchParams = new URLSearchParams(searchStr);
+    if (searchParams.get('skeleton') === '1' || searchParams.get('skeleton') === 'true') {
+      return true;
+    }
+    const qIdx = hashStr.indexOf('?');
+    if (qIdx >= 0) {
+      const hashParams = new URLSearchParams(hashStr.slice(qIdx));
+      if (hashParams.get('skeleton') === '1' || hashParams.get('skeleton') === 'true') {
+        return true;
+      }
+    }
+  } catch {
+    // ignore malformed URL params
+  }
+  return false;
 }
 

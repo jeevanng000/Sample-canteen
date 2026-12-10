@@ -11,23 +11,30 @@ import {
   Receipt,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
   ShoppingBag,
+  Star,
   XCircle,
 } from 'lucide-react';
 import { useCanteen } from '../services/canteenContext';
 import {
   calculateOrderEtaAndProgress,
+  canRateOrderExperience,
   formatTime12Hour,
   generateGstTaxBill,
+  ORDER_RATING_LABELS,
+  shouldShowOrdersSkeleton,
   type CanteenOrder,
 } from '../utils/canteenLogic';
 import { PhysicalGstBillModal } from './PhysicalGstBillModal';
+import { PaymentTermsModal } from './PaymentTermsModal';
+import { CustomerOrdersSkeleton } from './MacGlassSkeletons';
 
 interface CustomerOrdersViewProps {
   onNavigateToMenu: () => void;
 }
 
-type OrderFilterTab = 'all' | 'active' | 'completed' | 'exception';
+type OrderFilterTab = 'all' | 'active' | 'completed' | 'exception' | 'campus_live';
 
 const DELIVERY_STAGE_LABELS = [
   'About to be accepted',
@@ -38,10 +45,14 @@ const DELIVERY_STAGE_LABELS = [
 
 export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNavigateToMenu }) => {
   const {
+    orders,
     myOrders,
+    ordersLoading,
+    ordersSyncing,
     settings,
     readyBannerOrder,
     dismissReadyBanner,
+    syncOrdersNow,
     cancelCustomerOrder,
     orderAgainFromPastOrder,
     stepActiveOrderDemoStage,
@@ -51,6 +62,7 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
     enableBrowserPushNotifications,
     togglePushAlertsEnabled,
     sendTestOrderReadyPush,
+    openOrderFeedbackModal,
   } = useCanteen();
 
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
@@ -58,6 +70,7 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
   const [statusFilter, setStatusFilter] = useState<OrderFilterTab>('all');
   const [expandedReceiptId, setExpandedReceiptId] = useState<string | null>(null);
   const [selectedBillOrderId, setSelectedBillOrderId] = useState<string | null>(null);
+  const [isPaymentTermsOpen, setIsPaymentTermsOpen] = useState<boolean>(false);
 
   const anyReadyOrders = myOrders.filter((o) => o.status === 'ready');
 
@@ -85,7 +98,11 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
   }, [myOrders]);
 
   const filteredOrders = useMemo(() => {
-    return myOrders.filter((o) => {
+    if (statusFilter === 'campus_live') {
+      return [...orders].sort((a, b) => b.createdAtMs - a.createdAtMs);
+    }
+    const sourceList = myOrders.length > 0 ? myOrders : orders;
+    return sourceList.filter((o) => {
       if (statusFilter === 'active') {
         return o.status === 'placed' || o.status === 'preparing' || o.status === 'ready';
       }
@@ -97,7 +114,7 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
       }
       return true;
     });
-  }, [myOrders, statusFilter]);
+  }, [myOrders, orders, statusFilter]);
 
   const handleCancelOrder = async (order: CanteenOrder) => {
     setCancellingId(order.id);
@@ -187,15 +204,37 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
                 </p>
               </div>
             </div>
-            {readyBannerOrder && (
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={dismissReadyBanner}
-                className="min-h-[44px] rounded-xl bg-white/15 px-4 py-2 text-xs font-semibold text-white hover:bg-white/25 cursor-pointer whitespace-nowrap"
+                data-testid="ready-banner-print-receipt-btn"
+                onClick={() =>
+                  setSelectedBillOrderId((readyBannerOrder || anyReadyOrders[0]).id)
+                }
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-white/25 bg-white/15 px-4 py-2 text-xs font-bold text-white hover:bg-white/25 cursor-pointer whitespace-nowrap"
               >
-                Dismiss Alert
+                <Printer className="h-4 w-4 text-amber-300" />
+                <span>Print Receipt</span>
               </button>
-            )}
+              <button
+                type="button"
+                data-testid="ready-banner-rate-btn"
+                onClick={() => openOrderFeedbackModal(readyBannerOrder || anyReadyOrders[0])}
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-amber-400 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-amber-300 cursor-pointer whitespace-nowrap"
+              >
+                <Star className="h-4 w-4 fill-slate-950 text-slate-950" />
+                <span>Rate Experience</span>
+              </button>
+              {readyBannerOrder && (
+                <button
+                  type="button"
+                  onClick={dismissReadyBanner}
+                  className="min-h-[44px] rounded-xl bg-white/15 px-4 py-2 text-xs font-semibold text-white hover:bg-white/25 cursor-pointer whitespace-nowrap"
+                >
+                  Dismiss Alert
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -291,124 +330,193 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
             Live ETA &amp; 0–100% progress · About to be accepted → Order accepted → Preparing → Prepared
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onNavigateToMenu}
-          className="min-h-[44px] rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 cursor-pointer whitespace-nowrap"
-        >
-          + New Pre-Order
-        </button>
-      </div>
-
-      {/* Personal Order Summary Metrics & Interactive Filter Bar */}
-      {myOrders.length > 0 && (
-        <div className="space-y-4">
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <div className="rounded-2xl border border-slate-200 bg-white p-3.5">
-              <p className="text-[11px] font-medium text-slate-500">Total Tokens</p>
-              <p className="mt-0.5 font-mono text-xl font-bold text-slate-900 tabular-nums">
-                {myOrders.length}
-              </p>
-            </div>
-            <div className="rounded-2xl border border-slate-200 bg-white p-3.5">
-              <p className="text-[11px] font-medium text-slate-500">Active In Kitchen</p>
-              <p className="mt-0.5 font-mono text-xl font-bold text-amber-600 tabular-nums">
-                {orderSummary.activeCount}
-              </p>
-            </div>
-            <div className="rounded-2xl border border-slate-200 bg-white p-3.5">
-              <p className="text-[11px] font-medium text-slate-500">Net Spend</p>
-              <p className="mt-0.5 font-mono text-xl font-bold text-slate-900 tabular-nums">
-                ₹{orderSummary.totalSpent}
-              </p>
-            </div>
-            <div className="rounded-2xl border border-slate-200 bg-white p-3.5">
-              <p className="text-[11px] font-medium text-slate-500">Campus Offer Saved</p>
-              <p className="mt-0.5 font-mono text-xl font-bold text-emerald-700 tabular-nums">
-                ₹{orderSummary.totalSaved}
-              </p>
-            </div>
-          </div>
-
-          <div
-            role="tablist"
-            aria-label="Filter my orders by status"
-            className="flex items-center gap-2 overflow-x-auto pb-1"
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-testid="open-payment-terms-orders-btn"
+            onClick={() => setIsPaymentTermsOpen(true)}
+            className="mac-pill-inactive inline-flex min-h-[44px] items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold cursor-pointer whitespace-nowrap"
           >
-            {(
-              [
-                { id: 'all', label: `All Orders (${myOrders.length})` },
-                { id: 'active', label: `Active (${orderSummary.activeCount})` },
-                { id: 'completed', label: `Collected (${orderSummary.completedCount})` },
-                { id: 'exception', label: `Refunded / Expired (${orderSummary.exceptionCount})` },
-              ] as const
-            ).map((tab) => {
-              const active = statusFilter === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  role="tab"
-                  aria-selected={active}
-                  type="button"
-                  onClick={() => setStatusFilter(tab.id)}
-                  className={`min-h-[40px] rounded-xl border px-3.5 py-1.5 text-xs font-semibold cursor-pointer whitespace-nowrap ${
-                    active ? 'mac-pill-active' : 'mac-pill-inactive'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {myOrders.length === 0 ? (
-        <div className="rounded-3xl border border-slate-200 bg-white p-12 text-center">
-          <ShoppingBag className="mx-auto h-10 w-10 text-slate-400" />
-          <h2 className="mt-3 font-display text-lg font-bold text-slate-900">
-            No orders placed yet
-          </h2>
-          <p className="mt-1 text-xs text-slate-500">
-            Pick your favorite South Indian tiffin items and place an instant campus pre-order.
-          </p>
+            <ShieldCheck className="h-3.5 w-3.5 text-amber-600" />
+            <span>Payment &amp; Refund Terms</span>
+          </button>
+          <button
+            type="button"
+            data-testid="sync-customer-orders-btn"
+            disabled={ordersSyncing}
+            onClick={async () => {
+              await syncOrdersNow({ showSkeleton: true });
+              setActionFeedback('Synced live orders across all classroom phones.');
+            }}
+            className="mac-pill-inactive inline-flex min-h-[44px] items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold cursor-pointer whitespace-nowrap"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 text-amber-600 ${ordersSyncing ? 'animate-spin' : ''}`}
+            />
+            <span>{ordersSyncing ? 'Syncing...' : 'Sync Phones'}</span>
+          </button>
           <button
             type="button"
             onClick={onNavigateToMenu}
-            className="mt-5 min-h-[44px] rounded-xl bg-amber-500 px-5 py-2.5 text-xs font-bold text-slate-950 hover:bg-amber-400 cursor-pointer"
+            className="min-h-[44px] rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 cursor-pointer whitespace-nowrap"
           >
-            Browse Menu
+            + New Pre-Order
           </button>
         </div>
-      ) : filteredOrders.length === 0 ? (
-        <div className="rounded-3xl border border-slate-200 bg-white p-10 text-center">
-          <p className="font-display text-base font-bold text-slate-900">
-            No orders match this status filter
-          </p>
-          <button
-            type="button"
-            onClick={() => setStatusFilter('all')}
-            className="mt-3 min-h-[40px] rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-          >
-            Show All Orders
-          </button>
-        </div>
+      </div>
+
+      {shouldShowOrdersSkeleton({
+        ordersLoading,
+        ordersSyncing,
+        search: typeof window !== 'undefined' ? window.location.search : '',
+        hash: typeof window !== 'undefined' ? window.location.hash : '',
+      }) ? (
+        <CustomerOrdersSkeleton />
       ) : (
-        <div className="space-y-4">
-          {filteredOrders.map((order) => {
-            const etaInfo = calculateOrderEtaAndProgress(order);
-            const isTerminalException =
-              order.status === 'cancelled' ||
-              order.status === 'rejected' ||
-              order.status === 'no_show';
+        <>
+          {/* Personal Order Summary Metrics & Interactive Filter Bar */}
+          {(myOrders.length > 0 || orders.length > 0) && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div className="rounded-2xl border border-slate-200 bg-white p-3.5">
+                  <p className="text-[11px] font-medium text-slate-500">Total Tokens</p>
+                  <p className="mt-0.5 font-mono text-xl font-bold text-slate-900 tabular-nums">
+                    {myOrders.length}
+                  </p>
+                </div>
+                <div className="rounded-2xl border border-slate-200 bg-white p-3.5">
+                  <p className="text-[11px] font-medium text-slate-500">Active In Kitchen</p>
+                  <p className="mt-0.5 font-mono text-xl font-bold text-amber-600 tabular-nums">
+                    {orderSummary.activeCount}
+                  </p>
+                </div>
+                <div className="rounded-2xl border border-slate-200 bg-white p-3.5">
+                  <p className="text-[11px] font-medium text-slate-500">Net Spend</p>
+                  <p className="mt-0.5 font-mono text-xl font-bold text-slate-900 tabular-nums">
+                    ₹{orderSummary.totalSpent}
+                  </p>
+                </div>
+                <div className="rounded-2xl border border-slate-200 bg-white p-3.5">
+                  <p className="text-[11px] font-medium text-slate-500">Campus Offer Saved</p>
+                  <p className="mt-0.5 font-mono text-xl font-bold text-emerald-700 tabular-nums">
+                    ₹{orderSummary.totalSaved}
+                  </p>
+                </div>
+              </div>
+
+              <div
+                role="tablist"
+                aria-label="Filter my orders by status"
+                className="flex items-center gap-2 overflow-x-auto pb-1"
+              >
+                {(
+                  [
+                    { id: 'all', label: `My Orders (${myOrders.length})` },
+                    { id: 'active', label: `Active (${orderSummary.activeCount})` },
+                    { id: 'completed', label: `Collected (${orderSummary.completedCount})` },
+                    { id: 'exception', label: `Refunded / Expired (${orderSummary.exceptionCount})` },
+                    { id: 'campus_live', label: `All Classroom Phones (${orders.length})` },
+                  ] as const
+                ).map((tab) => {
+                  const active = statusFilter === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      role="tab"
+                      aria-selected={active}
+                      type="button"
+                      onClick={() => setStatusFilter(tab.id)}
+                      className={`min-h-[40px] rounded-xl border px-3.5 py-1.5 text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                        active ? 'mac-pill-active' : 'mac-pill-inactive'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {myOrders.length === 0 && orders.length === 0 ? (
+            <div className="rounded-3xl border border-slate-200 bg-white p-12 text-center">
+              <ShoppingBag className="mx-auto h-10 w-10 text-slate-400" />
+              <h2 className="mt-3 font-display text-lg font-bold text-slate-900">
+                No orders placed yet
+              </h2>
+              <p className="mt-1 text-xs text-slate-500">
+                Pick your favorite South Indian tiffin items and place an instant campus pre-order.
+              </p>
+              <button
+                type="button"
+                onClick={onNavigateToMenu}
+                className="mt-5 min-h-[44px] rounded-xl bg-amber-500 px-5 py-2.5 text-xs font-bold text-slate-950 hover:bg-amber-400 cursor-pointer"
+              >
+                Browse Menu
+              </button>
+            </div>
+          ) : filteredOrders.length === 0 ? (
+            <div className="rounded-3xl border border-slate-200 bg-white p-10 text-center">
+              <p className="font-display text-base font-bold text-slate-900">
+                No orders match this status filter
+              </p>
+              <button
+                type="button"
+                onClick={() => setStatusFilter('all')}
+                className="mt-3 min-h-[40px] rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Show All Orders
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {filteredOrders.map((order) => {
+                const etaInfo = calculateOrderEtaAndProgress(order);
+                const isTerminalException =
+                  order.status === 'cancelled' ||
+                  order.status === 'rejected' ||
+                  order.status === 'no_show';
+            const isPreparing = order.status === 'preparing';
             const isReceiptOpen = expandedReceiptId === order.id;
+
+            const statusBadgeConfig =
+              order.status === 'preparing'
+                ? {
+                    label: 'Preparing in Kitchen',
+                    badgeClass:
+                      'status-preparing-pulse border-amber-300 bg-amber-100/90 text-amber-950',
+                    dotClass: 'status-preparing-dot-pulse bg-amber-500',
+                  }
+                : order.status === 'ready'
+                  ? {
+                      label: 'Ready for Collection',
+                      badgeClass: 'border-emerald-300 bg-emerald-100 text-emerald-900',
+                      dotClass: 'bg-emerald-500',
+                    }
+                  : order.status === 'placed'
+                    ? {
+                        label: 'Placed · Awaiting Kitchen',
+                        badgeClass: 'border-sky-200 bg-sky-50 text-sky-900',
+                        dotClass: 'bg-sky-500',
+                      }
+                    : order.status === 'collected'
+                      ? {
+                          label: 'Collected',
+                          badgeClass: 'border-slate-200 bg-slate-100 text-slate-700',
+                          dotClass: 'bg-slate-400',
+                        }
+                      : {
+                          label: order.status.toUpperCase(),
+                          badgeClass: 'border-red-200 bg-red-50 text-red-800',
+                          dotClass: 'bg-red-500',
+                        };
 
             return (
               <article
                 key={order.id}
                 className="rounded-3xl border border-slate-200 bg-white p-5 shadow-xs"
               >
-                {/* Header Row: Token Number + Metadata */}
+                {/* Header Row: Token Number + Status Indicator + Metadata */}
                 <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
                   <div className="flex items-center gap-3">
                     <div className="flex h-12 w-16 items-center justify-center rounded-2xl bg-slate-900 font-mono text-lg font-bold text-amber-400 tabular-nums">
@@ -416,6 +524,17 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
                     </div>
                     <div>
                       <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                        <span
+                          data-testid={`order-status-indicator-${order.id}`}
+                          data-order-status={order.status}
+                          className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${statusBadgeConfig.badgeClass}`}
+                        >
+                          <span
+                            aria-hidden="true"
+                            className={`h-2 w-2 rounded-full ${statusBadgeConfig.dotClass}`}
+                          />
+                          <span>{statusBadgeConfig.label}</span>
+                        </span>
                         <span className="font-semibold text-slate-900">
                           {order.orderType === 'dine_in'
                             ? `Dine-in${order.tableNumber ? ` (${order.tableNumber})` : ''}`
@@ -430,7 +549,8 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
                         <span className="font-mono tabular-nums">{order.dateStr}</span>
                       </div>
                       <p className="mt-0.5 font-mono text-[11px] text-slate-400">
-                        Order ID: {order.id} · Payment: {order.paymentId}
+                        {order.userName} ({order.studentStaffId}) · Order ID: {order.id} · Payment:{' '}
+                        {order.paymentId}
                       </p>
                     </div>
                   </div>
@@ -469,12 +589,26 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
                       )}
                     </div>
                   ) : (
-                    <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-4">
+                    <div
+                      className={`rounded-2xl border p-4 ${
+                        isPreparing
+                          ? 'border-amber-300/80 bg-amber-50/40'
+                          : 'border-slate-200 bg-slate-50/80'
+                      }`}
+                    >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
-                          <p className="font-display text-sm font-bold text-slate-900">
-                            {etaInfo.stageTitle}
-                          </p>
+                          <div className="flex items-center gap-2">
+                            {isPreparing && (
+                              <span
+                                aria-hidden="true"
+                                className="status-preparing-dot-pulse inline-block h-2.5 w-2.5 rounded-full bg-amber-500"
+                              />
+                            )}
+                            <p className="font-display text-sm font-bold text-slate-900">
+                              {etaInfo.stageTitle}
+                            </p>
+                          </div>
                           <p className="text-xs text-slate-500">{etaInfo.nextStepLabel}</p>
                         </div>
 
@@ -515,6 +649,7 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
                         {DELIVERY_STAGE_LABELS.map((label, idx) => {
                           const completed = idx <= etaInfo.activeStepIndex;
                           const current = idx === etaInfo.activeStepIndex;
+                          const isPreparingStepActive = isPreparing && current && idx === 2;
                           return (
                             <div
                               key={label}
@@ -522,16 +657,25 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
                                 idx === 3 ? 'justify-end text-right' : ''
                               }`}
                             >
-                              {completed && (
-                                <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                              {isPreparingStepActive ? (
+                                <span
+                                  aria-hidden="true"
+                                  className="status-preparing-dot-pulse h-2.5 w-2.5 shrink-0 rounded-full bg-amber-500"
+                                />
+                              ) : (
+                                completed && (
+                                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                                )
                               )}
                               <span
                                 className={
-                                  current
-                                    ? 'font-bold text-slate-900'
-                                    : completed
-                                      ? 'font-semibold text-emerald-800'
-                                      : 'text-slate-400'
+                                  isPreparingStepActive
+                                    ? 'status-preparing-pulse rounded-md bg-amber-100/80 px-1.5 py-0.5 font-bold text-amber-950'
+                                    : current
+                                      ? 'font-bold text-slate-900'
+                                      : completed
+                                        ? 'font-semibold text-emerald-800'
+                                        : 'text-slate-400'
                                 }
                               >
                                 {label}
@@ -600,6 +744,78 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
                   })()}
                 </div>
 
+                {/* Customer Order Experience Rating Summary or Prompt (Ready / Collected Orders) */}
+                {canRateOrderExperience(order) && (
+                  <div className="mt-4">
+                    {typeof order.feedbackRating === 'number' && order.feedbackRating >= 1 ? (
+                      <div
+                        data-testid={`order-feedback-summary-${order.id}`}
+                        className="flex flex-col justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50/70 p-3.5 sm:flex-row sm:items-center"
+                      >
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="inline-flex items-center gap-1 rounded-full bg-amber-400 px-2.5 py-0.5 font-mono text-xs font-bold text-slate-950">
+                              <Star className="h-3.5 w-3.5 fill-slate-950 text-slate-950" />
+                              <span>{order.feedbackRating}/5</span>
+                            </span>
+                            <span className="font-display text-xs font-bold text-slate-900">
+                              {ORDER_RATING_LABELS[order.feedbackRating] || 'Rated Experience'}
+                            </span>
+                            {order.feedbackTags &&
+                              order.feedbackTags.map((tag) => (
+                                <span
+                                  key={tag}
+                                  className="rounded-lg border border-amber-300/80 bg-white px-2 py-0.5 text-[11px] font-semibold text-amber-900"
+                                >
+                                  {tag}
+                                </span>
+                              ))}
+                          </div>
+                          {order.feedbackComment && (
+                            <p className="text-xs text-slate-700 italic">
+                              &ldquo;{order.feedbackComment}&rdquo;
+                            </p>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          data-testid={`rate-order-btn-${order.id}`}
+                          onClick={() => openOrderFeedbackModal(order)}
+                          className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border border-amber-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-800 hover:bg-amber-100/60 cursor-pointer whitespace-nowrap"
+                        >
+                          <Star className="h-3.5 w-3.5 text-amber-600" />
+                          <span>Edit Rating</span>
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex flex-col justify-between gap-2.5 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5 sm:flex-row sm:items-center">
+                        <div className="flex items-center gap-2.5">
+                          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-amber-400 text-slate-950">
+                            <Star className="h-4 w-4 fill-slate-950 text-slate-950" />
+                          </div>
+                          <div>
+                            <p className="font-display text-xs font-bold text-slate-900">
+                              How was your Token #{order.tokenNumber} experience?
+                            </p>
+                            <p className="text-[11px] text-slate-600">
+                              Rate food freshness, speed &amp; counter pickup in 5 seconds.
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          data-testid={`rate-order-btn-${order.id}`}
+                          onClick={() => openOrderFeedbackModal(order)}
+                          className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-amber-300 hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                        >
+                          <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />
+                          <span>Rate Order Experience</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* Action Footer: GST Bill & Token Slip, Cancel (only while placed), Next Stage preview & Order Again */}
                 <div className="mt-4 flex flex-wrap items-center justify-between gap-3 pt-2">
                   <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
@@ -633,26 +849,25 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    {!isTerminalException && (
-                      <button
-                        type="button"
-                        onClick={() => setSelectedBillOrderId(order.id)}
-                        className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-bold cursor-pointer whitespace-nowrap ${
-                          order.status === 'preparing' ||
-                          order.status === 'ready' ||
-                          order.status === 'collected'
-                            ? 'mac-pill-active'
-                            : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
-                        }`}
-                      >
-                        <Printer className="h-3.5 w-3.5" />
-                        <span>
-                          {order.status === 'placed'
-                            ? 'Preview GST Token Slip'
-                            : `Print GST Bill & Token #${order.tokenNumber}`}
-                        </span>
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      data-testid={`print-receipt-btn-${order.id}`}
+                      aria-label={`Print Receipt for Token #${order.tokenNumber}`}
+                      onClick={() => setSelectedBillOrderId(order.id)}
+                      className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-bold cursor-pointer whitespace-nowrap ${
+                        order.status === 'preparing' ||
+                        order.status === 'ready' ||
+                        order.status === 'collected'
+                          ? 'mac-pill-active'
+                          : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
+                      }`}
+                    >
+                      <Printer className="h-3.5 w-3.5" />
+                      <span>Print Receipt</span>
+                      <span className="hidden font-mono text-[10px] opacity-80 sm:inline">
+                        (80mm GST #{order.tokenNumber})
+                      </span>
+                    </button>
 
                     {settings.testMode &&
                       syncStatus === 'demo' &&
@@ -706,12 +921,25 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
           })}
         </div>
       )}
+        </>
+      )}
 
       {/* Physical 80mm Thermal GST Bill & Student Collection Token Modal */}
       <PhysicalGstBillModal
-        order={myOrders.find((o) => o.id === selectedBillOrderId) || null}
+        order={
+          orders.find((o) => o.id === selectedBillOrderId) ||
+          myOrders.find((o) => o.id === selectedBillOrderId) ||
+          null
+        }
         onClose={() => setSelectedBillOrderId(null)}
         contextLabel="Student Copy · 80mm GST Tax Invoice & Counter Collection Token"
+      />
+
+      {/* Payment, Cancellation & Refund Terms Popup Modal */}
+      <PaymentTermsModal
+        isOpen={isPaymentTermsOpen}
+        onClose={() => setIsPaymentTermsOpen(false)}
+        contextLabel="Saptien Order, Cancellation, 20-Min Pickup & Cashfree Refund Policy"
       />
     </div>
   );

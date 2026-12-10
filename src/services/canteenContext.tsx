@@ -32,6 +32,10 @@ import {
   DEFAULT_ADMIN_CREDENTIALS,
   DEFAULT_KITCHEN_CREDENTIALS,
   describeFirebaseAuthError,
+  validateOrderFeedbackInput,
+  clampCartToMenuInventory,
+  getMaxOrderableQuantity,
+  deductOrderItemsFromMenuInventory,
   evaluateOrderRateLimit,
   formatMinutesToTimeStr,
   generatePickupSlots,
@@ -41,6 +45,7 @@ import {
   resolveEffectiveTheme,
   resolvePortalFromPath,
   shouldTriggerOrderReadyPushNotification,
+  shouldPromptOrderFeedbackOnReady,
   type CanteenOrder,
   type CanteenPortal,
   type CanteenSettings,
@@ -92,6 +97,19 @@ interface CanteenContextValue {
    */
   syncStatus: 'live' | 'error' | 'demo' | 'signed-out';
   syncMessage: string | null;
+  /** True on the first Firestore snapshot for the signed-in user. */
+  ordersLoading: boolean;
+  /** True while a manual refresh is running (drives the skeleton). */
+  ordersSyncing: boolean;
+  syncOrdersNow: (options?: { showSkeleton?: boolean }) => Promise<void>;
+  /** Order whose rating modal is open (post-order feedback). */
+  feedbackPromptOrder: CanteenOrder | null;
+  openOrderFeedbackModal: (order: CanteenOrder) => void;
+  closeOrderFeedbackModal: () => void;
+  submitOrderFeedback: (
+    orderId: string,
+    payload: { rating: number; tags: string[]; comment: string }
+  ) => Promise<void>;
   authLoading: boolean;
   authError: string | null;
   clearAuthError: () => void;
@@ -383,6 +401,10 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [authError, setAuthError] = useState<string | null>(null);
   const [isFirebaseConnectedUser, setIsFirebaseConnectedUser] = useState<boolean>(false);
   const [syncError, setSyncError] = useState<string | null>(null);
+  // First-load / manual-refresh indicators for the orders feed.
+  const [ordersLoading, setOrdersLoading] = useState<boolean>(false);
+  const [ordersSyncing, setOrdersSyncing] = useState<boolean>(false);
+  const [feedbackPromptOrder, setFeedbackPromptOrder] = useState<CanteenOrder | null>(null);
 
   const isFirebaseConnectedUserRef = useRef<boolean>(false);
   isFirebaseConnectedUserRef.current = isFirebaseConnectedUser;
@@ -432,6 +454,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [readyBannerOrder, setReadyBannerOrder] = useState<CanteenOrder | null>(null);
   const previousStatusMapRef = useRef<Record<string, OrderStatus>>({});
   const notifiedReadyOrderIdsRef = useRef<Set<string>>(new Set());
+  const promptedFeedbackOrderIdsRef = useRef<Set<string>>(new Set());
   const [clockTick, setClockTick] = useState<number>(Date.now());
 
   // Latest orders snapshot for long-lived timers (no-show expiry) without stale closures.
@@ -555,6 +578,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (!fbUser) {
         setIsFirebaseConnectedUser(false);
         setFirebaseProfile(null);
+        setOrdersLoading(false);
         return;
       }
       setIsFirebaseConnectedUser(true);
@@ -568,22 +592,22 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   // Attach real Firestore onSnapshot listeners when authenticated with Firebase.
   // Every connected device mirrors the SAME shared collections, which is what
   // makes an order placed on one phone appear instantly on the kitchen website.
+  const describeSyncError = (error: unknown): string => {
+    const code =
+      error && typeof error === 'object' && 'code' in error
+        ? String((error as { code?: string }).code || '')
+        : '';
+    if (code === 'permission-denied') {
+      return 'Live sync blocked — your account does not have access to the shared canteen data. Reload the page or sign in again.';
+    }
+    if (code === 'unavailable') {
+      return 'Live sync interrupted — check your internet connection. Orders may be delayed.';
+    }
+    return 'Live sync encountered an error — some data may be stale. Reload the page to retry.';
+  };
+
   useEffect(() => {
     if (!isFirebaseConnectedUser || !auth.currentUser) return;
-
-    const describeSyncError = (error: unknown): string => {
-      const code =
-        error && typeof error === 'object' && 'code' in error
-          ? String((error as { code?: string }).code || '')
-          : '';
-      if (code === 'permission-denied') {
-        return 'Live sync blocked — your account does not have access to the shared canteen data. Reload the page or sign in again.';
-      }
-      if (code === 'unavailable') {
-        return 'Live sync interrupted — check your internet connection. Orders may be delayed.';
-      }
-      return 'Live sync encountered an error — some data may be stale. Reload the page to retry.';
-    };
 
     const menuUnsub = onSnapshot(
       collection(db, 'menu'),
@@ -641,9 +665,11 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         ? collection(db, 'orders')
         : query(collection(db, 'orders'), where('userId', '==', auth.currentUser.uid));
 
+    setOrdersLoading(true);
     const ordersUnsub = onSnapshot(
       ordersQuery,
       (snap) => {
+        setOrdersLoading(false);
         const list: CanteenOrder[] = [];
         snap.forEach((d) => {
           list.push({ id: d.id, ...(d.data() as Omit<CanteenOrder, 'id'>) });
@@ -655,6 +681,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       },
       (error) => {
         console.error('Orders listener error:', error);
+        setOrdersLoading(false);
         setSyncError(describeSyncError(error));
       }
     );
@@ -705,7 +732,15 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
   }, [isFirebaseConnectedUser, currentUser?.role]);
 
-  // Remove any sold-out items or closed canteen items from cart automatically
+  // Remove sold-out items and cap quantities to live stock as the menu changes
+  useEffect(() => {
+    setCart((prev) => {
+      const { nextCart, changed } = clampCartToMenuInventory(prev, menu);
+      if (changed) return nextCart;
+      return prev;
+    });
+  }, [menu]);
+
   useEffect(() => {
     setCart((prev) => {
       let changed = false;
@@ -747,9 +782,21 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
           triggerOrderReadyAlert();
         }
       }
+
+      // Ask the student for a rating once their order becomes ready (only for
+      // their own account, once per order).
+      if (
+        firebaseProfile &&
+        order.userId === firebaseProfile.uid &&
+        shouldPromptOrderFeedbackOnReady(prevStatus, order) &&
+        !promptedFeedbackOrderIdsRef.current.has(order.id)
+      ) {
+        promptedFeedbackOrderIdsRef.current.add(order.id);
+        setFeedbackPromptOrder(order);
+      }
       prevMap[order.id] = order.status;
     }
-  }, [orders, currentUser, portalUsers.order, pushAlertsEnabled]);
+  }, [orders, currentUser, firebaseProfile, portalUsers.order, pushAlertsEnabled]);
 
   // Periodic timer (every 15 seconds) for No-Show rule & live countdown refresh:
   // "2. No-show rule: an order left in 'ready' for 20 minutes becomes 'no_show' automatically (no refund). Make the minutes configurable by admin."
@@ -1157,7 +1204,12 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const setItemQuantity = (itemId: string, qty: number) => {
     const targetItem = menu.find((m) => m.id === itemId);
     if (!targetItem || !targetItem.available) return;
-    const clamped = Math.min(9, Math.max(0, Math.floor(qty)));
+    // Never allow more than the kitchen actually has in stock.
+    const maxOrderable = getMaxOrderableQuantity(targetItem);
+    const clamped = Math.min(maxOrderable, Math.max(0, Math.floor(qty)));
+    if (clamped <= 0 && Math.floor(qty) > 0) {
+      return; // item is out of stock — leave the cart untouched
+    }
     setCart((prev) => {
       const next = { ...prev };
       if (clamped <= 0) {
@@ -1519,6 +1571,29 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       createdAtMs: nowMs,
       updatedAtMs: nowMs,
     };
+
+    // Deduct the ordered quantity from live stock (shared menu doc), so the next
+    // student on any phone sees the reduced count. Marketplace-style, optional per
+    // item: items without an inventoryCount keep their default.
+    if (isFirebaseConnectedUser && auth.currentUser) {
+      const stockUpdates = deductOrderItemsFromMenuInventory(menu, snapshot.items).filter(
+        (updatedItem) => {
+          const before = menu.find((m) => m.id === updatedItem.id);
+          return before && before.inventoryCount !== updatedItem.inventoryCount;
+        }
+      );
+      for (const updatedItem of stockUpdates) {
+        try {
+          await updateDoc(doc(db, 'menu', updatedItem.id), {
+            inventoryCount: updatedItem.inventoryCount,
+            available: updatedItem.available,
+          });
+        } catch (err) {
+          // Stock bookkeeping must never block a paid order; the kitchen can correct it.
+          console.error(`Could not deduct stock for ${updatedItem.name}:`, err);
+        }
+      }
+    }
 
     // Update slot booking count & orders state
     setSlotBookings((prev) => ({
@@ -2110,6 +2185,77 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
   };
 
+  /**
+   * Ratings/feedback are written straight to the order document (rules allow the
+   * owner to add feedback keys once the order is ready or collected), so the
+   * kitchen and admin screens see the same review on every device.
+   */
+  const openOrderFeedbackModal = (order: CanteenOrder) => {
+    setFeedbackPromptOrder(order);
+  };
+
+  const closeOrderFeedbackModal = () => {
+    setFeedbackPromptOrder(null);
+  };
+
+  const submitOrderFeedback = async (
+    orderId: string,
+    payload: { rating: number; tags: string[]; comment: string }
+  ) => {
+    const validation = validateOrderFeedbackInput(payload.rating, payload.tags, payload.comment);
+    if (!validation.valid) {
+      throw new Error(validation.error || 'Invalid feedback rating.');
+    }
+
+    const nowMs = Date.now();
+    const feedback = {
+      feedbackRating: validation.sanitizedRating,
+      feedbackTags: validation.sanitizedTags,
+      feedbackComment: validation.sanitizedComment,
+      feedbackSubmittedAtMs: nowMs,
+      updatedAtMs: nowMs,
+    };
+
+    if (isFirebaseConnectedUser && auth.currentUser) {
+      // Shared doc first: a rejected write must not look like a saved review.
+      await updateDoc(doc(db, 'orders', orderId), feedback);
+    } else {
+      throw new Error('Ratings need a signed-in account so they are saved for the canteen.');
+    }
+
+    setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, ...feedback } : o)));
+    setFeedbackPromptOrder(null);
+  };
+
+  /**
+   * Manual refresh of the live feed. Firestore listeners already stream changes;
+   * this forces a fresh server read (useful on flaky campus wifi) and drives the
+   * skeleton states the customer/kitchen screens expect.
+   */
+  const syncOrdersNow = async (options?: { showSkeleton?: boolean }) => {
+    if (options?.showSkeleton) setOrdersSyncing(true);
+    try {
+      if (isFirebaseConnectedUser && auth.currentUser) {
+        const isStaff = currentUser?.role === 'admin' || currentUser?.role === 'kitchen';
+        const fresh = isStaff
+          ? await getDocs(collection(db, 'orders'))
+          : await getDocs(query(collection(db, 'orders'), where('userId', '==', auth.currentUser.uid)));
+        const list: CanteenOrder[] = [];
+        fresh.forEach((d) => list.push({ id: d.id, ...(d.data() as Omit<CanteenOrder, 'id'>) }));
+        setOrders(list);
+        setSyncError(null);
+      }
+    } catch (err) {
+      console.error('Manual order sync failed:', err);
+      setSyncError(describeSyncError(err));
+    } finally {
+      if (options?.showSkeleton) {
+        // Keep the shimmer visible long enough to be perceivable, not jarring.
+        window.setTimeout(() => setOrdersSyncing(false), 320);
+      }
+    }
+  };
+
   const clearAllOrders = async (): Promise<{ ok: boolean; message: string }> => {
     if (isFirebaseConnectedUser && auth.currentUser) {
       if (currentUser?.role !== 'admin') {
@@ -2214,6 +2360,13 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         firebaseProfile,
         syncStatus,
         syncMessage,
+        ordersLoading,
+        ordersSyncing,
+        syncOrdersNow,
+        feedbackPromptOrder,
+        openOrderFeedbackModal,
+        closeOrderFeedbackModal,
+        submitOrderFeedback,
         authLoading,
         authError,
         clearAuthError,

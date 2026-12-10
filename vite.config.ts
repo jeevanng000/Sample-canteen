@@ -19,7 +19,7 @@ export default defineConfig(() => {
           id: '/',
           name: 'Saptien · SAPTHAGIRI NPS UNIVERSITY',
           short_name: 'Saptien',
-          description: 'Mobile-first college campus canteen pre-ordering PWA with live slot capacity, rush meter, quiet-slot discounts, kitchen queue, and Cashfree reconciliation.',
+          description: 'Official SAPTHAGIRI NPS UNIVERSITY (Saptien) campus pre-ordering web app with Swiggy/Zomato-style menu, live pickup tokens, kitchen KDS, and Cashfree reconciliation.',
           theme_color: '#0f172a',
           background_color: '#f8fafc',
           display: 'standalone',

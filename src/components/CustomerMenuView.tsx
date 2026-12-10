@@ -13,6 +13,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  ShieldCheck,
   ShoppingBag,
   Sparkles,
   Utensils,
@@ -23,11 +24,14 @@ import { useCanteen } from '../services/canteenContext';
 import { SEED_SOUTH_INDIAN_MENU } from '../data/seedMenu';
 import {
   computeAuthoritativeOrderSnapshot,
+  evaluateMenuItemInventory,
   filterAndSortMenuItems,
+  getMaxOrderableQuantity,
   resolveMenuItemDietaryBadge,
   type MenuItem,
   type OrderType,
 } from '../utils/canteenLogic';
+import { PaymentTermsModal } from './PaymentTermsModal';
 
 interface CustomerMenuViewProps {
   onOrderPlaced: () => void;
@@ -71,6 +75,8 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
   const [placingOrder, setPlacingOrder] = useState(false);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
   const [showOfferToast, setShowOfferToast] = useState<boolean>(true);
+  const [isPaymentTermsOpen, setIsPaymentTermsOpen] = useState<boolean>(false);
+  const [acceptedPaymentTerms, setAcceptedPaymentTerms] = useState<boolean>(true);
 
   // Dish Picture Editor Modal State
   const [editingPhotoItem, setEditingPhotoItem] = useState<MenuItem | null>(null);
@@ -172,6 +178,11 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
 
   const executeOrderPlacement = async () => {
     setCheckoutError(null);
+    if (!acceptedPaymentTerms) {
+      setCheckoutError('Please accept the Payment Terms & Conditions before completing payment.');
+      setIsPaymentTermsOpen(true);
+      return;
+    }
     if (!settings.isOpen) {
       setCheckoutError('Canteen is closed right now. Please order during opening hours.');
       setIsCartDrawerOpen(true);
@@ -254,33 +265,45 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
               </span>
             </div>
 
-            {/* 1-Tap Browser Push Alert Status / Enable Pill */}
-            <button
-              type="button"
-              onClick={() => void handlePushPillClick()}
-              title="Browser push notification when order status changes from Preparing to Ready"
-              className={`inline-flex min-h-[28px] items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-bold cursor-pointer transition ${
-                pushAlertsEnabled
-                  ? 'bg-emerald-500/15 text-emerald-800 border border-emerald-500/30'
-                  : 'mac-pill-inactive text-slate-600'
-              }`}
-            >
-              {pushAlertsEnabled ? (
-                <>
-                  <Bell className="h-3 w-3 text-emerald-600" />
-                  <span>
-                    {pushPermission === 'default'
-                      ? 'Enable Ready Push Alerts'
-                      : 'Ready Push Alerts: ON'}
-                  </span>
-                </>
-              ) : (
-                <>
-                  <BellOff className="h-3 w-3 text-slate-400" />
-                  <span>Push Alerts: Muted</span>
-                </>
-              )}
-            </button>
+            {/* 1-Tap Browser Push Alert Status + Payment Terms & Conditions Popup Trigger */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="open-payment-terms-header-btn"
+                onClick={() => setIsPaymentTermsOpen(true)}
+                className="mac-pill-inactive inline-flex min-h-[28px] items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-bold text-slate-700 cursor-pointer transition"
+              >
+                <ShieldCheck className="h-3.5 w-3.5 text-amber-600" />
+                <span>Payment Terms</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handlePushPillClick()}
+                title="Browser push notification when order status changes from Preparing to Ready"
+                className={`inline-flex min-h-[28px] items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-bold cursor-pointer transition ${
+                  pushAlertsEnabled
+                    ? 'bg-emerald-500/15 text-emerald-800 border border-emerald-500/30'
+                    : 'mac-pill-inactive text-slate-600'
+                }`}
+              >
+                {pushAlertsEnabled ? (
+                  <>
+                    <Bell className="h-3 w-3 text-emerald-600" />
+                    <span>
+                      {pushPermission === 'default'
+                        ? 'Enable Ready Push Alerts'
+                        : 'Ready Push Alerts: ON'}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <BellOff className="h-3 w-3 text-slate-400" />
+                    <span>Push Alerts: Muted</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
 
           <h1 className="mt-1.5 font-display text-xl font-bold text-slate-900 sm:text-2xl">
@@ -522,7 +545,11 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
           <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-3">
             {filteredMenu.map((item) => {
               const qty = cart[item.id] || 0;
-              const isSoldOut = !item.available;
+              const inventoryStatus = evaluateMenuItemInventory(item);
+              const maxOrderableQty = getMaxOrderableQuantity(item);
+              const isSoldOut =
+                !item.available || inventoryStatus.isOutOfStock || maxOrderableQty <= 0;
+              const isAtStockLimit = qty > 0 && qty >= maxOrderableQty;
               const dietaryBadge = resolveMenuItemDietaryBadge(item);
 
               const badgeStyleClass =
@@ -542,6 +569,7 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
               return (
                 <article
                   key={item.id}
+                  data-testid={`menu-card-${item.id}`}
                   className={`mac-glass-card flex items-start justify-between gap-3 rounded-2xl sm:rounded-3xl p-3.5 sm:p-4 ${
                     isSoldOut ? 'opacity-65' : ''
                   }`}
@@ -581,6 +609,27 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
                       >
                         <BadgeIcon className="h-2.5 w-2.5 shrink-0" />
                         <span>{dietaryBadge}</span>
+                      </span>
+                      <span
+                        data-testid={`menu-item-stock-${item.id}`}
+                        className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[10px] font-bold tracking-tight leading-none whitespace-nowrap tabular-nums ${
+                          isSoldOut
+                            ? 'bg-red-100 text-red-700 border border-red-200'
+                            : inventoryStatus.isLowStockWarning
+                              ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                              : 'bg-slate-100 text-slate-600 border border-slate-200'
+                        }`}
+                      >
+                        {inventoryStatus.isLowStockWarning && (
+                          <AlertTriangle className="h-2.5 w-2.5 shrink-0 text-amber-600" />
+                        )}
+                        <span>
+                          {isSoldOut
+                            ? '0 in stock'
+                            : inventoryStatus.isLowStockWarning
+                              ? `Only ${inventoryStatus.inventoryCount} left`
+                              : `${inventoryStatus.inventoryCount} in stock`}
+                        </span>
                       </span>
                     </div>
 
@@ -640,6 +689,7 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
                       ) : qty === 0 ? (
                         <button
                           type="button"
+                          data-testid={`add-to-cart-${item.id}`}
                           disabled={!settings.isOpen}
                           onClick={() => setItemQuantity(item.id, 1)}
                           aria-label={`Add ${item.name} to cart`}
@@ -652,25 +702,45 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
                         <div className="flex min-h-[40px] w-full items-center justify-between rounded-xl bg-emerald-600 px-1 py-1 text-white shadow-md">
                           <button
                             type="button"
+                            data-testid={`decrease-qty-${item.id}`}
                             onClick={() => setItemQuantity(item.id, qty - 1)}
                             aria-label={`Decrease quantity of ${item.name}`}
                             className="flex h-8 w-8 items-center justify-center rounded-lg text-white hover:bg-emerald-700 cursor-pointer"
                           >
                             <Minus className="h-4 w-4 stroke-[2.8]" />
                           </button>
-                          <span className="font-mono text-sm sm:text-base font-extrabold tabular-nums">
+                          <span
+                            data-testid={`item-qty-${item.id}`}
+                            className="font-mono text-sm sm:text-base font-extrabold tabular-nums"
+                          >
                             {qty}
                           </span>
                           <button
                             type="button"
-                            disabled={qty >= 9}
+                            data-testid={`increase-qty-${item.id}`}
+                            disabled={qty >= maxOrderableQty}
                             onClick={() => setItemQuantity(item.id, qty + 1)}
                             aria-label={`Increase quantity of ${item.name}`}
-                            className="flex h-8 w-8 items-center justify-center rounded-lg text-white hover:bg-emerald-700 disabled:opacity-40 cursor-pointer"
+                            title={
+                              qty >= maxOrderableQty
+                                ? `Only ${maxOrderableQty} available in stock`
+                                : `Add one more ${item.name}`
+                            }
+                            className="flex h-8 w-8 items-center justify-center rounded-lg text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
                           >
                             <Plus className="h-4 w-4 stroke-[2.8]" />
                           </button>
                         </div>
+                      )}
+                      {isAtStockLimit && (
+                        <p
+                          data-testid={`stock-limit-hint-${item.id}`}
+                          className="mt-1 text-center font-mono text-[10px] font-bold text-amber-700 tabular-nums"
+                        >
+                          {inventoryStatus.inventoryCount <= 9
+                            ? `Max ${maxOrderableQty} in stock`
+                            : `Max ${maxOrderableQty} per order`}
+                        </p>
                       )}
                     </div>
                   </div>
@@ -798,58 +868,79 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
               ) : (
                 <form id="side-cart-form" onSubmit={handleCheckoutSubmit} className="space-y-4">
                   <div className="space-y-2.5">
-                    {cartSummary.items.map((item) => (
-                      <div
-                        key={item.itemId}
-                        className="flex items-center justify-between gap-2 rounded-2xl border border-slate-100 bg-slate-50 p-3"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5">
-                            <span
-                              aria-hidden="true"
-                              className={`inline-block h-2.5 w-2.5 shrink-0 rounded-full ${
-                                item.isVeg ? 'bg-emerald-600' : 'bg-red-600'
-                              }`}
-                            />
-                            <p className="truncate text-sm font-bold text-slate-900">
-                              {item.name}
+                    {cartSummary.items.map((item) => {
+                      const liveMenuItem = menu.find((m) => m.id === item.itemId);
+                      const maxCartQty = liveMenuItem
+                        ? getMaxOrderableQuantity(liveMenuItem)
+                        : item.quantity;
+                      const liveStock = liveMenuItem
+                        ? evaluateMenuItemInventory(liveMenuItem).inventoryCount
+                        : item.quantity;
+                      const reachedStockCap = item.quantity >= maxCartQty;
+
+                      return (
+                        <div
+                          key={item.itemId}
+                          className="flex items-center justify-between gap-2 rounded-2xl border border-slate-100 bg-slate-50 p-3"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                aria-hidden="true"
+                                className={`inline-block h-2.5 w-2.5 shrink-0 rounded-full ${
+                                  item.isVeg ? 'bg-emerald-600' : 'bg-red-600'
+                                }`}
+                              />
+                              <p className="truncate text-sm font-bold text-slate-900">
+                                {item.name}
+                              </p>
+                            </div>
+                            <p className="mt-0.5 pl-4 font-mono text-xs text-slate-500 tabular-nums">
+                              ₹{item.price} each · {liveStock} in stock
+                              {reachedStockCap ? (
+                                <span className="ml-1.5 font-bold text-amber-700">
+                                  (Max {maxCartQty})
+                                </span>
+                              ) : null}
                             </p>
                           </div>
-                          <p className="mt-0.5 pl-4 font-mono text-xs text-slate-500 tabular-nums">
-                            ₹{item.price} each
-                          </p>
-                        </div>
 
-                        <div className="flex items-center gap-2">
-                          <div className="inline-flex h-9 items-center rounded-xl border border-emerald-600 bg-white px-1">
-                            <button
-                              type="button"
-                              onClick={() => setItemQuantity(item.itemId, item.quantity - 1)}
-                              aria-label={`Remove one ${item.name}`}
-                              className="flex h-7 w-7 items-center justify-center rounded-lg font-bold text-emerald-700 hover:bg-emerald-50 cursor-pointer"
-                            >
-                              -
-                            </button>
-                            <span className="w-6 text-center font-mono text-sm font-extrabold text-slate-900 tabular-nums">
-                              {item.quantity}
+                          <div className="flex items-center gap-2">
+                            <div className="inline-flex h-9 items-center rounded-xl border border-emerald-600 bg-white px-1">
+                              <button
+                                type="button"
+                                data-testid={`cart-decrease-qty-${item.itemId}`}
+                                onClick={() => setItemQuantity(item.itemId, item.quantity - 1)}
+                                aria-label={`Remove one ${item.name}`}
+                                className="flex h-7 w-7 items-center justify-center rounded-lg font-bold text-emerald-700 hover:bg-emerald-50 cursor-pointer"
+                              >
+                                -
+                              </button>
+                              <span
+                                data-testid={`cart-item-qty-${item.itemId}`}
+                                className="w-6 text-center font-mono text-sm font-extrabold text-slate-900 tabular-nums"
+                              >
+                                {item.quantity}
+                              </span>
+                              <button
+                                type="button"
+                                data-testid={`cart-increase-qty-${item.itemId}`}
+                                disabled={item.quantity >= maxCartQty}
+                                onClick={() => setItemQuantity(item.itemId, item.quantity + 1)}
+                                aria-label={`Add one more ${item.name}`}
+                                className="flex h-7 w-7 items-center justify-center rounded-lg font-bold text-emerald-700 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+                              >
+                                +
+                              </button>
+                            </div>
+
+                            <span className="w-12 text-right font-mono text-sm font-bold text-slate-900 tabular-nums">
+                              ₹{item.price * item.quantity}
                             </span>
-                            <button
-                              type="button"
-                              disabled={item.quantity >= 9}
-                              onClick={() => setItemQuantity(item.itemId, item.quantity + 1)}
-                              aria-label={`Add one more ${item.name}`}
-                              className="flex h-7 w-7 items-center justify-center rounded-lg font-bold text-emerald-700 hover:bg-emerald-50 disabled:opacity-40 cursor-pointer"
-                            >
-                              +
-                            </button>
                           </div>
-
-                          <span className="w-12 text-right font-mono text-sm font-bold text-slate-900 tabular-nums">
-                            ₹{item.price * item.quantity}
-                          </span>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
 
                   {/* Takeaway vs Dine-In */}
@@ -928,6 +1019,45 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
                       <span className="font-mono text-lg tabular-nums">
                         ₹{cartSummary.totalAmount}
                       </span>
+                    </div>
+                  </div>
+
+                  {/* Payment Terms & Conditions Bar with Popup Trigger */}
+                  <div className="rounded-2xl border border-slate-200 bg-white/90 p-3 text-xs">
+                    <div className="flex items-start justify-between gap-2">
+                      <label className="flex items-start gap-2 text-slate-700 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={acceptedPaymentTerms}
+                          onChange={(e) => {
+                            setAcceptedPaymentTerms(e.target.checked);
+                            if (e.target.checked) setCheckoutError(null);
+                          }}
+                          data-testid="cart-payment-terms-checkbox"
+                          className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 accent-emerald-600 cursor-pointer"
+                        />
+                        <span className="leading-snug">
+                          I agree to the{' '}
+                          <strong className="text-slate-900">
+                            Payment, Cancellation &amp; 20-Min Pickup Terms
+                          </strong>{' '}
+                          (100% refund while Placed; locked once Preparing).
+                        </span>
+                      </label>
+                    </div>
+                    <div className="mt-2 flex items-center justify-between border-t border-slate-100 pt-2">
+                      <span className="font-mono text-[11px] text-slate-500">
+                        Cashfree · 5% GST · Auto-Refunds
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="open-payment-terms-cart-btn"
+                        onClick={() => setIsPaymentTermsOpen(true)}
+                        className="inline-flex items-center gap-1 font-bold text-amber-700 underline hover:text-amber-800 cursor-pointer"
+                      >
+                        <ShieldCheck className="h-3.5 w-3.5" />
+                        <span>View T&amp;C Popup</span>
+                      </button>
                     </div>
                   </div>
 
@@ -1089,6 +1219,19 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
           </div>
         </div>
       )}
+
+      {/* 7. PAYMENT TERMS & CONDITIONS POPUP MODAL WITH SMOOTH SPRING ANIMATION */}
+      <PaymentTermsModal
+        isOpen={isPaymentTermsOpen}
+        onClose={() => setIsPaymentTermsOpen(false)}
+        accepted={acceptedPaymentTerms}
+        onAcceptAndContinue={() => {
+          setAcceptedPaymentTerms(true);
+          setCheckoutError(null);
+          setIsPaymentTermsOpen(false);
+        }}
+        payableAmount={totalCartItems > 0 ? cartSummary.totalAmount : undefined}
+      />
     </div>
   );
 };

@@ -68,6 +68,7 @@ export const SEED_SOUTH_INDIAN_MENU: MenuItem[] = [
     dietaryBadge: 'Spicy',
     prepTimeMinutes: 8,
     available: true,
+    inventoryCount: 18,
     description:
       'Crispy golden Bengaluru dosa roasted with fresh white butter (benne), spicy red chutney, and potato palya, served with coconut chutney & sambar.',
     photo: makeSquareDishPhotoUri(
@@ -104,6 +105,7 @@ export const SEED_SOUTH_INDIAN_MENU: MenuItem[] = [
     dietaryBadge: 'High Protein',
     prepTimeMinutes: 5,
     available: true,
+    inventoryCount: 24,
     description:
       'Soft plate-steamed local Thatte Idli topped with fresh white butter (benne) and roasted chutney podi, served piping hot with coconut chutney & sambar.',
     photo: makeSquareDishPhotoUri(
@@ -135,6 +137,7 @@ export const SEED_SOUTH_INDIAN_MENU: MenuItem[] = [
     dietaryBadge: 'Spicy',
     prepTimeMinutes: 8,
     available: true,
+    inventoryCount: 3,
     description:
       'Homestyle Bengaluru spiced rice-flour flatbread griddled crisp with fresh dill leaves (sabsige soppu), chopped onions, grated carrot, cumin & red garlic chutney.',
     photo: makeSquareDishPhotoUri(
@@ -168,6 +171,7 @@ export const SEED_SOUTH_INDIAN_MENU: MenuItem[] = [
     dietaryBadge: 'Vegan',
     prepTimeMinutes: 6,
     available: true,
+    inventoryCount: 2,
     description:
       'Local favorite crispy onion, semolina, and rice-flour patties seasoned with curry leaves, crushed pepper & toasted sesame, served with fresh coconut chutney.',
     photo: makeSquareDishPhotoUri(
@@ -200,6 +204,7 @@ export const SEED_SOUTH_INDIAN_MENU: MenuItem[] = [
     dietaryBadge: 'Spicy',
     prepTimeMinutes: 6,
     available: true,
+    inventoryCount: 14,
     description:
       'Classic Bengaluru canteen combo: savory spiced vegetable rava Khara Bath served side-by-side with sweet saffron Kesari Bath and coconut chutney.',
     photo: makeSquareDishPhotoUri(
@@ -229,6 +234,7 @@ export const SEED_SOUTH_INDIAN_MENU: MenuItem[] = [
     dietaryBadge: 'High Protein',
     prepTimeMinutes: 8,
     available: true,
+    inventoryCount: 16,
     description:
       'Hot Karnataka lentil-rice medley slow-simmered with tamarind, garden vegetables & roasted spice blend, topped with crunchy Kara Boondi and ghee.',
     photo: makeSquareDishPhotoUri(
@@ -260,6 +266,7 @@ export const SEED_SOUTH_INDIAN_MENU: MenuItem[] = [
     dietaryBadge: 'High Protein',
     prepTimeMinutes: 12,
     available: true,
+    inventoryCount: 4,
     description:
       'Local Bengaluru style short-grain Jeera Samba rice cooked in fresh mint, coriander & green-chilli masala with tender chicken & boiled egg in a palm-leaf donne.',
     photo: makeSquareDishPhotoUri(
@@ -289,6 +296,7 @@ export const SEED_SOUTH_INDIAN_MENU: MenuItem[] = [
     dietaryBadge: 'Vegan',
     prepTimeMinutes: 6,
     available: true,
+    inventoryCount: 15,
     description:
       'Tangy turmeric-tempered rice tossed with crunchy roasted groundnuts, chana dal, curry leaves, green chillies, fresh grated coconut & a squeeze of lime.',
     photo: makeSquareDishPhotoUri(
@@ -319,6 +327,7 @@ export const SEED_SOUTH_INDIAN_MENU: MenuItem[] = [
     dietaryBadge: 'High Protein',
     prepTimeMinutes: 5,
     available: true,
+    inventoryCount: 20,
     description:
       'Chilled creamy curd rice tempered with mustard seeds, ginger, curry leaves, fresh pomegranate pearls, coriander & spicy mango pickle.',
     photo: makeSquareDishPhotoUri(
@@ -349,6 +358,7 @@ export const SEED_SOUTH_INDIAN_MENU: MenuItem[] = [
     dietaryBadge: 'Vegan',
     prepTimeMinutes: 8,
     available: false,
+    inventoryCount: 0,
     description:
       'Fluffy, mildly sweet golden banana pooris served with spiced coconut chutney and sagu. (Currently Sold Out for this batch).',
     photo: makeSquareDishPhotoUri(
@@ -370,6 +380,7 @@ export const SEED_SOUTH_INDIAN_MENU: MenuItem[] = [
     dietaryBadge: 'High Protein',
     prepTimeMinutes: 3,
     available: true,
+    inventoryCount: 30,
     description:
       'Freshly brewed South Indian filter coffee frothed high with hot boiled milk in a traditional brass davara-tumbler.',
     photo: makeSquareDishPhotoUri(
@@ -398,6 +409,7 @@ export const SEED_SOUTH_INDIAN_MENU: MenuItem[] = [
     dietaryBadge: 'High Protein',
     prepTimeMinutes: 4,
     available: true,
+    inventoryCount: 12,
     description:
       'Comforting warm milk slow-simmered with crushed almonds, green cardamom, and saffron strands.',
     photo: makeSquareDishPhotoUri(

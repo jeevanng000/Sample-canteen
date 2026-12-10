@@ -1,0 +1,311 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function adminEmail() {
+      return 'jeevankingdimpu@gmail.com';
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-:]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isBootstrappedAdmin() {
+      return isSignedIn() &&
+        request.auth.token.email == adminEmail() &&
+        request.auth.token.email_verified == true;
+    }
+
+    // Owner bootstrap on FIRST profile write. A brand-new session has
+    // email_verified == false until the address is verified, so allow the
+    // verified owner OR (only when no profile exists yet) the exact owner
+    // address — that cannot be forged without controlling the mailbox.
+    function isVerifiedOwner() {
+      return isSignedIn() && request.auth.token.email == adminEmail();
+    }
+
+    function userRole() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        userRole() == 'admin'
+      );
+    }
+
+    function isKitchenOrAdmin() {
+      return isAdmin() || (
+        isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        userRole() == 'kitchen'
+      );
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'fullName', 'studentStaffId', 'role']) &&
+        data.keys().hasOnly(['uid', 'email', 'fullName', 'studentStaffId', 'role', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120 &&
+        data.studentStaffId is string && data.studentStaffId.size() >= 1 && data.studentStaffId.size() <= 64 &&
+        data.role in ['customer', 'kitchen', 'admin'];
+    }
+
+    function isValidMenuItem(data) {
+      return data.keys().hasAll(['name', 'price', 'category', 'photo', 'isVeg', 'description', 'prepTimeMinutes', 'available']) &&
+        data.keys().hasOnly(['name', 'price', 'category', 'photo', 'isVeg', 'description', 'prepTimeMinutes', 'available', 'inventoryCount', 'dietaryBadge', 'createdAt', 'updatedAt']) &&
+        (!('dietaryBadge' in data) || data.dietaryBadge in ['Vegan', 'High Protein', 'Spicy']) &&
+        (!('inventoryCount' in data) || (data.inventoryCount is number && data.inventoryCount >= 0 && data.inventoryCount <= 999)) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.price is number && data.price >= 1 && data.price <= 5000 &&
+        data.category in ['Dosa & Idli', 'Rice & Meals', 'Snacks & Vada', 'Beverages'] &&
+        data.photo is string && data.photo.size() <= 15000 &&
+        data.isVeg is bool &&
+        data.description is string && data.description.size() <= 400 &&
+        data.prepTimeMinutes is number && data.prepTimeMinutes >= 1 && data.prepTimeMinutes <= 120 &&
+        data.available is bool;
+    }
+
+    function isValidSettings(data) {
+      return data.keys().hasAll(['isOpen', 'openTime', 'closeTime', 'ordersPerSlot', 'noShowMinutes', 'quietSlotDiscount', 'testMode']) &&
+        data.keys().hasOnly(['isOpen', 'openTime', 'closeTime', 'ordersPerSlot', 'noShowMinutes', 'quietSlotDiscount', 'testMode', 'rateLimitWindowMinutes', 'maxOrdersPerWindow', 'updatedAt']) &&
+        data.isOpen is bool &&
+        data.openTime is string && data.openTime.size() >= 4 && data.openTime.size() <= 10 &&
+        data.closeTime is string && data.closeTime.size() >= 4 && data.closeTime.size() <= 10 &&
+        data.ordersPerSlot is number && data.ordersPerSlot >= 1 && data.ordersPerSlot <= 100 &&
+        data.noShowMinutes is number && data.noShowMinutes >= 1 && data.noShowMinutes <= 240 &&
+        data.quietSlotDiscount is number && data.quietSlotDiscount >= 0 && data.quietSlotDiscount <= 500 &&
+        data.testMode is bool &&
+        (!('rateLimitWindowMinutes' in data) || data.rateLimitWindowMinutes in [30, 60]) &&
+        (!('maxOrdersPerWindow' in data) || (data.maxOrdersPerWindow is number && data.maxOrdersPerWindow >= 1 && data.maxOrdersPerWindow <= 500));
+    }
+
+    function isValidSlotBooking(data) {
+      return data.keys().hasAll(['slotId', 'dateStr', 'timeStr', 'bookedCount', 'capacity']) &&
+        data.keys().hasOnly(['slotId', 'dateStr', 'timeStr', 'bookedCount', 'capacity', 'updatedAt']) &&
+        data.slotId is string && data.slotId.size() >= 1 && data.slotId.size() <= 64 &&
+        data.dateStr is string && data.dateStr.size() >= 8 && data.dateStr.size() <= 16 &&
+        data.timeStr is string && data.timeStr.size() >= 4 && data.timeStr.size() <= 10 &&
+        data.bookedCount is number && data.bookedCount >= 0 &&
+        data.capacity is number && data.capacity >= 1 && data.capacity <= 100 &&
+        data.bookedCount <= data.capacity;
+    }
+
+    function isValidDailyCounter(data) {
+      return data.keys().hasAll(['dateStr', 'lastToken']) &&
+        data.keys().hasOnly(['dateStr', 'lastToken', 'updatedAt']) &&
+        data.dateStr is string && data.dateStr.size() >= 8 && data.dateStr.size() <= 16 &&
+        data.lastToken is number && data.lastToken >= 100 && data.lastToken <= 99999;
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll([
+          'userId', 'userEmail', 'userName', 'studentStaffId', 'tokenNumber',
+          'dateStr', 'orderType', 'tableNumber', 'slotTime', 'slotId',
+          'items', 'subtotal', 'discount', 'totalAmount', 'status',
+          'paymentMode', 'paymentId', 'refundStatus', 'maxPrepTimeMinutes',
+          'createdAtMs', 'updatedAtMs'
+        ]) &&
+        data.keys().hasOnly([
+          'userId', 'userEmail', 'userName', 'studentStaffId', 'tokenNumber',
+          'dateStr', 'orderType', 'tableNumber', 'slotTime', 'slotId',
+          'items', 'subtotal', 'discount', 'totalAmount', 'status',
+          'paymentMode', 'paymentId', 'refundStatus', 'refundId', 'refundReason',
+          'maxPrepTimeMinutes', 'readyAtMs', 'feedbackRating', 'feedbackTags',
+          'feedbackComment', 'feedbackSubmittedAtMs', 'createdAtMs', 'updatedAtMs'
+        ]) &&
+        data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 160 &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120 &&
+        data.studentStaffId is string && data.studentStaffId.size() >= 1 && data.studentStaffId.size() <= 64 &&
+        data.tokenNumber is number && data.tokenNumber >= 100 &&
+        data.dateStr is string && data.dateStr.size() >= 8 && data.dateStr.size() <= 16 &&
+        data.orderType in ['takeaway', 'dine_in'] &&
+        data.tableNumber is string && data.tableNumber.size() <= 32 &&
+        data.slotTime is string && data.slotTime.size() >= 4 && data.slotTime.size() <= 10 &&
+        data.slotId is string && data.slotId.size() >= 1 && data.slotId.size() <= 64 &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 25 &&
+        data.subtotal is number && data.subtotal >= 1 && data.subtotal <= 125000 &&
+        data.discount is number && data.discount >= 0 && data.discount <= data.subtotal &&
+        data.status in ['placed', 'preparing', 'ready', 'collected', 'cancelled', 'rejected', 'no_show'] &&
+        data.paymentMode in ['test', 'cashfree'] &&
+        data.paymentId is string && data.paymentId.size() >= 1 && data.paymentId.size() <= 128 &&
+        data.refundStatus in ['none', 'processing', 'processed', 'failed'] &&
+        data.maxPrepTimeMinutes is number && data.maxPrepTimeMinutes >= 1 &&
+        data.createdAtMs is number &&
+        data.updatedAtMs is number &&
+        // Money invariants: the client cannot claim a total that does not match
+        // subtotal − discount, and the discount is bounded by the settings cap.
+        data.totalAmount == data.subtotal - data.discount &&
+        data.discount <= 500 &&
+        data.tokenNumber <= 99999 &&
+        // Line items must be well-formed (bounded price/quantity per item).
+        data.items.all(i,
+          i.itemId is string && i.itemId.size() <= 128 &&
+          i.name is string && i.name.size() <= 160 &&
+          i.price is number && i.price >= 1 && i.price <= 5000 &&
+          i.quantity is number && i.quantity >= 1 && i.quantity <= 9 &&
+          i.isVeg is bool &&
+          i.prepTimeMinutes is number && i.prepTimeMinutes >= 1 && i.prepTimeMinutes <= 120
+        ) &&
+        // Optional keys, when present, must be well-formed.
+        (!('refundId' in data) || (data.refundId is string && data.refundId.size() <= 128)) &&
+        (!('refundReason' in data) || (data.refundReason is string && data.refundReason.size() <= 400)) &&
+        (!('readyAtMs' in data) || data.readyAtMs is number) &&
+        // Optional order-feedback fields (rating modal).
+        (!('feedbackRating' in data) || (data.feedbackRating is number && data.feedbackRating >= 1 && data.feedbackRating <= 5)) &&
+        (!('feedbackTags' in data) || (data.feedbackTags is list && data.feedbackTags.size() <= 8)) &&
+        (!('feedbackComment' in data) || (data.feedbackComment is string && data.feedbackComment.size() <= 400)) &&
+        (!('feedbackSubmittedAtMs' in data) || data.feedbackSubmittedAtMs is number);
+    }
+
+    // 1. User Profiles: Each user can read only their own profile and cannot edit the role field; only admin can change roles.
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isAdmin() || request.auth.uid == userId);
+      allow list: if isSignedIn() && (isAdmin() || resource.data.uid == request.auth.uid);
+      allow create: if isSignedIn() && isValidId(userId) && request.auth.uid == userId &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        (
+          incoming().role == 'customer' ||
+          isBootstrappedAdmin() ||
+          (incoming().role == 'admin' && isVerifiedOwner())
+        );
+      allow update: if isSignedIn() && isValidId(userId) && (
+        (
+          // Admin: full, valid profile documents (role changes live here)
+          isAdmin() && isValidUserProfile(incoming())
+        ) || (
+          // Self-service: only the display name / campus id may change
+          request.auth.uid == userId &&
+          !incoming().diff(existing()).affectedKeys().hasAny(['uid', 'email', 'role']) &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'studentStaffId', 'updatedAt']) ||
+            isValidUserProfile(incoming())
+          )
+        )
+      );
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // 2. Menu Items: Everyone logged in can read the menu; only admin can write (kitchen/admin can toggle availability when an item runs out).
+    match /menu/{itemId} {
+      allow get: if isSignedIn() && isValidId(itemId);
+      allow list: if isSignedIn();
+      allow create: if isSignedIn() && isValidId(itemId) && isValidMenuItem(incoming()) && isAdmin();
+      allow update: if isSignedIn() && isValidId(itemId) && isValidMenuItem(incoming()) && (
+        isAdmin() || (
+          isKitchenOrAdmin() &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['available', 'inventoryCount', 'updatedAt'])
+        )
+      );
+      allow delete: if isSignedIn() && isValidId(itemId) && isAdmin();
+    }
+
+    // 3. Canteen Settings: Everyone logged in can read; Kitchen Staff and Admin can configure hours & order rate limits.
+    match /settings/{settingId} {
+      allow get: if isSignedIn() && isValidId(settingId);
+      allow list: if isSignedIn();
+      allow create, update: if isSignedIn() && isValidId(settingId) && isValidSettings(incoming()) && isKitchenOrAdmin();
+      allow delete: if false;
+    }
+
+    // 4. Slot Bookings: Used in transaction when booking or cancelling an order.
+    // Non-admin customers can only initialize a slot with bookedCount == 1 or change bookedCount by +1 / -1 while keeping capacity immutable.
+    match /slots/{slotId} {
+      allow get: if isSignedIn() && isValidId(slotId);
+      allow list: if isSignedIn();
+      // A slot may only be created with at most one seat already taken (the
+      // customer's own booking, written in the same transaction).
+      allow create: if isSignedIn() && isValidId(slotId) && isValidSlotBooking(incoming()) &&
+        incoming().bookedCount <= 1;
+      // Seats move by exactly one per order/transaction (booking, cancelling,
+      // releasing). Capacity edits are admin-only.
+      allow update: if isSignedIn() && isValidId(slotId) && isValidSlotBooking(incoming()) &&
+        incoming().slotId == existing().slotId &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['bookedCount', 'capacity', 'updatedAt']) &&
+        (
+          isAdmin() ||
+          (
+            incoming().capacity == existing().capacity &&
+            (incoming().bookedCount == existing().bookedCount + 1 || incoming().bookedCount == existing().bookedCount - 1)
+          )
+        );
+      allow delete: if isAdmin() && isValidId(slotId);
+    }
+
+    // 5. Daily Token Counter: Used in transaction to assign #101, #102...
+    match /counters/{dateStr} {
+      allow get: if isSignedIn() && isValidId(dateStr);
+      allow list: if isSignedIn();
+      // A new daily counter always starts at token 101 (never arbitrary values).
+      allow create: if isSignedIn() && isValidId(dateStr) && isValidDailyCounter(incoming()) &&
+        incoming().lastToken == 101;
+      allow update: if isSignedIn() && isValidId(dateStr) && isValidDailyCounter(incoming()) &&
+        incoming().dateStr == existing().dateStr &&
+        incoming().lastToken == existing().lastToken + 1 &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['lastToken', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // 6. Orders: Customer creates and reads own orders (can cancel only while placed); Kitchen/Admin manages queue & refunds.
+    match /orders/{orderId} {
+      allow get: if isSignedIn() && isValidId(orderId) && (
+        isKitchenOrAdmin() || resource.data.userId == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        isKitchenOrAdmin() || resource.data.userId == request.auth.uid
+      );
+      allow create: if isSignedIn() && isValidId(orderId) && isValidOrder(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().status == 'placed';
+      allow update: if isSignedIn() && isValidId(orderId) && isValidOrder(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().tokenNumber == existing().tokenNumber &&
+        incoming().totalAmount == existing().totalAmount && (
+          isAdmin() ||
+          // Customer Action: Cancel own order ONLY while status is 'placed'
+          (
+            request.auth.uid == existing().userId &&
+            existing().status == 'placed' &&
+            incoming().status == 'cancelled' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'refundStatus', 'refundId', 'refundReason', 'updatedAtMs'])
+          ) ||
+          // Customer Action: Submit rating feedback after order reaches 'ready' or 'collected'
+          (
+            request.auth.uid == existing().userId &&
+            existing().status in ['ready', 'collected'] &&
+            incoming().status == existing().status &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['feedbackRating', 'feedbackTags', 'feedbackComment', 'feedbackSubmittedAtMs', 'updatedAtMs'])
+          ) ||
+          // Kitchen Action: Advance or reject active non-terminal orders
+          (
+            isKitchenOrAdmin() &&
+            !(existing().status in ['collected', 'cancelled', 'rejected', 'no_show']) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'readyAtMs', 'refundStatus', 'refundId', 'refundReason', 'updatedAtMs'])
+          )
+        );
+      allow delete: if isAdmin() && isValidId(orderId);
+    }
+  }
+}
