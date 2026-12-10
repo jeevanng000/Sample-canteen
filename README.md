@@ -81,6 +81,48 @@ npx firebase-tools deploy --only firestore:rules
 * **No credentials in the UI.** Login screens no longer pre-fill or print
   passwords; staff accounts are promoted by email from the Admin → Roles tab.
 
+## Testing with Cashfree (sandbox first)
+
+1. Sign in at <https://merchant.cashfree.com> → **Developers → API keys** and copy
+   the **sandbox** Client ID + Secret.
+2. Put them in `.env` (server-side only — this file is git-ignored):
+
+   ```bash
+   CASHFREE_APP_ID="your_sandbox_client_id"
+   CASHFREE_SECRET_KEY="your_sandbox_secret"
+   CASHFREE_ENV="SANDBOX"
+   ```
+
+3. Restart the server (`npm run dev` / `npm start`).
+4. Open the app → **Admin → Settings**: the *Payment gateway* chip should read
+   **Cashfree connected · SANDBOX**. Switch **TEST_MODE** off to route the student
+   checkout through the real Cashfree payment window.
+5. Pay in the sandbox window (card `4111 1111 1111 1111`, any future expiry,
+   CVV `123`; or UPI `testsuccess@gocash`). The order is only written **after**
+   the server confirms the payment with Cashfree, and a failed confirmation is
+   refunded automatically.
+6. Cancelling or rejecting that order from Kitchen/Orders now issues a **real
+   sandbox refund** — the UI shows the Cashfree refund id, or an honest failure.
+
+`GET /api/health` reports whether the keys are loaded (`configured`, `environment`)
+without exposing them. For **live** money: complete Cashfree KYC + bank account
+setup, then set `CASHFREE_ENV="PRODUCTION"`, `CANTEEN_API_TOKEN` (a long random
+string) and switch TEST_MODE off.
+
+## Test accounts (self-service, no shared passwords)
+
+Passwords are never pre-filled or stored in the repo — you create them once:
+
+| Role | How to get access |
+| --- | --- |
+| **Admin** | Sign up at `/admin` with `jeevankingdimpu@gmail.com` (bootstrapped owner) — the profile is created with the admin role. |
+| **Kitchen** | Sign up at `/kitchen` with a campus email (e.g. `chef.murugan@snpsu.edu.in`), then Admin → **Roles** → *Add Kitchen or Admin account* with that same email to promote it. |
+| **Student** | Sign up at `/` with any college-style email (`@snpsu.edu.in`, `.edu`, `.ac.in`, …). |
+
+Demo buttons on the sign-in screens ("Explore … demo") still exist for a quick
+look, but they are **device-only** and cannot place real orders — that is the
+whole point of the cross-device fix.
+
 ## Environment variables
 
 | Variable | Purpose |

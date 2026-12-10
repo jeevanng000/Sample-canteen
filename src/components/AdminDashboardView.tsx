@@ -93,6 +93,13 @@ export const AdminDashboardView: React.FC = () => {
   const [reconcileLoading, setReconcileLoading] = useState(false);
   const [simulateDiscrepancies, setSimulateDiscrepancies] = useState(false);
   const [clearOrdersMessage, setClearOrdersMessage] = useState<string | null>(null);
+  // Live Cashfree readiness from the API server (does not expose secrets).
+  const [gatewayHealth, setGatewayHealth] = useState<{
+    configured: boolean;
+    environment: string;
+    apiTokenRequired: boolean;
+  } | null>(null);
+  const [gatewayHealthError, setGatewayHealthError] = useState<string | null>(null);
   const [reconcileFilter, setReconcileFilter] = useState<'all' | 'matched' | 'mismatch'>('all');
   const [reconcileSearch, setReconcileSearch] = useState('');
   const [selectedDayIdx, setSelectedDayIdx] = useState<number>(LAST_7_DAYS_SALES_SEED.length - 1);
@@ -111,6 +118,23 @@ export const AdminDashboardView: React.FC = () => {
       </div>
     );
   }
+
+  // Probe the payment API once so the admin can see whether live Cashfree is
+  // actually armed (keys present) or still running the local test ledger.
+  useEffect(() => {
+    let active = true;
+    fetch('/api/health')
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
+      .then((data) => {
+        if (active && data?.cashfree) setGatewayHealth(data.cashfree);
+      })
+      .catch(() => {
+        if (active) setGatewayHealthError('Payment API server unreachable in this preview.');
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Run server-side Cashfree reconciliation when tab opens or orders change
   useEffect(() => {
@@ -939,6 +963,36 @@ export const AdminDashboardView: React.FC = () => {
                 TEST_MODE Flag: {settings.testMode ? 'ON (Test Pay)' : 'OFF (Live Cashfree)'}
               </button>
             </div>
+          </div>
+
+          {/* Live payment gateway readiness — shows whether the Cashfree keys in
+              the server .env are actually being used. */}
+          <div className="mt-4 rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-bold text-slate-900">Payment gateway</span>
+              {gatewayHealthError ? (
+                <span className="rounded-full bg-amber-100 px-2 py-0.5 font-semibold text-amber-800">
+                  {gatewayHealthError}
+                </span>
+              ) : !gatewayHealth ? (
+                <span className="rounded-full bg-slate-200 px-2 py-0.5 font-semibold text-slate-600">
+                  Checking…
+                </span>
+              ) : gatewayHealth.configured ? (
+                <span className="rounded-full bg-emerald-100 px-2 py-0.5 font-semibold text-emerald-800">
+                  Cashfree connected · {gatewayHealth.environment}
+                </span>
+              ) : (
+                <span className="rounded-full bg-slate-200 px-2 py-0.5 font-semibold text-slate-700">
+                  Local test ledger (no Cashfree keys)
+                </span>
+              )}
+            </div>
+            <p className="mt-1.5 leading-relaxed text-slate-600">
+              {gatewayHealth?.configured
+                ? 'Payments and refunds go through Cashfree. Set CASHFREE_ENV=PRODUCTION and TEST_MODE OFF only when you are ready to take real money.'
+                : 'Add CASHFREE_APP_ID and CASHFREE_SECRET_KEY to the server .env (Developers → API keys in the Cashfree dashboard), then restart the server. Until then payments are simulated locally so you can still test ordering, kitchen sync and refunds.'}
+            </p>
           </div>
 
           {/* Customizable Per-Hour (60m) or Per-30-Min (30m) Order Cap for Canteen Owner */}

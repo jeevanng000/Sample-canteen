@@ -46,6 +46,79 @@ function sendJson(res: ServerResponse, statusCode: number, data: unknown) {
 
 const ORDER_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 
+const CF_API_VERSION = '2023-08-01';
+
+/**
+ * Cashfree credentials. Real keys (from the Cashfree dashboard → Developers →
+ * API keys) switch the whole flow to the gateway; the placeholders in
+ * `.env.example` keep it in the local sandbox ledger so the app works offline.
+ */
+function readCashfreeConfig() {
+  const appId = (process.env.CASHFREE_APP_ID || '').trim();
+  const secretKey = (process.env.CASHFREE_SECRET_KEY || '').trim();
+  const enabled =
+    Boolean(appId && secretKey) &&
+    appId !== 'TEST_CASHFREE_APP_ID' &&
+    secretKey !== 'TEST_CASHFREE_SECRET_KEY';
+  return {
+    appId,
+    secretKey,
+    enabled,
+    baseUrl:
+      (process.env.CASHFREE_ENV || 'SANDBOX').toUpperCase() === 'PRODUCTION'
+        ? 'https://api.cashfree.com'
+        : 'https://sandbox.cashfree.com',
+  };
+}
+
+function cashfreeHeaders(cfg: ReturnType<typeof readCashfreeConfig>) {
+  return {
+    'Content-Type': 'application/json',
+    'x-api-version': CF_API_VERSION,
+    'x-client-id': cfg.appId,
+    'x-client-secret': cfg.secretKey,
+  };
+}
+
+/** Pull the payment id Cashfree assigned (needed for refunds), with fallbacks. */
+function extractCashfreePaymentId(
+  payments: unknown,
+  ledgerEntry?: CashfreePaymentRecord
+): string | null {
+  const list = Array.isArray(payments) ? payments : [];
+  const paid = list.find(
+    (p) => String((p as { payment_status?: string })?.payment_status || '').toUpperCase() === 'SUCCESS'
+  ) as { cf_payment_id?: string | number } | undefined;
+  if (paid && paid.cf_payment_id !== undefined && paid.cf_payment_id !== null) {
+    return String(paid.cf_payment_id);
+  }
+  if (ledgerEntry?.cfPaymentId && !ledgerEntry.cfPaymentId.startsWith('cf_pay_')) {
+    return ledgerEntry.cfPaymentId;
+  }
+  return null;
+}
+
+/** Live gateway status for an order the browser just paid (used for verification). */
+async function fetchCashfreeOrderStatus(orderId: string) {
+  const cfg = readCashfreeConfig();
+  if (!cfg.enabled) {
+    return { gatewayMode: 'sandbox_test_ledger' as const, orderStatus: 'PAID', paymentId: null };
+  }
+  const res = await fetch(`${cfg.baseUrl}/pg/orders/${encodeURIComponent(orderId)}/payments`, {
+    headers: cashfreeHeaders(cfg),
+  });
+  if (!res.ok) {
+    throw new Error(`Cashfree status check failed (HTTP ${res.status})`);
+  }
+  const payments = await res.json().catch(() => []);
+  const paymentId = extractCashfreePaymentId(payments);
+  return {
+    gatewayMode: 'cashfree_api' as const,
+    orderStatus: paymentId ? 'PAID' : 'PENDING',
+    paymentId,
+  };
+}
+
 /**
  * Trust check for the payment endpoints:
  * 1) Browser requests must come from our own origin — this blocks cross-site
@@ -87,6 +160,27 @@ export async function handleCanteenApiRequest(
     return true;
   }
 
+  // 0. Readiness probe (GET, no secrets exposed) — used by the Admin console
+  // and by you after pasting Cashfree keys to confirm the live flow is armed.
+  if (url === '/api/health' && (req.method === 'GET' || req.method === 'HEAD')) {
+    const cfg = readCashfreeConfig();
+    sendJson(res, 200, {
+      ok: true,
+      cashfree: {
+        configured: cfg.enabled,
+        environment: cfg.enabled
+          ? (process.env.CASHFREE_ENV || 'SANDBOX').toUpperCase() === 'PRODUCTION'
+            ? 'PRODUCTION'
+            : 'SANDBOX'
+          : 'LOCAL_SANDBOX_LEDGER',
+        refundsEnabled: cfg.enabled,
+        apiTokenRequired: Boolean((process.env.CANTEEN_API_TOKEN || '').trim()),
+      },
+      serverTime: new Date().toISOString(),
+    });
+    return true;
+  }
+
   try {
     // 1. Server-only Quiet-Slot Discount Calculation
     if (url === '/api/calculate-discount' && req.method === 'POST') {
@@ -116,7 +210,96 @@ export async function handleCanteenApiRequest(
       return true;
     }
 
-    // 2. Server-side Cashfree Payment Capture Registration (Test/Sandbox Mode)
+    // 2. Cashfree ORDER CREATION — the browser pays against a gateway-created
+    // order id, so the cash actually reaches the canteen's Cashfree account.
+    if (url === '/api/cashfree/create-order' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const orderId = String(body.orderId || '');
+      const amount = Number(body.amount || 0);
+      const customerEmail = String(body.customerEmail || '');
+      const customerName = String(body.customerName || 'Saptien Student');
+      const customerPhone = String(body.customerPhone || '9999999999').replace(/[^0-9]/g, '').slice(-10) || '9999999999';
+      const returnUrl = String(body.returnUrl || '');
+
+      if (!ORDER_ID_PATTERN.test(orderId)) {
+        sendJson(res, 400, { error: 'orderId is missing or malformed' });
+        return true;
+      }
+      if (!Number.isFinite(amount) || amount <= 0) {
+        sendJson(res, 400, { error: 'amount must be greater than 0' });
+        return true;
+      }
+
+      const cfg = readCashfreeConfig();
+      if (!cfg.enabled) {
+        // Local sandbox: pretend the gateway accepted the order so the full
+        // ordering → kitchen → refund flow can be tested without keys.
+        sendJson(res, 200, {
+          gatewayMode: 'sandbox_test_ledger',
+          orderId,
+          paymentSessionId: null,
+          orderAmount: amount,
+          message: 'Cashfree keys not configured — simulated payment.',
+        });
+        return true;
+      }
+
+      const res2 = await fetch(`${cfg.baseUrl}/pg/orders`, {
+        method: 'POST',
+        headers: cashfreeHeaders(cfg),
+        body: JSON.stringify({
+          order_id: orderId,
+          order_amount: amount,
+          order_currency: 'INR',
+          customer_details: {
+            customer_id: `cust_${orderId.slice(-12)}`,
+            customer_email: customerEmail || 'student@snpsu.edu.in',
+            customer_phone: customerPhone,
+            customer_name: customerName.slice(0, 100),
+          },
+          order_meta: returnUrl ? { return_url: returnUrl } : undefined,
+          order_note: 'Saptien campus canteen pre-order',
+        }),
+      });
+      const data = await res2.json().catch(() => ({}));
+      if (!res2.ok || !data.payment_session_id) {
+        console.error('Cashfree create-order failed:', res2.status, JSON.stringify(data).slice(0, 300));
+        sendJson(res, 502, {
+          error:
+            (data && (data.message || data.error)) ||
+            `Cashfree could not create the order (HTTP ${res2.status}). Check the API keys and the order id/amount.`,
+        });
+        return true;
+      }
+      sendJson(res, 200, {
+        gatewayMode: 'cashfree_api',
+        orderId,
+        paymentSessionId: data.payment_session_id,
+        orderAmount: amount,
+        environment: (process.env.CASHFREE_ENV || 'SANDBOX').toUpperCase() === 'PRODUCTION' ? 'production' : 'sandbox',
+      });
+      return true;
+    }
+
+    // 3. Verify a payment straight from the gateway (never trust the browser).
+    if (url === '/api/cashfree/order-status' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const orderId = String(body.orderId || '');
+      if (!ORDER_ID_PATTERN.test(orderId)) {
+        sendJson(res, 400, { error: 'orderId is missing or malformed' });
+        return true;
+      }
+      try {
+        sendJson(res, 200, await fetchCashfreeOrderStatus(orderId));
+      } catch (err) {
+        sendJson(res, 502, {
+          error: err instanceof Error ? err.message : 'Could not verify the payment with Cashfree.',
+        });
+      }
+      return true;
+    }
+
+    // 4. Legacy / webhook payment capture registration (kept for reconciliation).
     if (url === '/api/cashfree/record-payment' && req.method === 'POST') {
       const body = await readJsonBody(req);
       const orderId = String(body.orderId || '');
@@ -169,38 +352,58 @@ export async function handleCanteenApiRequest(
         return true;
       }
 
-      const appId = process.env.CASHFREE_APP_ID || '';
-      const secretKey = process.env.CASHFREE_SECRET_KEY || '';
-      const hasLiveCredentials =
-        Boolean(appId && secretKey) &&
-        appId !== 'TEST_CASHFREE_APP_ID' &&
-        secretKey !== 'TEST_CASHFREE_SECRET_KEY';
+      const cfg = readCashfreeConfig();
+      const hasLiveCredentials = cfg.enabled;
 
       const refundId = `cf_rfnd_${orderId.slice(-6)}_${Date.now().toString().slice(-5)}`;
+      const ledgerEntry = cashfreeLedger.get(orderId);
 
       if (hasLiveCredentials) {
+        // Cashfree refunds are keyed by the PAYMENT id, not the order id. If the
+        // caller did not supply one, ask the gateway for it first.
+        let gatewayPaymentId = paymentId;
+        if (!gatewayPaymentId) {
+          try {
+            const paymentsRes = await fetch(
+              `${cfg.baseUrl}/pg/orders/${encodeURIComponent(orderId)}/payments`,
+              { headers: cashfreeHeaders(cfg) }
+            );
+            if (paymentsRes.ok) {
+              gatewayPaymentId = extractCashfreePaymentId(await paymentsRes.json(), ledgerEntry) || '';
+            }
+          } catch {
+            gatewayPaymentId = '';
+          }
+        } else if (!/^\d+$/.test(gatewayPaymentId)) {
+          // Caller passed our internal cf_pay_xxx placeholder — resolve the real one.
+          gatewayPaymentId = '';
+        }
+        if (!gatewayPaymentId) {
+          sendJson(res, 502, {
+            refundStatus: 'failed',
+            refundId,
+            error:
+              'Could not find a successful Cashfree payment for this order — the refund was NOT issued.',
+          });
+          return true;
+        }
+
         // Live/sandbox gateway mode: a refund that the gateway rejects or that
         // cannot be reached is reported as FAILED — never as "processed".
-        const baseUrl =
-          process.env.CASHFREE_ENV === 'PRODUCTION'
-            ? 'https://api.cashfree.com'
-            : 'https://sandbox.cashfree.com';
         let cfRes: Response;
         try {
-          cfRes = await fetch(`${baseUrl}/pg/orders/${encodeURIComponent(orderId)}/refunds`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-api-version': '2023-08-01',
-              'x-client-id': appId,
-              'x-client-secret': secretKey,
-            },
-            body: JSON.stringify({
-              refund_amount: refundAmount,
-              refund_id: refundId,
-              refund_note: reason,
-            }),
-          });
+          cfRes = await fetch(
+            `${cfg.baseUrl}/pg/payments/${encodeURIComponent(gatewayPaymentId)}/refunds`,
+            {
+              method: 'POST',
+              headers: cashfreeHeaders(cfg),
+              body: JSON.stringify({
+                refund_amount: refundAmount,
+                refund_id: refundId,
+                refund_note: reason.slice(0, 100),
+              }),
+            }
+          );
         } catch (err) {
           console.error('Cashfree refund request failed:', err);
           sendJson(res, 502, {

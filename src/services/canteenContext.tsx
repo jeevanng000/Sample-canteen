@@ -1173,6 +1173,79 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return { addedCount, skippedNames };
   };
 
+  /**
+   * Creates a Cashfree order and opens the payment window. Only used when the
+   * admin switched TEST_MODE off. Returns the gateway payment id when the money
+   * is actually captured; throws when the shopper cancels or the gateway fails —
+   * in which case NO order is created and the cart is left intact.
+   */
+  const authorizeCashfreePayment = async (params: {
+    orderId: string;
+    amount: number;
+    customerEmail: string;
+    customerName: string;
+    customerPhone?: string;
+  }): Promise<{ paymentId: string; gatewayMode: 'cashfree_api' | 'sandbox_test_ledger' }> => {
+    const createRes = await fetch('/api/cashfree/create-order', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        orderId: params.orderId,
+        amount: params.amount,
+        customerEmail: params.customerEmail,
+        customerName: params.customerName,
+        customerPhone: params.customerPhone,
+        returnUrl:
+          typeof window !== 'undefined'
+            ? `${window.location.origin}/orders?paid=1&orderId=${encodeURIComponent(params.orderId)}`
+            : undefined,
+      }),
+    });
+    const created = await createRes.json().catch(() => ({}));
+    if (!createRes.ok) {
+      throw new Error(
+        typeof created.error === 'string' && created.error
+          ? created.error
+          : 'Could not start the payment. Please retry in a moment.'
+      );
+    }
+
+    // Local sandbox (no Cashfree keys configured): simulate a successful payment
+    // so the ordering → kitchen → refund flow can still be tested end to end.
+    if (created.gatewayMode === 'sandbox_test_ledger' || !created.paymentSessionId) {
+      return { paymentId: `cf_pay_${Date.now().toString().slice(-8)}`, gatewayMode: 'sandbox_test_ledger' };
+    }
+
+    const { openCashfreeCheckout } = await import('../utils/cashfreeClient');
+    const outcome = await openCashfreeCheckout({
+      paymentSessionId: String(created.paymentSessionId),
+      mode: created.environment === 'production' ? 'production' : 'sandbox',
+    });
+    if (outcome.error) throw new Error(outcome.error);
+    if (outcome.cancelled) {
+      throw new Error('Payment cancelled — you have not been charged and no order was placed.');
+    }
+
+    // Never trust the browser's word: ask our server, which asks Cashfree.
+    const statusRes = await fetch('/api/cashfree/order-status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ orderId: params.orderId }),
+    });
+    const statusData = await statusRes.json().catch(() => ({}));
+    if (!statusRes.ok || statusData.orderStatus !== 'PAID') {
+      throw new Error(
+        typeof statusData.error === 'string' && statusData.error
+          ? statusData.error
+          : 'We could not confirm the payment with Cashfree. No order was placed — if money was debited it is refunded automatically.'
+      );
+    }
+    return {
+      paymentId: String(statusData.paymentId || `cf_pay_${Date.now().toString().slice(-8)}`),
+      gatewayMode: 'cashfree_api',
+    };
+  };
+
   const placeOrder = async ({
     orderType,
     tableNumber,
@@ -1249,6 +1322,24 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const orderId = `ord_${nowMs}`;
     const paymentId = `cf_pay_${nowMs.toString().slice(-6)}`;
 
+    // 0. Money first, after the slot is resolved so an already-full slot is
+    // never charged. With live Cashfree (TEST_MODE off) the payment must be
+    // captured BEFORE the order document exists: a cancelled or failed payment
+    // throws here, so the kitchen never sees an unpaid order.
+    let settledPaymentId = paymentId;
+    let paymentWasCaptured = false;
+    const needsGatewayPayment = !settings.testMode;
+    if (needsGatewayPayment) {
+      settledPaymentId = (await authorizeCashfreePayment({
+        orderId,
+        amount: snapshot.totalAmount,
+        customerEmail: currentUser.email,
+        customerName: currentUser.fullName,
+      })).paymentId;
+      paymentWasCaptured = true;
+    }
+
+
     let assignedToken = 101;
 
     // 3. Atomic transaction: slot booking + daily token (#101, #102…) + order
@@ -1269,7 +1360,14 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
           ? Number(slotSnap.data().bookedCount || 0)
           : 0;
 
-        if (currentBooked >= settings.ordersPerSlot) {
+        const slotCapacity = Math.max(
+          1,
+          Number(
+            settings.ordersPerSlot ||
+              (slotSnap.exists() ? slotSnap.data().capacity : 0)
+          )
+        );
+        if (currentBooked >= slotCapacity) {
           throw new Error('Slot just filled up! Another student took the last place.');
         }
 
@@ -1293,7 +1391,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
             dateStr,
             timeStr: targetSlot.timeStr,
             bookedCount: 1,
-            capacity: Math.max(1, Number(settings.ordersPerSlot) || 1),
+            capacity: slotCapacity,
             updatedAt: nowMs,
           });
         }
@@ -1323,7 +1421,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
           totalAmount: snapshot.totalAmount,
           status: 'placed',
           paymentMode: settings.testMode ? 'test' : 'cashfree',
-          paymentId,
+          paymentId: settledPaymentId,
           refundStatus: 'none',
           maxPrepTimeMinutes: snapshot.maxPrepTimeMinutes,
           createdAtMs: nowMs,
@@ -1339,6 +1437,26 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       // Never fake a local order: if it did not commit to Firestore, the
       // kitchen would never see it. Surface a clear, honest error instead.
       console.error('Order transaction failed:', err);
+
+      // Money was already captured but the order could not be saved (lost
+      // connection, slot race). Refund immediately instead of keeping the cash.
+      if (paymentWasCaptured) {
+        const refund = await triggerServerCashfreeRefund(
+          {
+            id: orderId,
+            tokenNumber: 0,
+            userEmail: currentUser.email,
+            totalAmount: snapshot.totalAmount,
+          } as CanteenOrder,
+          'Order could not be saved after payment — automatic refund'
+        );
+        throw new Error(
+          refund.refundStatus === 'processed'
+            ? `Your payment of ₹${snapshot.totalAmount} was refunded (${refund.refundId}) because the order could not be saved. Please try again.`
+            : `Your payment of ₹${snapshot.totalAmount} could not be refunded automatically (${refund.refundReason}). Please show this message at the counter.`
+        );
+      }
+
       const code = (err as { code?: string })?.code || '';
       if (code === 'permission-denied') {
         throw new Error(
@@ -1368,7 +1486,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       totalAmount: snapshot.totalAmount,
       status: 'placed',
       paymentMode: settings.testMode ? 'test' : 'cashfree',
-      paymentId,
+      paymentId: settledPaymentId,
       refundStatus: 'none',
       maxPrepTimeMinutes: snapshot.maxPrepTimeMinutes,
       createdAtMs: nowMs,
@@ -1384,22 +1502,6 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     previousStatusMapRef.current[orderId] = 'placed';
     setCart({});
 
-    // Record payment in server-side Cashfree ledger for daily reconciliation
-    try {
-      await fetch('/api/cashfree/record-payment', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          orderId: createdOrder.id,
-          paymentId: createdOrder.paymentId,
-          tokenNumber: createdOrder.tokenNumber,
-          customerEmail: createdOrder.userEmail,
-          capturedAmount: createdOrder.totalAmount,
-        }),
-      });
-    } catch {
-      // ignore
-    }
 
     return createdOrder;
   };
