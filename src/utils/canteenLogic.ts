@@ -1889,6 +1889,49 @@ export function deductOrderItemsFromMenuInventory(
   });
 }
 
+export function computeUpdatedMenuItemStock(
+  item: Pick<MenuItem, 'id' | 'available' | 'inventoryCount'>,
+  action:
+    | { type: 'set_quantity'; quantity: number }
+    | { type: 'adjust_quantity'; delta: number }
+    | { type: 'set_availability'; available: boolean }
+): { inventoryCount: number; available: boolean } {
+  const currentStock = resolveMenuItemInventoryCount(item);
+  if (action.type === 'set_quantity') {
+    const clamped = Math.min(999, Math.max(0, Math.floor(Number(action.quantity) || 0)));
+    return {
+      inventoryCount: clamped,
+      available: clamped > 0,
+    };
+  }
+  if (action.type === 'adjust_quantity') {
+    const delta = Math.trunc(Number(action.delta) || 0);
+    const nextStock = Math.min(999, Math.max(0, currentStock + delta));
+    return {
+      inventoryCount: nextStock,
+      available: nextStock > 0,
+    };
+  }
+  if (!action.available) {
+    return {
+      inventoryCount: 0,
+      available: false,
+    };
+  }
+  if (currentStock > 0) {
+    return {
+      inventoryCount: currentStock,
+      available: true,
+    };
+  }
+  const defaultStock = DEFAULT_MENU_INVENTORY_COUNTS[item.id];
+  const restored = typeof defaultStock === 'number' && defaultStock > 0 ? defaultStock : 12;
+  return {
+    inventoryCount: restored,
+    available: true,
+  };
+}
+
 export type PaymentTermsCategory =
   | 'all'
   | 'gateway_security'

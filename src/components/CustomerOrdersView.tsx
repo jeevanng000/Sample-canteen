@@ -181,23 +181,23 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
       {(readyBannerOrder || anyReadyOrders.length > 0) && (
         <div
           role="alert"
-          className="rounded-3xl border-2 border-emerald-600 bg-emerald-950 p-6 text-white shadow-lg"
+          className="mac-glass-card rounded-3xl border border-emerald-400/60 bg-emerald-50/75 p-6 text-slate-900"
         >
           <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
             <div className="flex items-start gap-4">
-              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-emerald-500 text-slate-950">
+              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-emerald-500/20 text-emerald-700">
                 <BellRing className="h-6 w-6" />
               </div>
               <div>
-                <p className="text-xs font-bold tracking-wide text-emerald-300">
+                <p className="text-xs font-bold tracking-wide text-emerald-700">
                   Counter Pickup Alert · Push Notification Triggered
                 </p>
-                <h2 className="mt-0.5 font-display text-2xl font-bold text-white">
+                <h2 className="mt-0.5 font-display text-2xl font-bold text-slate-900">
                   Your order is ready!
                 </h2>
-                <p className="mt-1 text-xs text-emerald-100">
+                <p className="mt-1 text-xs text-slate-600">
                   Please show Token{' '}
-                  <span className="font-mono font-bold text-amber-300">
+                  <span className="font-mono font-bold text-amber-700">
                     #{(readyBannerOrder || anyReadyOrders[0]).tokenNumber}
                   </span>{' '}
                   at the Saptien pickup counter within 20 minutes to avoid automatic no-show expiry.
@@ -211,25 +211,25 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
                 onClick={() =>
                   setSelectedBillOrderId((readyBannerOrder || anyReadyOrders[0]).id)
                 }
-                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-white/25 bg-white/15 px-4 py-2 text-xs font-bold text-white hover:bg-white/25 cursor-pointer whitespace-nowrap"
+                className="mac-pill-inactive inline-flex min-h-[44px] items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-slate-800 cursor-pointer whitespace-nowrap"
               >
-                <Printer className="h-4 w-4 text-amber-300" />
+                <Printer className="h-4 w-4 text-amber-600" />
                 <span>Print Receipt</span>
               </button>
               <button
                 type="button"
                 data-testid="ready-banner-rate-btn"
                 onClick={() => openOrderFeedbackModal(readyBannerOrder || anyReadyOrders[0])}
-                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-amber-400 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-amber-300 cursor-pointer whitespace-nowrap"
+                className="mac-pill-active inline-flex min-h-[44px] items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold cursor-pointer whitespace-nowrap"
               >
-                <Star className="h-4 w-4 fill-slate-950 text-slate-950" />
+                <Star className="h-4 w-4" />
                 <span>Rate Experience</span>
               </button>
               {readyBannerOrder && (
                 <button
                   type="button"
                   onClick={dismissReadyBanner}
-                  className="min-h-[44px] rounded-xl bg-white/15 px-4 py-2 text-xs font-semibold text-white hover:bg-white/25 cursor-pointer whitespace-nowrap"
+                  className="mac-pill-inactive min-h-[44px] rounded-xl px-4 py-2 text-xs font-semibold text-slate-700 cursor-pointer whitespace-nowrap"
                 >
                   Dismiss Alert
                 </button>
@@ -378,25 +378,25 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
           {(myOrders.length > 0 || orders.length > 0) && (
             <div className="space-y-4">
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                <div className="rounded-2xl border border-slate-200 bg-white p-3.5">
+                <div className="mac-glass-card rounded-2xl p-3.5">
                   <p className="text-[11px] font-medium text-slate-500">Total Tokens</p>
                   <p className="mt-0.5 font-mono text-xl font-bold text-slate-900 tabular-nums">
                     {myOrders.length}
                   </p>
                 </div>
-                <div className="rounded-2xl border border-slate-200 bg-white p-3.5">
+                <div className="mac-glass-card rounded-2xl p-3.5">
                   <p className="text-[11px] font-medium text-slate-500">Active In Kitchen</p>
-                  <p className="mt-0.5 font-mono text-xl font-bold text-amber-600 tabular-nums">
+                  <p className="mt-0.5 font-mono text-xl font-bold text-amber-700 tabular-nums">
                     {orderSummary.activeCount}
                   </p>
                 </div>
-                <div className="rounded-2xl border border-slate-200 bg-white p-3.5">
+                <div className="mac-glass-card rounded-2xl p-3.5">
                   <p className="text-[11px] font-medium text-slate-500">Net Spend</p>
                   <p className="mt-0.5 font-mono text-xl font-bold text-slate-900 tabular-nums">
                     ₹{orderSummary.totalSpent}
                   </p>
                 </div>
-                <div className="rounded-2xl border border-slate-200 bg-white p-3.5">
+                <div className="mac-glass-card rounded-2xl p-3.5">
                   <p className="text-[11px] font-medium text-slate-500">Campus Offer Saved</p>
                   <p className="mt-0.5 font-mono text-xl font-bold text-emerald-700 tabular-nums">
                     ₹{orderSummary.totalSaved}
@@ -514,12 +514,12 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
             return (
               <article
                 key={order.id}
-                className="rounded-3xl border border-slate-200 bg-white p-5 shadow-xs"
+                className="mac-glass-card rounded-3xl p-5"
               >
                 {/* Header Row: Token Number + Status Indicator + Metadata */}
-                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/60 pb-4">
                   <div className="flex items-center gap-3">
-                    <div className="flex h-12 w-16 items-center justify-center rounded-2xl bg-slate-900 font-mono text-lg font-bold text-amber-400 tabular-nums">
+                    <div className="mac-pill-active flex h-12 w-16 items-center justify-center rounded-2xl font-mono text-lg font-bold tabular-nums">
                       #{order.tokenNumber}
                     </div>
                     <div>

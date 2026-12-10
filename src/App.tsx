@@ -81,26 +81,26 @@ const PrototypeUnifiedSwitcherBar: React.FC<{
     <div
       role="navigation"
       aria-label="3-in-1 Prototype Website Switcher"
-      className="mac-dock-bar px-2.5 py-1.5 text-white sm:px-6 sm:py-2 lg:px-8"
+      className="mac-dock-bar px-2.5 py-1.5 text-slate-800 sm:px-6 sm:py-2 lg:px-8"
     >
       <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 overflow-x-auto">
-        <div className="hidden items-center gap-2 text-xs md:flex shrink-0">
-          <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/20 px-2 py-0.5 font-mono text-[10px] font-bold tracking-wider text-amber-300 uppercase">
-            <Layers className="h-3 w-3" />
+        <div className="hidden items-center gap-2.5 text-xs md:flex shrink-0">
+          <span className="mac-pill-inactive inline-flex items-center gap-1.5 rounded-lg px-2.5 py-0.5 font-mono text-[10px] font-semibold tracking-wider text-slate-700 uppercase">
+            <Layers className="h-3 w-3 text-amber-600" />
             3-in-1 Prototype
           </span>
-          <span className="hidden text-slate-300 lg:inline">
+          <span className="hidden text-slate-600 lg:inline">
             Limit:{' '}
-            <strong className="font-mono text-amber-300 tabular-nums">
+            <strong className="font-mono text-slate-900 tabular-nums">
               {orderRateLimit.ordersInWindow}/{orderRateLimit.maxOrders} per {orderRateLimit.shortWindowLabel}
             </strong>
           </span>
           <button
             type="button"
             onClick={onOpenClassQr}
-            className="inline-flex min-h-[28px] items-center gap-1 rounded-lg border border-emerald-400/40 bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-bold text-emerald-200 hover:bg-emerald-500/30 cursor-pointer whitespace-nowrap"
+            className="mac-pill-inactive inline-flex min-h-[28px] items-center gap-1.5 rounded-lg px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 cursor-pointer whitespace-nowrap"
           >
-            <QrCode className="h-3 w-3" />
+            <QrCode className="h-3 w-3 text-emerald-600" />
             <span>Class QR (Student-Only)</span>
           </button>
         </div>
@@ -128,10 +128,8 @@ const PrototypeUnifiedSwitcherBar: React.FC<{
                 type="button"
                 aria-current={active ? 'page' : undefined}
                 onClick={() => handlePortalSwitch(portal.id)}
-                className={`inline-flex min-h-[34px] items-center justify-center gap-1.5 rounded-xl px-2.5 py-1 text-xs font-semibold cursor-pointer whitespace-nowrap ${
-                  active
-                    ? 'mac-pill-active'
-                    : 'border border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-700 hover:bg-slate-800 hover:text-white'
+                className={`inline-flex min-h-[34px] items-center justify-center gap-1.5 rounded-xl px-3 py-1 text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                  active ? 'mac-pill-active' : 'mac-pill-inactive'
                 }`}
               >
                 <Icon className="h-3.5 w-3.5 shrink-0" />
@@ -141,12 +139,12 @@ const PrototypeUnifiedSwitcherBar: React.FC<{
                 </span>
                 {portal.id === 'kitchen' && activeKitchenCount > 0 && (
                   <span
-                    className={`rounded-md px-1.5 py-0.2 font-mono text-[10px] font-bold tabular-nums ${
+                    className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums ${
                       active
-                        ? 'bg-slate-950 text-amber-300'
+                        ? 'bg-amber-500/20 text-amber-900'
                         : placedCount > 0
-                          ? 'bg-amber-500 text-slate-950'
-                          : 'bg-slate-800 text-slate-300'
+                          ? 'bg-amber-100 text-amber-900'
+                          : 'bg-slate-200/70 text-slate-700'
                     }`}
                   >
                     {activeKitchenCount}
@@ -224,7 +222,7 @@ export const SyncStatusPill: React.FC = () => {
         }
       : syncStatus === 'error'
         ? {
-            dot: 'bg-amber-500 animate-pulse',
+            dot: 'bg-amber-500',
             text: 'Sync issue',
             title: syncMessage || 'Live sync encountered an error — reload to retry.',
           }
@@ -236,7 +234,7 @@ export const SyncStatusPill: React.FC = () => {
   return (
     <span
       title={config.title}
-      className="inline-flex min-h-[28px] items-center gap-1.5 rounded-full border border-slate-200 bg-white/80 px-2.5 text-[11px] font-semibold text-slate-600"
+      className="mac-pill-inactive inline-flex min-h-[28px] items-center gap-1.5 rounded-xl px-2.5 text-[11px] font-semibold text-slate-600"
     >
       <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${config.dot}`} />
       <span className="hidden whitespace-nowrap sm:inline">{config.text}</span>
@@ -253,7 +251,6 @@ export const StudentsOnlinePill: React.FC = () => {
   const { studentsOnline, syncStatus } = useCanteen();
   const [pulse, setPulse] = useState(false);
 
-  // Brief pulse whenever the number changes, so staff notice arrivals/departures.
   const previous = React.useRef(studentsOnline);
   useEffect(() => {
     if (previous.current === studentsOnline) return;
@@ -271,18 +268,14 @@ export const StudentsOnlinePill: React.FC = () => {
     <span
       title="People on the ordering website right now. Counted from live heartbeats on this device network."
       aria-live="polite"
-      className={`inline-flex min-h-[28px] items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-semibold transition-colors ${
+      className={`inline-flex min-h-[28px] items-center gap-1.5 rounded-xl px-2.5 text-[11px] font-semibold transition-colors ${
         pulse
-          ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-          : 'border-slate-200 bg-white/80 text-slate-600'
+          ? 'border border-emerald-300/70 bg-emerald-50/80 text-emerald-800'
+          : 'mac-pill-inactive text-slate-600'
       }`}
     >
-      <span className="relative flex h-1.5 w-1.5 shrink-0">
-        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-70" />
-        <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-emerald-500" />
-      </span>
-      <Users className="hidden h-3 w-3 sm:inline" aria-hidden="true" />
-      <span className="whitespace-nowrap">
+      <Users className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+      <span className="whitespace-nowrap tabular-nums">
         <span className="sm:hidden">{studentsOnline}</span>
         <span className="hidden sm:inline">{label}</span>
       </span>
@@ -614,16 +607,16 @@ const KitchenPortalWebsite: React.FC<{ onOpenGuide: () => void }> = ({ onOpenGui
           <button
             type="button"
             onClick={onOpenGuide}
-            className="hidden min-h-[36px] rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap cursor-pointer sm:inline-flex sm:items-center"
+            className="mac-pill-inactive hidden min-h-[34px] rounded-xl px-3 py-1.5 text-xs font-semibold whitespace-nowrap cursor-pointer sm:inline-flex sm:items-center"
           >
             Setup Guide
           </button>
           <button
             type="button"
             onClick={logout}
-            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap cursor-pointer"
+            className="mac-pill-inactive inline-flex min-h-[34px] items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold text-slate-800 whitespace-nowrap cursor-pointer"
           >
-            <LogOut className="h-3.5 w-3.5" />
+            <LogOut className="h-3.5 w-3.5 text-amber-600" />
             <span className="hidden sm:inline">Sign Out</span>
           </button>
         </div>
@@ -667,16 +660,16 @@ const AdminAndPaymentWebsite: React.FC<{ onOpenGuide: () => void }> = ({ onOpenG
           <button
             type="button"
             onClick={onOpenGuide}
-            className="hidden min-h-[36px] rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap cursor-pointer sm:inline-flex sm:items-center"
+            className="mac-pill-inactive hidden min-h-[34px] rounded-xl px-3 py-1.5 text-xs font-semibold whitespace-nowrap cursor-pointer sm:inline-flex sm:items-center"
           >
             Setup Guide
           </button>
           <button
             type="button"
             onClick={logout}
-            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap cursor-pointer"
+            className="mac-pill-inactive inline-flex min-h-[34px] items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold text-slate-800 whitespace-nowrap cursor-pointer"
           >
-            <LogOut className="h-3.5 w-3.5" />
+            <LogOut className="h-3.5 w-3.5 text-amber-600" />
             <span className="hidden sm:inline">Sign Out</span>
           </button>
         </div>

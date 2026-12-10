@@ -38,7 +38,9 @@ import {
   PRESENCE_HEARTBEAT_MS,
   type PresenceRecord,
   clampCartToMenuInventory,
+  computeUpdatedMenuItemStock,
   getMaxOrderableQuantity,
+  resolveMenuItemInventoryCount,
   deductOrderItemsFromMenuInventory,
   evaluateOrderRateLimit,
   formatMinutesToTimeStr,
@@ -143,6 +145,8 @@ interface CanteenContextValue {
   updateMenuItemPhoto: (itemId: string, photoUrl: string) => Promise<void>;
   deleteMenuItem: (id: string) => Promise<void>;
   toggleMenuItemAvailability: (id: string, available: boolean) => Promise<void>;
+  updateMenuItemInventory: (id: string, nextQuantity: number) => Promise<void>;
+  adjustMenuItemInventory: (id: string, delta: number) => Promise<void>;
 
   // Slots, Rush Meter & Per-Hour / Per-30-Min Order Rate Limit
   slots: SlotInfo[];
@@ -554,6 +558,45 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   }, [orders]);
 
+  const firestoreMenuIdsRef = useRef<Set<string>>(new Set());
+  const menuSeededRef = useRef<boolean>(false);
+
+  const buildFirestoreMenuDoc = (item: MenuItem): Record<string, unknown> => {
+    const defaultSeed = SEED_SOUTH_INDIAN_MENU.find((m) => m.id === item.id);
+    const rawCount =
+      typeof item.inventoryCount === 'number' && Number.isFinite(item.inventoryCount)
+        ? item.inventoryCount
+        : typeof defaultSeed?.inventoryCount === 'number'
+          ? defaultSeed.inventoryCount
+          : item.available
+            ? 20
+            : 0;
+    const inventoryCount = Math.min(999, Math.max(0, Math.floor(rawCount)));
+    const available = Boolean(item.available) && inventoryCount > 0;
+    const docPayload: Record<string, unknown> = {
+      name: (item.name || defaultSeed?.name || 'Campus Dish').trim().slice(0, 120) || 'Campus Dish',
+      price: Math.min(5000, Math.max(1, Math.round(Number(item.price) || 20))),
+      category: item.category || defaultSeed?.category || 'Dosa & Idli',
+      photo: (item.photo || defaultSeed?.photo || SEED_SOUTH_INDIAN_MENU[0].photo).slice(0, 15000),
+      isVeg: Boolean(item.isVeg),
+      description: (
+        item.description ||
+        defaultSeed?.description ||
+        'Freshly prepared in the campus canteen.'
+      )
+        .trim()
+        .slice(0, 400),
+      prepTimeMinutes: Math.min(120, Math.max(1, Math.round(Number(item.prepTimeMinutes) || 8))),
+      available,
+      inventoryCount,
+      updatedAt: Date.now(),
+    };
+    if (item.dietaryBadge && ['Vegan', 'High Protein', 'Spicy'].includes(item.dietaryBadge)) {
+      docPayload.dietaryBadge = item.dietaryBadge;
+    }
+    return docPayload;
+  };
+
   // Loads (or lazily creates) the users/{uid} profile document for a signed-in
   // Firebase account. Used by the auth listener and the login/signup flows.
   const loadOrCreateFirebaseProfile = async (fbUser: {
@@ -561,18 +604,41 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     email?: string | null;
     displayName?: string | null;
   }): Promise<UserProfile> => {
+    const isOwnerEmail =
+      (fbUser.email || '').toLowerCase().trim() === BOOTSTRAPPED_ADMIN_EMAIL;
     const fallbackProfile = (): UserProfile => ({
       uid: fbUser.uid,
-      email: (fbUser.email || 'student@college.edu').toLowerCase(),
-      fullName: fbUser.displayName || 'Campus Student',
-      studentStaffId: 'CAMPUS-ID',
-      role:
-        (fbUser.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL ? 'admin' : 'customer',
+      email: (fbUser.email || 'student@college.edu').toLowerCase().trim(),
+      fullName: (fbUser.displayName || 'Campus Student').trim() || 'Campus Student',
+      studentStaffId: isOwnerEmail ? 'SAP-ADM-001' : 'CAMPUS-ID',
+      role: isOwnerEmail ? 'admin' : 'customer',
     });
     try {
       const userDocRef = doc(db, 'users', fbUser.uid);
       const snap = await getDoc(userDocRef);
-      if (snap.exists()) return snap.data() as UserProfile;
+      if (snap.exists()) {
+        const raw = snap.data() as Partial<UserProfile>;
+        const isOwner =
+          isOwnerEmail || (raw.email || '').toLowerCase().trim() === BOOTSTRAPPED_ADMIN_EMAIL;
+        const normalized: UserProfile = {
+          uid: fbUser.uid,
+          email: (raw.email || fbUser.email || 'student@college.edu').toLowerCase().trim(),
+          fullName: (raw.fullName || fbUser.displayName || 'Campus Student').trim() || 'Campus Student',
+          studentStaffId:
+            (raw.studentStaffId || (isOwner ? 'SAP-ADM-001' : 'CAMPUS-ID')).trim() || 'CAMPUS-ID',
+          role: isOwner ? 'admin' : raw.role || 'customer',
+        };
+        if (
+          raw.role !== normalized.role ||
+          !raw.uid ||
+          !raw.email ||
+          !raw.fullName ||
+          !raw.studentStaffId
+        ) {
+          void setDoc(userDocRef, normalized, { merge: true }).catch(() => {});
+        }
+        return normalized;
+      }
       const newProfile = fallbackProfile();
       // merge:true so a concurrent signup write (fullName / studentStaffId) is never clobbered.
       await setDoc(userDocRef, newProfile, { merge: true });
@@ -593,9 +659,10 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setOrdersLoading(false);
         return;
       }
-      setIsFirebaseConnectedUser(true);
       const profile = await loadOrCreateFirebaseProfile(fbUser);
       setFirebaseProfile(profile);
+      setPortalUsers({ order: null, kitchen: null, admin: null });
+      setIsFirebaseConnectedUser(true);
     });
     return () => unsub();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -625,11 +692,25 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       collection(db, 'menu'),
       (snap) => {
         const items: MenuItem[] = [];
+        const docIds = new Set<string>();
         snap.forEach((docSnap) => {
+          docIds.add(docSnap.id);
           items.push({ id: docSnap.id, ...(docSnap.data() as Omit<MenuItem, 'id'>) });
         });
-        // Fall back to the bundled seed menu only when the shared menu is empty
-        // (fresh Firebase project), so first-run users still see a menu.
+        firestoreMenuIdsRef.current = docIds;
+
+        // If the shared menu collection in Firestore has not been seeded yet,
+        // seed all default dishes once so stock & availability edits persist
+        // cleanly for every item across Kitchen, Admin, and Student portals.
+        if (items.length === 0 && !menuSeededRef.current && auth.currentUser) {
+          menuSeededRef.current = true;
+          void Promise.all(
+            SEED_SOUTH_INDIAN_MENU.map((seedItem) =>
+              setDoc(doc(db, 'menu', seedItem.id), buildFirestoreMenuDoc(seedItem)).catch(() => {})
+            )
+          );
+        }
+
         setMenu(items.length > 0 ? items : SEED_SOUTH_INDIAN_MENU);
         setSyncError(null);
       },
@@ -672,10 +753,15 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     );
 
-    const ordersQuery =
-      currentUser?.role === 'admin' || currentUser?.role === 'kitchen'
-        ? collection(db, 'orders')
-        : query(collection(db, 'orders'), where('userId', '==', auth.currentUser.uid));
+    const isFirebaseAdmin =
+      firebaseProfile?.role === 'admin' ||
+      (auth.currentUser.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL;
+    const isFirebaseStaff =
+      isFirebaseAdmin || firebaseProfile?.role === 'kitchen';
+
+    const ordersQuery = isFirebaseStaff
+      ? collection(db, 'orders')
+      : query(collection(db, 'orders'), where('userId', '==', auth.currentUser.uid));
 
     setOrdersLoading(true);
     const ordersUnsub = onSnapshot(
@@ -704,10 +790,22 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       doc(db, 'users', auth.currentUser.uid),
       (docSnap) => {
         if (docSnap.exists()) {
-          const data = docSnap.data() as Omit<UserProfile, 'uid'>;
-          setFirebaseProfile((prev) =>
-            prev ? { ...prev, ...data, uid: docSnap.id } : prev
-          );
+          const data = docSnap.data() as Partial<UserProfile>;
+          setFirebaseProfile((prev) => {
+            if (!prev) return prev;
+            const isOwner =
+              (data.email || prev.email || '').toLowerCase().trim() === BOOTSTRAPPED_ADMIN_EMAIL;
+            return {
+              ...prev,
+              ...data,
+              uid: docSnap.id,
+              email: (data.email || prev.email || 'student@college.edu').toLowerCase().trim(),
+              fullName: (data.fullName || prev.fullName || 'Campus Student').trim() || 'Campus Student',
+              studentStaffId:
+                (data.studentStaffId || prev.studentStaffId || 'CAMPUS-ID').trim() || 'CAMPUS-ID',
+              role: isOwner ? 'admin' : data.role || prev.role,
+            };
+          });
         }
       },
       (error) => {
@@ -717,22 +815,21 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     // Admins also mirror the shared users directory (roles tab + customer
     // directory). Rules only allow admins to list all user profiles.
-    const usersUnsub =
-      currentUser?.role === 'admin'
-        ? onSnapshot(
-            collection(db, 'users'),
-            (snap) => {
-              const list: UserProfile[] = [];
-              snap.forEach((d) => {
-                list.push({ ...(d.data() as Omit<UserProfile, 'uid'>), uid: d.id });
-              });
-              setRegisteredUsers(list);
-            },
-            (error) => {
-              console.error('Users listener error:', error);
-            }
-          )
-        : null;
+    const usersUnsub = isFirebaseAdmin
+      ? onSnapshot(
+          collection(db, 'users'),
+          (snap) => {
+            const list: UserProfile[] = [];
+            snap.forEach((d) => {
+              list.push({ ...(d.data() as Omit<UserProfile, 'uid'>), uid: d.id });
+            });
+            setRegisteredUsers(list);
+          },
+          (error) => {
+            console.error('Users listener error:', error);
+          }
+        )
+      : null;
 
     return () => {
       menuUnsub();
@@ -742,7 +839,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       profileUnsub();
       usersUnsub?.();
     };
-  }, [isFirebaseConnectedUser, currentUser?.role]);
+  }, [isFirebaseConnectedUser, firebaseProfile?.role, currentUser?.role]);
 
   // ---------------------------------------------------------------------
   // Live presence — "students online now"
@@ -1236,6 +1333,16 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const saveMenuItem = async (item: Omit<MenuItem, 'id'> & { id?: string }) => {
     if (currentUser?.role !== 'admin') return;
     const itemId = item.id || `item_${Date.now()}`;
+    const existingItem = menu.find((m) => m.id === itemId);
+    const resolvedInventory =
+      typeof item.inventoryCount === 'number' && Number.isFinite(item.inventoryCount)
+        ? Math.min(999, Math.max(0, Math.floor(item.inventoryCount)))
+        : existingItem
+          ? resolveMenuItemInventoryCount(existingItem)
+          : item.available
+            ? 20
+            : 0;
+    const finalInventory = item.available ? Math.max(1, resolvedInventory) : 0;
     const cleanItem: MenuItem = {
       id: itemId,
       name: item.name.trim().slice(0, 120),
@@ -1245,14 +1352,13 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       isVeg: Boolean(item.isVeg),
       description: item.description.trim().slice(0, 400),
       prepTimeMinutes: Math.max(1, Number(item.prepTimeMinutes) || 8),
-      available: Boolean(item.available),
+      available: Boolean(item.available) && finalInventory > 0,
+      inventoryCount: finalInventory,
     };
 
     if (isFirebaseConnectedUser && auth.currentUser) {
-      // Only the fields the security rules accept (dietaryBadge is derived from
-      // the name/description and is never persisted).
-      const { id: _id, dietaryBadge: _badge, createdAt: _c, updatedAt: _u, ...payload } = cleanItem;
-      await setDoc(doc(db, 'menu', itemId), { ...payload, updatedAt: Date.now() });
+      await setDoc(doc(db, 'menu', itemId), buildFirestoreMenuDoc(cleanItem));
+      firestoreMenuIdsRef.current.add(itemId);
     }
     setMenu((prev) => {
       const exists = prev.some((m) => m.id === itemId);
@@ -1269,7 +1375,17 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const resolvedPhoto = trimmed || defaultItem?.photo || SEED_SOUTH_INDIAN_MENU[0].photo;
 
     if (isFirebaseConnectedUser && auth.currentUser) {
-      await updateDoc(doc(db, 'menu', itemId), { photo: resolvedPhoto });
+      const targetItem = menu.find((m) => m.id === itemId);
+      try {
+        await updateDoc(doc(db, 'menu', itemId), { photo: resolvedPhoto, updatedAt: Date.now() });
+      } catch {
+        if (targetItem) {
+          await setDoc(
+            doc(db, 'menu', itemId),
+            buildFirestoreMenuDoc({ ...targetItem, photo: resolvedPhoto })
+          );
+        }
+      }
     }
     setMenu((prev) =>
       prev.map((m) => (m.id === itemId ? { ...m, photo: resolvedPhoto } : m))
@@ -1280,21 +1396,69 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (currentUser?.role !== 'admin') return;
     if (isFirebaseConnectedUser && auth.currentUser) {
       await deleteDoc(doc(db, 'menu', id));
+      firestoreMenuIdsRef.current.delete(id);
     }
     setMenu((prev) => prev.filter((m) => m.id !== id));
   };
 
-  const toggleMenuItemAvailability = async (id: string, available: boolean) => {
+  const persistMenuItemStockChange = async (
+    id: string,
+    action:
+      | { type: 'set_quantity'; quantity: number }
+      | { type: 'adjust_quantity'; delta: number }
+      | { type: 'set_availability'; available: boolean }
+  ) => {
     if (currentUser?.role !== 'admin' && currentUser?.role !== 'kitchen') return;
+    const targetItem =
+      menu.find((m) => m.id === id) || SEED_SOUTH_INDIAN_MENU.find((m) => m.id === id);
+    if (!targetItem) return;
 
-    // Write the shared doc FIRST: if stock could not be updated, the kitchen
-    // must not be told the item is sold out (and must not refund orders).
+    const { inventoryCount, available } = computeUpdatedMenuItemStock(targetItem, action);
+    const updatedItem: MenuItem = {
+      ...targetItem,
+      inventoryCount,
+      available,
+    };
+
     if (isFirebaseConnectedUser && auth.currentUser) {
-      await updateDoc(doc(db, 'menu', id), { available });
-    }
-    setMenu((prev) => prev.map((m) => (m.id === id ? { ...m, available } : m)));
+      // If the shared menu collection was still empty (showing fallback seed menu),
+      // seed all other dishes first so writing this single item doesn't hide the rest.
+      if (firestoreMenuIdsRef.current.size === 0) {
+        await Promise.all(
+          menu
+            .filter((m) => m.id !== id)
+            .map((m) =>
+              setDoc(doc(db, 'menu', m.id), buildFirestoreMenuDoc(m))
+                .then(() => {
+                  firestoreMenuIdsRef.current.add(m.id);
+                })
+                .catch(() => {})
+            )
+        );
+      }
 
-    // If an item runs out (!available), automatically refund any 'placed' orders containing this item!
+      if (firestoreMenuIdsRef.current.has(id)) {
+        try {
+          await updateDoc(doc(db, 'menu', id), {
+            available,
+            inventoryCount,
+            updatedAt: Date.now(),
+          });
+        } catch {
+          await setDoc(doc(db, 'menu', id), buildFirestoreMenuDoc(updatedItem));
+          firestoreMenuIdsRef.current.add(id);
+        }
+      } else {
+        await setDoc(doc(db, 'menu', id), buildFirestoreMenuDoc(updatedItem));
+        firestoreMenuIdsRef.current.add(id);
+      }
+    }
+
+    setMenu((prev) =>
+      prev.map((m) => (m.id === id ? { ...m, available, inventoryCount } : m))
+    );
+
+    // If an item runs out (!available or inventoryCount === 0), automatically refund any 'placed' orders containing this item!
     if (!available) {
       const affectedOrders = orders.filter(
         (o) => o.status === 'placed' && o.items.some((i) => i.itemId === id)
@@ -1306,7 +1470,18 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         );
       }
     }
+  };
 
+  const toggleMenuItemAvailability = async (id: string, available: boolean) => {
+    await persistMenuItemStockChange(id, { type: 'set_availability', available });
+  };
+
+  const updateMenuItemInventory = async (id: string, nextQuantity: number) => {
+    await persistMenuItemStockChange(id, { type: 'set_quantity', quantity: nextQuantity });
+  };
+
+  const adjustMenuItemInventory = async (id: string, delta: number) => {
+    await persistMenuItemStockChange(id, { type: 'adjust_quantity', delta });
   };
 
   const setItemQuantity = (itemId: string, qty: number) => {
@@ -1338,12 +1513,22 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     for (const snapItem of order.items) {
       const liveItem = menu.find((m) => m.id === snapItem.itemId);
-      if (!liveItem || !liveItem.available) {
+      if (!liveItem) {
+        skippedNames.push(snapItem.name);
+        continue;
+      }
+      const maxOrderable = getMaxOrderableQuantity(liveItem);
+      if (maxOrderable <= 0) {
         skippedNames.push(snapItem.name);
         continue;
       }
       const existingQty = nextCart[liveItem.id] || 0;
-      nextCart[liveItem.id] = Math.min(9, existingQty + snapItem.quantity);
+      const clampedQty = Math.min(maxOrderable, existingQty + snapItem.quantity);
+      if (clampedQty <= existingQty) {
+        skippedNames.push(snapItem.name);
+        continue;
+      }
+      nextCart[liveItem.id] = clampedQty;
       addedCount += 1;
     }
 
@@ -1506,7 +1691,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const dateStr = getTodayDateStr();
     const nowMs = Date.now();
-    const orderId = `ord_${nowMs}`;
+    const orderId = `ord_${nowMs}_${Math.random().toString(36).slice(2, 6)}`;
     const paymentId = `cf_pay_${nowMs.toString().slice(-6)}`;
 
     // 0. Money first, after the slot is resolved so an already-full slot is
@@ -1543,74 +1728,90 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
           tx.get(counterRef),
         ]);
 
-        const currentBooked = slotSnap.exists()
-          ? Number(slotSnap.data().bookedCount || 0)
+        const existingSlotData = slotSnap.exists() ? slotSnap.data() : null;
+        const currentBooked = existingSlotData
+          ? Math.max(0, Math.floor(Number(existingSlotData.bookedCount || 0)))
           : 0;
 
-        const slotCapacity = Math.max(
-          1,
-          Number(
-            settings.ordersPerSlot ||
-              (slotSnap.exists() ? slotSnap.data().capacity : 0)
-          )
-        );
+        const existingCap =
+          existingSlotData && Number(existingSlotData.capacity) >= 1
+            ? Math.floor(Number(existingSlotData.capacity))
+            : 0;
+        const configuredCap = Math.max(1, Math.floor(Number(settings.ordersPerSlot || 4)));
+        const slotCapacity = Math.min(100, Math.max(1, configuredCap, existingCap));
         if (currentBooked >= slotCapacity) {
           throw new Error('Slot just filled up! Another student took the last place.');
         }
 
         // Daily counter restarts at 101 every day (rules enforce first create
         // == 101 and each update == previous + 1).
-        const lastToken = counterSnap.exists()
-          ? Number(counterSnap.data().lastToken || 100)
+        const rawLastToken = counterSnap.exists()
+          ? Math.floor(Number(counterSnap.data().lastToken || 100))
           : 100;
+        const lastToken = Math.max(100, rawLastToken);
         assignedToken = lastToken + 1;
         if (assignedToken > 99999) {
           throw new Error('Daily token limit reached — please contact the canteen counter.');
         }
 
-        // Slot seat: create the slot when it does not exist yet, otherwise move
-        // ONE seat so the security rules' ±1 invariant holds.
-        if (slotSnap.exists()) {
-          tx.update(slotRef, { bookedCount: currentBooked + 1, updatedAt: nowMs });
-        } else {
-          tx.set(slotRef, {
-            slotId: resolvedSlotId,
-            dateStr,
-            timeStr: targetSlot.timeStr,
-            bookedCount: 1,
-            capacity: slotCapacity,
-            updatedAt: nowMs,
-          });
-        }
+        // Write normalized slot and counter documents so legacy docs missing
+        // dateStr/timeStr/capacity never fail isValidSlotBooking or isValidDailyCounter.
+        tx.set(slotRef, {
+          slotId: resolvedSlotId,
+          dateStr:
+            existingSlotData &&
+            typeof existingSlotData.dateStr === 'string' &&
+            existingSlotData.dateStr.length >= 8
+              ? existingSlotData.dateStr
+              : dateStr,
+          timeStr:
+            existingSlotData &&
+            typeof existingSlotData.timeStr === 'string' &&
+            existingSlotData.timeStr.length >= 4
+              ? existingSlotData.timeStr
+              : targetSlot.timeStr,
+          bookedCount: currentBooked + 1,
+          capacity: Math.max(currentBooked + 1, slotCapacity),
+          updatedAt: nowMs,
+        });
 
-        // Daily counter: first order of the day creates token 101, later ones
-        // increment by exactly one (rules enforce both).
-        if (counterSnap.exists()) {
-          tx.update(counterRef, { lastToken: assignedToken, updatedAt: nowMs });
-        } else {
-          tx.set(counterRef, { dateStr, lastToken: assignedToken, updatedAt: nowMs });
-        }
+        tx.set(counterRef, {
+          dateStr,
+          lastToken: assignedToken,
+          updatedAt: nowMs,
+        });
+
+        const safeUserEmail =
+          (currentUser.email || auth.currentUser?.email || 'student@snpsu.edu.in')
+            .trim()
+            .slice(0, 160) || 'student@snpsu.edu.in';
+        const safeUserName =
+          (currentUser.fullName || auth.currentUser?.displayName || 'Campus Student')
+            .trim()
+            .slice(0, 120) || 'Campus Student';
+        const safeStudentStaffId =
+          (currentUser.studentStaffId || 'CAMPUS-ID').trim().slice(0, 64) || 'CAMPUS-ID';
 
         const newOrderDoc: Omit<CanteenOrder, 'id'> = {
           userId: auth.currentUser!.uid,
-          userEmail: currentUser.email,
-          userName: currentUser.fullName,
-          studentStaffId: currentUser.studentStaffId,
+          userEmail: safeUserEmail,
+          userName: safeUserName,
+          studentStaffId: safeStudentStaffId,
           tokenNumber: assignedToken,
           dateStr,
-          orderType,
+          orderType: orderType === 'dine_in' ? 'dine_in' : 'takeaway',
           tableNumber: orderType === 'dine_in' ? tableNumber.trim().slice(0, 32) : '',
           slotTime: targetSlot.timeStr,
           slotId: resolvedSlotId,
           items: snapshot.items,
-          subtotal: snapshot.subtotal,
-          discount: snapshot.discount,
-          totalAmount: snapshot.totalAmount,
+          subtotal: Math.round(snapshot.subtotal),
+          discount: Math.round(snapshot.discount),
+          totalAmount: Math.round(snapshot.subtotal) - Math.round(snapshot.discount),
           status: 'placed',
           paymentMode: settings.testMode ? 'test' : 'cashfree',
           paymentId: settledPaymentId,
           refundStatus: 'none',
-          maxPrepTimeMinutes: snapshot.maxPrepTimeMinutes,
+          maxPrepTimeMinutes: Math.max(1, Math.round(snapshot.maxPrepTimeMinutes)),
           createdAtMs: nowMs,
           updatedAtMs: nowMs,
         };
@@ -1655,27 +1856,38 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       );
     }
 
+    const safeOrderEmail =
+      (currentUser.email || auth.currentUser.email || 'student@snpsu.edu.in')
+        .trim()
+        .slice(0, 160) || 'student@snpsu.edu.in';
+    const safeOrderName =
+      (currentUser.fullName || auth.currentUser.displayName || 'Campus Student')
+        .trim()
+        .slice(0, 120) || 'Campus Student';
+    const safeOrderStaffId =
+      (currentUser.studentStaffId || 'CAMPUS-ID').trim().slice(0, 64) || 'CAMPUS-ID';
+
     const createdOrder: CanteenOrder = {
       id: orderId,
-      userId: currentUser.uid,
-      userEmail: currentUser.email,
-      userName: currentUser.fullName,
-      studentStaffId: currentUser.studentStaffId,
+      userId: auth.currentUser.uid,
+      userEmail: safeOrderEmail,
+      userName: safeOrderName,
+      studentStaffId: safeOrderStaffId,
       tokenNumber: assignedToken,
       dateStr,
-      orderType,
+      orderType: orderType === 'dine_in' ? 'dine_in' : 'takeaway',
       tableNumber: orderType === 'dine_in' ? tableNumber.trim().slice(0, 32) : '',
       slotTime: targetSlot.timeStr,
       slotId: resolvedSlotId,
       items: snapshot.items,
-      subtotal: snapshot.subtotal,
-      discount: snapshot.discount,
-      totalAmount: snapshot.totalAmount,
+      subtotal: Math.round(snapshot.subtotal),
+      discount: Math.round(snapshot.discount),
+      totalAmount: Math.round(snapshot.subtotal) - Math.round(snapshot.discount),
       status: 'placed',
       paymentMode: settings.testMode ? 'test' : 'cashfree',
       paymentId: settledPaymentId,
       refundStatus: 'none',
-      maxPrepTimeMinutes: snapshot.maxPrepTimeMinutes,
+      maxPrepTimeMinutes: Math.max(1, Math.round(snapshot.maxPrepTimeMinutes)),
       createdAtMs: nowMs,
       updatedAtMs: nowMs,
     };
@@ -1683,19 +1895,29 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     // Deduct the ordered quantity from live stock (shared menu doc), so the next
     // student on any phone sees the reduced count. Marketplace-style, optional per
     // item: items without an inventoryCount keep their default.
+    const nextMenuWithDeductions = deductOrderItemsFromMenuInventory(menu, snapshot.items);
+    setMenu(nextMenuWithDeductions);
     if (isFirebaseConnectedUser && auth.currentUser) {
-      const stockUpdates = deductOrderItemsFromMenuInventory(menu, snapshot.items).filter(
-        (updatedItem) => {
-          const before = menu.find((m) => m.id === updatedItem.id);
-          return before && before.inventoryCount !== updatedItem.inventoryCount;
-        }
-      );
+      const stockUpdates = nextMenuWithDeductions.filter((updatedItem) => {
+        const before = menu.find((m) => m.id === updatedItem.id);
+        return (
+          before &&
+          resolveMenuItemInventoryCount(before) !==
+            resolveMenuItemInventoryCount(updatedItem)
+        );
+      });
       for (const updatedItem of stockUpdates) {
         try {
-          await updateDoc(doc(db, 'menu', updatedItem.id), {
-            inventoryCount: updatedItem.inventoryCount,
-            available: updatedItem.available,
-          });
+          if (firestoreMenuIdsRef.current.has(updatedItem.id)) {
+            await updateDoc(doc(db, 'menu', updatedItem.id), {
+              inventoryCount: updatedItem.inventoryCount,
+              available: updatedItem.available,
+              updatedAt: Date.now(),
+            });
+          } else {
+            await setDoc(doc(db, 'menu', updatedItem.id), buildFirestoreMenuDoc(updatedItem));
+            firestoreMenuIdsRef.current.add(updatedItem.id);
+          }
         } catch (err) {
           // Stock bookkeeping must never block a paid order; the kitchen can correct it.
           console.error(`Could not deduct stock for ${updatedItem.name}:`, err);
@@ -2344,7 +2566,10 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (options?.showSkeleton) setOrdersSyncing(true);
     try {
       if (isFirebaseConnectedUser && auth.currentUser) {
-        const isStaff = currentUser?.role === 'admin' || currentUser?.role === 'kitchen';
+        const isStaff =
+          firebaseProfile?.role === 'admin' ||
+          firebaseProfile?.role === 'kitchen' ||
+          (auth.currentUser.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL;
         const fresh = isStaff
           ? await getDocs(collection(db, 'orders'))
           : await getDocs(query(collection(db, 'orders'), where('userId', '==', auth.currentUser.uid)));
@@ -2495,6 +2720,8 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         updateMenuItemPhoto,
         deleteMenuItem,
         toggleMenuItemAvailability,
+        updateMenuItemInventory,
+        adjustMenuItemInventory,
         slots,
         rushMeter,
         slotBookings,

@@ -324,7 +324,7 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
               className="mac-glass-card flex w-full items-center justify-between gap-3 rounded-2xl px-4 py-3.5 sm:rounded-3xl sm:px-5 sm:py-4"
             >
               <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 sm:h-11 sm:w-11 shrink-0 items-center justify-center rounded-2xl bg-amber-400 text-slate-950">
+                <div className="mac-pill-active flex h-10 w-10 sm:h-11 sm:w-11 shrink-0 items-center justify-center rounded-2xl">
                   <Sparkles className="h-5 w-5 stroke-[2.2]" />
                 </div>
                 <div>

@@ -900,3 +900,51 @@ test('countStudentsOnline counts only fresh student heartbeats and ignores staff
   assert.equal(buildPresenceId('uid 123', 'tab:1'), 'p_uid123_tab1');
   assert.equal(buildPresenceId('uid 123', 'tab:1'), buildPresenceId('uid 123', 'tab:1'));
 });
+
+test('computeUpdatedMenuItemStock supports direct quantity typing, -1/+1/+10 adjustments, and available/unavailable toggling', async () => {
+  const { computeUpdatedMenuItemStock } = await import('./canteenLogic');
+  const item = { id: 'item_masala_dosa', available: true, inventoryCount: 4 };
+
+  // +1 and +10 buttons
+  assert.deepEqual(computeUpdatedMenuItemStock(item, { type: 'adjust_quantity', delta: 1 }), {
+    inventoryCount: 5,
+    available: true,
+  });
+  assert.deepEqual(computeUpdatedMenuItemStock(item, { type: 'adjust_quantity', delta: 10 }), {
+    inventoryCount: 14,
+    available: true,
+  });
+
+  // -1 down to 0 marks item unavailable automatically
+  assert.deepEqual(
+    computeUpdatedMenuItemStock(
+      { id: 'item_masala_dosa', available: true, inventoryCount: 1 },
+      { type: 'adjust_quantity', delta: -1 }
+    ),
+    {
+      inventoryCount: 0,
+      available: false,
+    }
+  );
+
+  // Direct quantity typing
+  assert.deepEqual(computeUpdatedMenuItemStock(item, { type: 'set_quantity', quantity: 25 }), {
+    inventoryCount: 25,
+    available: true,
+  });
+  assert.deepEqual(computeUpdatedMenuItemStock(item, { type: 'set_quantity', quantity: 0 }), {
+    inventoryCount: 0,
+    available: false,
+  });
+
+  // Toggle unavailable sets inventoryCount to 0; toggling back available restores default stock
+  const soldOut = computeUpdatedMenuItemStock(item, { type: 'set_availability', available: false });
+  assert.deepEqual(soldOut, { inventoryCount: 0, available: false });
+  const restored = computeUpdatedMenuItemStock(
+    { id: 'item_masala_dosa', ...soldOut },
+    { type: 'set_availability', available: true }
+  );
+  assert.equal(restored.available, true);
+  assert.ok(restored.inventoryCount > 0);
+});
+

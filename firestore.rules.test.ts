@@ -86,9 +86,21 @@ function evaluateFirestoreRuleBehavior(
   if (collection === 'menu') {
     if (operation === 'update') {
       if (isAdmin) return true;
-      if (!isKitchenOrAdmin) return false;
       const changedKeys = Object.keys(incoming).filter((k) => incoming[k] !== existing[k]);
-      return changedKeys.every((k) => ['available', 'inventoryCount', 'updatedAt'].includes(k));
+      const onlyStockKeysChanged = changedKeys.every((k) =>
+        ['available', 'inventoryCount', 'updatedAt'].includes(k)
+      );
+      if (isKitchenOrAdmin) return onlyStockKeysChanged;
+      const prevCount = existing.inventoryCount;
+      const nextCount = incoming.inventoryCount;
+      return (
+        onlyStockKeysChanged &&
+        typeof prevCount === 'number' &&
+        typeof nextCount === 'number' &&
+        nextCount >= 0 &&
+        nextCount < prevCount &&
+        incoming.available === (nextCount > 0)
+      );
     }
   }
 
@@ -219,12 +231,13 @@ test('firestore.rules and DRAFT_firestore.rules are identical and enforce money-
   );
   assert.ok(rules.includes('data.discount <= 500'), 'Discount must be capped');
 
-  // 7. Order line items are bounded (no negative/absurd prices or quantities)
+  // 7. Order line items are bounded using valid Firestore Rules list indexing (no unsupported CEL .all() macro)
   assert.ok(
-    rules.includes('data.items.all(i,') &&
-      rules.includes('i.price >= 1 && i.price <= 5000') &&
-      rules.includes('i.quantity >= 1 && i.quantity <= 9'),
-    'Order items must be shape-validated with bounded price and quantity'
+    !rules.includes('data.items.all(') &&
+      rules.includes('data.items[0] is map') &&
+      rules.includes('data.items[0].price >= 1 && data.items[0].price <= 5000') &&
+      rules.includes('data.items[0].quantity >= 1 && data.items[0].quantity <= 9'),
+    'Order items must be shape-validated with bounded price and quantity using native Firestore Rules list indexing'
   );
 
   // 8. Token numbers are bounded, counters start at 101 and may only increment by one
@@ -348,7 +361,7 @@ test('Dirty Dozen behavioral verification rejects all 12 adversarial payloads an
     false
   );
 
-  // 5. Unauthorized Menu Price Tampering by Customer or Kitchen -> DENIED
+  // 5. Unauthorized Menu Price Tampering by Customer or Kitchen -> DENIED, while legitimate Customer Stock Deduction -> ALLOWED
   assert.equal(
     evaluateFirestoreRuleBehavior('menu', 'update', {
       auth: { uid: 'uid_kitchen', role: 'kitchen' },
@@ -357,6 +370,24 @@ test('Dirty Dozen behavioral verification rejects all 12 adversarial payloads an
       incoming: { name: 'Benne Masala Dosa', price: 1, available: true },
     }),
     false
+  );
+  assert.equal(
+    evaluateFirestoreRuleBehavior('menu', 'update', {
+      auth: { uid: 'uid_student', role: 'customer' },
+      id: 'item_masala_dosa',
+      existing: { name: 'Benne Masala Dosa', price: 55, available: true, inventoryCount: 4 },
+      incoming: { name: 'Benne Masala Dosa', price: 55, available: true, inventoryCount: 10 },
+    }),
+    false
+  );
+  assert.equal(
+    evaluateFirestoreRuleBehavior('menu', 'update', {
+      auth: { uid: 'uid_student', role: 'customer' },
+      id: 'item_masala_dosa',
+      existing: { name: 'Benne Masala Dosa', price: 55, available: true, inventoryCount: 4 },
+      incoming: { name: 'Benne Masala Dosa', price: 55, available: true, inventoryCount: 2 },
+    }),
+    true
   );
 
   // 6. Unauthorized Canteen Open/Close Toggle by Customer -> DENIED (Allowed for Kitchen/Admin)
@@ -508,6 +539,11 @@ test('presence rules keep the online counter honest and owner-scoped', () => {
   assert.ok(
     rules.includes('incoming().lastSeenMs <= request.time.toMillis() + 120000'),
     'Heartbeat timestamps must be bounded so nobody can fake lasting presence'
+  );
+  assert.ok(
+    rules.includes('allow get: if isSignedIn() && isValidId(presenceId);') &&
+      rules.includes('allow list: if isSignedIn();'),
+    'Presence collection must allow signed-in collection-wide list queries without wildcard regex rejection'
   );
   assert.ok(
     rules.includes("resource.data.userId == request.auth.uid"),

@@ -480,16 +480,13 @@ export const KitchenQueueView: React.FC = () => {
                 Click any urgency bucket below to isolate tickets or search by token / dish
               </p>
               <div className="mt-2 inline-flex flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-900">
-                  <span className="relative flex h-1.5 w-1.5">
-                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-70" />
-                    <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-emerald-600" />
-                  </span>
+                <span className="mac-pill-inactive inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1 text-[11px] font-semibold text-emerald-800">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                   {studentsOnline === 1
                     ? '1 student ordering now'
                     : `${studentsOnline} students ordering now`}
                 </span>
-                <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-700">
+                <span className="mac-pill-inactive rounded-xl px-2.5 py-1 text-[11px] font-semibold text-slate-700">
                   {activeOrders.length} live{' '}
                   {activeOrders.length === 1 ? 'ticket' : 'tickets'} ·{' '}
                   {presenceSummary.otherPortals > 0

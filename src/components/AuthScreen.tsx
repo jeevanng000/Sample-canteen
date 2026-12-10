@@ -21,6 +21,7 @@ interface AuthScreenProps {
 export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
   const {
     activePortal,
+    navigateToPortal,
     firebaseProfile,
     loginWithEmail,
     signupWithEmail,
@@ -150,8 +151,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
                   onClick={() => setThemePreference(opt.id)}
                   className={`inline-flex min-h-[28px] items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer whitespace-nowrap ${
                     active
-                      ? 'bg-amber-500 text-slate-950 font-bold'
-                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                      ? 'mac-pill-active'
+                      : 'text-slate-600 hover:bg-white/70 hover:text-slate-900'
                   }`}
                 >
                   <Icon className="h-3 w-3" />
@@ -162,34 +163,34 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-8 lg:grid-cols-12 lg:items-stretch">
-          {/* Left Column: Dedicated Website Identity */}
-          <div className="flex flex-col justify-between rounded-3xl bg-slate-900 p-8 text-white lg:col-span-6">
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-stretch">
+          {/* Left Column: Serene Frosted Glass Website Identity */}
+          <div className="mac-glass-card flex flex-col justify-between rounded-3xl p-7 text-slate-900 sm:p-8 lg:col-span-6">
             <div>
-              <div className="inline-flex items-center gap-2 rounded-xl bg-slate-800 px-3 py-1 font-mono text-[11px] font-semibold text-amber-400">
+              <div className="mac-pill-inactive inline-flex items-center gap-2 rounded-xl px-3 py-1 font-mono text-[11px] font-semibold text-amber-700">
                 <span>{portalMeta.badge}</span>
               </div>
 
               <div className="mt-5 flex items-center gap-3">
-                <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-amber-500 text-slate-950">
-                  <PortalIcon className="h-6 w-6" />
+                <div className="mac-pill-active flex h-11 w-11 items-center justify-center rounded-2xl">
+                  <PortalIcon className="h-5 w-5" />
                 </div>
-                <span className="font-display text-xl font-bold tracking-tight">
+                <span className="font-display text-xl font-bold tracking-tight text-slate-900">
                   {portalMeta.brand}
                 </span>
               </div>
 
-              <h1 className="mt-6 font-display text-3xl font-bold leading-tight text-white sm:text-4xl">
+              <h1 className="mt-6 font-display text-3xl font-bold leading-tight text-slate-900 sm:text-4xl">
                 {portalMeta.headline}
               </h1>
-              <p className="mt-4 text-sm leading-relaxed text-slate-300">
+              <p className="mt-3.5 text-sm leading-relaxed text-slate-600">
                 {portalMeta.subtext}
               </p>
 
-              <div className="mt-8 space-y-3 border-t border-slate-800 pt-6 text-xs text-slate-300">
+              <div className="mt-7 space-y-2.5 rounded-2xl border border-white/70 bg-white/50 p-4 text-xs text-slate-600">
                 <div className="flex items-center justify-between">
                   <span>Website Isolation</span>
-                  <span className="font-mono text-amber-400">
+                  <span className="font-mono font-semibold text-amber-700">
                     {activePortal === 'order'
                       ? 'Customer Ordering Only'
                       : activePortal === 'kitchen'
@@ -197,37 +198,41 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
                         : 'Canteen Admin Only'}
                   </span>
                 </div>
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between border-t border-slate-200/60 pt-2.5">
                   <span>Realtime Sync</span>
-                  <span className="font-mono text-emerald-400">Firebase · every device</span>
+                  <span className="font-mono font-semibold text-emerald-700">
+                    Firebase · every device
+                  </span>
                 </div>
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between border-t border-slate-200/60 pt-2.5">
                   <span>Slot &amp; Payment Protection</span>
-                  <span className="font-mono text-sky-400">Atomic Transactions &amp; Cashfree</span>
+                  <span className="font-mono font-semibold text-sky-700">
+                    Atomic Transactions &amp; Cashfree
+                  </span>
                 </div>
               </div>
             </div>
 
-            <div className="mt-8 border-t border-slate-800 pt-6">
+            <div className="mt-7 border-t border-slate-200/70 pt-6">
               {firebaseProfile ? (
                 <div className="space-y-3">
-                  <p className="text-xs leading-relaxed text-slate-400">
-                    Signed in as <strong className="text-slate-200">{firebaseProfile.email}</strong>{' '}
+                  <p className="text-xs leading-relaxed text-slate-600">
+                    Signed in as <strong className="text-slate-900">{firebaseProfile.email}</strong>{' '}
                     ({firebaseProfile.role.toUpperCase()}) — this account does not have access to this
                     website. Sign out and use an account with the right role.
                   </p>
                   <button
                     type="button"
                     onClick={() => void logout()}
-                    className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-xs font-bold text-slate-100 hover:bg-slate-700 cursor-pointer"
+                    className="mac-pill-inactive flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold text-slate-800 cursor-pointer"
                   >
-                    <LogOut className="h-4 w-4" />
+                    <LogOut className="h-4 w-4 text-amber-600" />
                     <span>Sign Out &amp; Switch Account</span>
                   </button>
                 </div>
               ) : (
                 <>
-                  <p className="text-xs font-semibold text-slate-400">
+                  <p className="text-xs font-semibold text-slate-700">
                     Just looking around? Demo access for this website
                   </p>
                   <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
@@ -237,7 +242,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
                     <button
                       type="button"
                       onClick={() => quickDemoLogin(portalMeta.demoRole)}
-                      className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-amber-500 px-4 py-2.5 text-xs font-bold text-slate-950 hover:bg-amber-400 cursor-pointer"
+                      className="mac-pill-active flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold cursor-pointer"
                     >
                       {activePortal === 'order' ? (
                         <GraduationCap className="h-4 w-4" />
@@ -257,9 +262,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
           {/* Right Column: Portal-Specific Login / Signup Form */}
           <div className="mac-glass-card flex flex-col justify-between rounded-3xl p-6 sm:p-8 lg:col-span-6">
             <div>
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 {activePortal === 'order' ? (
-                  <div className="flex rounded-xl border border-slate-200 bg-slate-100 p-1">
+                  <div className="mac-pill-inactive flex rounded-xl p-1">
                     <button
                       type="button"
                       aria-pressed={mode === 'login'}
@@ -302,9 +307,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
                     First time? Sign up once on the{' '}
                     <button
                       type="button"
-                      onClick={() =>
-                        window.open(`${window.location.origin}/?portal=order`, '_blank', 'noopener')
-                      }
+                      onClick={() => navigateToPortal('order')}
                       className="font-semibold text-slate-700 underline underline-offset-2 cursor-pointer"
                     >
                       Ordering website
@@ -317,7 +320,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
                 <button
                   type="button"
                   onClick={onOpenGuide}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                  className="mac-pill-inactive inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold text-slate-700 cursor-pointer whitespace-nowrap"
                 >
                   <BookOpen className="h-3.5 w-3.5 text-amber-600" />
                   <span>Firebase Guide</span>
@@ -357,7 +360,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
                         value={fullName}
                         onChange={(e) => setFullName(e.target.value)}
                         placeholder="e.g. Ananya Krishnan"
-                        className="mt-1.5 block min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-hidden"
+                        className="mt-1.5 block min-h-[44px] w-full rounded-xl border border-slate-200/90 px-3.5 py-2 text-sm text-slate-900 focus:border-amber-500 focus:outline-hidden"
                       />
                     </div>
 
@@ -376,7 +379,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
                         value={studentStaffId}
                         onChange={(e) => setStudentStaffId(e.target.value)}
                         placeholder="e.g. CS23B018 or STAFF-104"
-                        className="mt-1.5 block min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 font-mono text-sm text-slate-900 focus:border-slate-900 focus:outline-hidden"
+                        className="mt-1.5 block min-h-[44px] w-full rounded-xl border border-slate-200/90 px-3.5 py-2 font-mono text-sm text-slate-900 focus:border-amber-500 focus:outline-hidden"
                       />
                     </div>
                   </>
@@ -407,7 +410,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
                           ? 'admin@snpsu.edu.in'
                           : 'student@snpsu.edu.in'
                     }
-                    className="mt-1.5 block min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 font-mono text-sm text-slate-900 focus:border-slate-900 focus:outline-hidden"
+                    className="mt-1.5 block min-h-[44px] w-full rounded-xl border border-slate-200/90 px-3.5 py-2 font-mono text-sm text-slate-900 focus:border-amber-500 focus:outline-hidden"
                   />
                 </div>
 
@@ -426,7 +429,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="At least 6 characters"
-                    className="mt-1.5 block min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-hidden"
+                    className="mt-1.5 block min-h-[44px] w-full rounded-xl border border-slate-200/90 px-3.5 py-2 text-sm text-slate-900 focus:border-amber-500 focus:outline-hidden"
                   />
                 </div>
 
@@ -448,7 +451,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
                 <button
                   type="submit"
                   disabled={authLoading}
-                  className="flex min-h-[48px] w-full items-center justify-center rounded-xl bg-slate-900 px-4 py-3 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                  className="mac-pill-active flex min-h-[48px] w-full items-center justify-center rounded-xl px-4 py-3 text-sm font-bold transition disabled:opacity-50 cursor-pointer"
                 >
                   {authLoading ? 'Please wait...' : portalMeta.submitLabel}
                 </button>
@@ -468,7 +471,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
                   type="button"
                   onClick={loginWithGoogle}
                   disabled={authLoading}
-                  className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  className="mac-pill-inactive flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold text-slate-700 cursor-pointer"
                 >
                   <span>Sign in with Google ({activePortal === 'order' ? 'College Email' : 'Authorized Staff Email'})</span>
                 </button>

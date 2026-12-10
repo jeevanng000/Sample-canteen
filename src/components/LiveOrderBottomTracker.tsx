@@ -42,22 +42,22 @@ export const LiveOrderBottomTracker: React.FC<LiveOrderBottomTrackerProps> = ({
         aria-label="Live order ETA and progress tracker"
         className="mx-auto max-w-7xl px-4 pt-3 sm:px-6 lg:px-8"
       >
-        <div className="rounded-2xl border border-slate-800 bg-slate-950 px-4 py-3 text-white shadow-md">
+        <div className="mac-glass-card rounded-2xl px-4 py-3 text-slate-900">
           {/* Top Row: Token + Delivery Stage Title + ETA & 0-100% readout */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-2.5">
-              <span className="inline-flex h-8 items-center justify-center rounded-lg bg-amber-500 px-2.5 font-mono text-xs font-bold text-slate-950 tabular-nums shrink-0">
+              <span className="mac-pill-active inline-flex h-8 items-center justify-center rounded-lg px-2.5 font-mono text-xs font-bold tabular-nums shrink-0">
                 #{activeOrder.tokenNumber}
               </span>
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <p className="truncate font-display text-sm font-bold text-white">
+                  <p className="truncate font-display text-sm font-bold text-slate-900">
                     {etaInfo.stageTitle}
                   </p>
-                  <span aria-hidden="true" className="hidden text-slate-600 sm:inline">
+                  <span aria-hidden="true" className="hidden text-slate-400 sm:inline">
                     ·
                   </span>
-                  <span className="hidden truncate text-xs text-slate-400 sm:inline">
+                  <span className="hidden truncate text-xs text-slate-600 sm:inline">
                     {etaInfo.nextStepLabel}
                   </span>
                 </div>
@@ -66,10 +66,10 @@ export const LiveOrderBottomTracker: React.FC<LiveOrderBottomTrackerProps> = ({
 
             <div className="flex flex-wrap items-center gap-2">
               <div
-                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 font-mono text-xs font-bold tabular-nums ${
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-xs font-bold tabular-nums ${
                   isPrepared
-                    ? 'bg-emerald-500/20 text-emerald-300'
-                    : 'bg-slate-800 text-amber-300'
+                    ? 'border-emerald-300/70 bg-emerald-50/80 text-emerald-800'
+                    : 'border-amber-300/70 bg-amber-50/80 text-amber-800'
                 }`}
               >
                 <Clock className="h-3.5 w-3.5" />
@@ -78,16 +78,16 @@ export const LiveOrderBottomTracker: React.FC<LiveOrderBottomTrackerProps> = ({
                 <span>Pickup {formatTime12Hour(activeOrder.slotTime)}</span>
               </div>
 
-              <span className="font-mono text-xs font-bold text-white tabular-nums">
+              <span className="font-mono text-xs font-bold text-slate-900 tabular-nums">
                 {etaInfo.progressPercent}%
               </span>
 
               <button
                 type="button"
                 onClick={() => setShowBillModal(true)}
-                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-amber-500/50 bg-slate-900 px-2.5 py-1 text-[11px] font-bold text-amber-300 hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                className="mac-pill-inactive inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold text-slate-800 cursor-pointer whitespace-nowrap"
               >
-                <Printer className="h-3 w-3 text-amber-400" />
+                <Printer className="h-3 w-3 text-amber-600" />
                 <span>{isKitchenAccepted ? 'GST Token Bill' : 'Token Slip'}</span>
               </button>
 
@@ -95,10 +95,10 @@ export const LiveOrderBottomTracker: React.FC<LiveOrderBottomTrackerProps> = ({
                 <button
                   type="button"
                   onClick={() => stepActiveOrderDemoStage(activeOrder.id)}
-                  className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-slate-200 hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                  className="mac-pill-inactive inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold text-slate-700 cursor-pointer whitespace-nowrap"
                   aria-label="Advance order stage preview"
                 >
-                  <Sparkles className="h-3 w-3 text-amber-400" />
+                  <Sparkles className="h-3 w-3 text-amber-600" />
                   <span>Next Stage</span>
                 </button>
               )}
@@ -122,11 +122,11 @@ export const LiveOrderBottomTracker: React.FC<LiveOrderBottomTrackerProps> = ({
               aria-valuenow={etaInfo.progressPercent}
               aria-valuemin={0}
               aria-valuemax={100}
-              className="h-2 w-full overflow-hidden rounded-full bg-slate-800"
+              className="h-2 w-full overflow-hidden rounded-full bg-slate-200/80"
             >
               <div
                 className={`progress-bar-shimmer h-full rounded-full transition-all duration-300 ease-out ${
-                  isPrepared ? 'bg-emerald-500' : 'bg-amber-400'
+                  isPrepared ? 'bg-emerald-500' : 'bg-amber-500'
                 }`}
                 style={{ width: `${etaInfo.progressPercent}%` }}
               />
@@ -144,14 +144,14 @@ export const LiveOrderBottomTracker: React.FC<LiveOrderBottomTrackerProps> = ({
                       idx === 3 ? 'justify-end text-right' : ''
                     } ${
                       current
-                        ? 'font-bold text-amber-300'
+                        ? 'font-bold text-amber-800'
                         : reached
-                          ? 'font-medium text-emerald-400'
+                          ? 'font-medium text-emerald-700'
                           : 'text-slate-500'
                     }`}
                   >
                     {reached && (
-                      <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-400" />
+                      <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-600" />
                     )}
                     <span className="truncate">{label}</span>
                   </div>
