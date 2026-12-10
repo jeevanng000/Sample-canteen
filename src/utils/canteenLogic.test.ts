@@ -404,10 +404,10 @@ test('system/light/dark theme resolution, unique staff credentials, and customer
 
   assert.equal(DEFAULT_KITCHEN_CREDENTIALS.staffId, 'SAP-KIT-101');
   assert.equal(DEFAULT_KITCHEN_CREDENTIALS.uniqueId, 'SAP-KIT-101');
-  assert.equal(DEFAULT_KITCHEN_CREDENTIALS.password, 'SaptienKitchen@2026');
+  assert.equal('password' in DEFAULT_KITCHEN_CREDENTIALS, false);
   assert.equal(DEFAULT_ADMIN_CREDENTIALS.staffId, 'SAP-ADM-001');
   assert.equal(DEFAULT_ADMIN_CREDENTIALS.uniqueId, 'SAP-ADM-001');
-  assert.equal(DEFAULT_ADMIN_CREDENTIALS.password, 'SaptienAdmin#2026');
+  assert.equal('password' in DEFAULT_ADMIN_CREDENTIALS, false);
 
   const details = buildCustomerDirectoryDetails(
     [
@@ -554,10 +554,15 @@ import {
   generateGstTaxBill,
   PROTOTYPE_PORTALS,
   PROTOTYPE_UNIFIED_MODE,
+  resolvePrototypeUnifiedMode,
 } from './canteenLogic';
 
 test('2026 Kitchen-Accepted Physical GST Tax Invoice & Token Bill generates accurate 2.5% CGST + 2.5% SGST and token metadata', () => {
   assert.equal(PROTOTYPE_UNIFIED_MODE, true);
+  assert.equal(resolvePrototypeUnifiedMode(undefined), true);
+  assert.equal(resolvePrototypeUnifiedMode('false'), true);
+  assert.equal(resolvePrototypeUnifiedMode('true'), false);
+  assert.equal(resolvePrototypeUnifiedMode('1'), false);
   assert.equal(PROTOTYPE_PORTALS.length, 3);
   assert.deepEqual(
     PROTOTYPE_PORTALS.map((p) => p.id),
@@ -774,11 +779,11 @@ test('Classroom Student-Only QR URL locks portal routing strictly to Student Ord
   assert.equal(resolvePortalFromPath('/admin', '?portal=admin&studentOnly=1'), 'order');
 
   const classroomUrl = buildStudentOnlyClassroomUrl(
-    'https://ais-dev-fhyiowbxmdbhjsxaduccsa-763214530749.asia-northeast1.run.app'
+    'https://ais-dev-campus-example.run.app'
   );
   assert.equal(
     classroomUrl,
-    'https://ais-pre-fhyiowbxmdbhjsxaduccsa-763214530749.asia-northeast1.run.app/?studentOnly=1'
+    'https://ais-pre-campus-example.run.app/?studentOnly=1'
   );
 
   const matrix = generateQrCodeMatrix(classroomUrl);

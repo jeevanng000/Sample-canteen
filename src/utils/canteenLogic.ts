@@ -705,20 +705,15 @@ export function isStudentOnlyMode(search: string = '', hash: string = ''): boole
 
 /**
  * Builds the public shareable Student-Only URL for the classroom QR code.
- * Automatically converts `localhost`, `127.0.0.1`, and private `ais-dev-*` preview hosts
- * to the public `ais-pre-*` Shared App URL so every student in class can scan and open it on their phone.
+ * Dynamically derives the origin from the runtime host and converts private `ais-dev-*`
+ * preview hosts to their public `ais-pre-*` counterpart without hardcoding container URLs.
  */
-export function buildStudentOnlyClassroomUrl(origin: string): string {
-  const fallbackSharedOrigin =
-    'https://ais-pre-fhyiowbxmdbhjsxaduccsa-763214530749.asia-northeast1.run.app';
-  const rawOrigin = (origin || fallbackSharedOrigin).trim().replace(/\/+$/, '');
-  if (
-    !rawOrigin ||
-    rawOrigin.includes('localhost') ||
-    rawOrigin.includes('127.0.0.1')
-  ) {
-    return `${fallbackSharedOrigin}/?studentOnly=1`;
-  }
+export function buildStudentOnlyClassroomUrl(origin?: string): string {
+  const runtimeOrigin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'http://localhost:3000';
+  const rawOrigin = (origin || runtimeOrigin).trim().replace(/\/+$/, '') || runtimeOrigin;
   const publicOrigin = rawOrigin.replace('://ais-dev-', '://ais-pre-');
   return `${publicOrigin}/?studentOnly=1`;
 }
@@ -946,7 +941,6 @@ export const DEFAULT_KITCHEN_CREDENTIALS = {
   staffId: 'SAP-KIT-101',
   uniqueId: 'SAP-KIT-101',
   email: 'chef.murugan@snpsu.edu.in',
-  password: 'SaptienKitchen@2026',
   fullName: 'Chef Murugan S',
 } as const;
 
@@ -954,7 +948,6 @@ export const DEFAULT_ADMIN_CREDENTIALS = {
   staffId: 'SAP-ADM-001',
   uniqueId: 'SAP-ADM-001',
   email: BOOTSTRAPPED_ADMIN_EMAIL,
-  password: 'SaptienAdmin#2026',
   fullName: 'Canteen Administrator',
 } as const;
 
@@ -1244,13 +1237,26 @@ export function buildCustomerDirectoryDetails(
 
 /**
  * 3-IN-1 PROTOTYPE CONFIGURATION:
- * Keeping `PROTOTYPE_UNIFIED_MODE = true` surfaces the unified 3-Website Prototype Dock
- * so evaluators can switch between Student Ordering (/), Kitchen KDS (/?portal=kitchen),
- * and Admin & Payment Console (/?portal=admin) inside one shell.
- * Set `PROTOTYPE_UNIFIED_MODE = false` (or `VITE_SEPARATE_PORTALS=true`) in production
+ * Resolves whether the unified 3-Website Prototype Dock is enabled.
+ * Set `VITE_SEPARATE_PORTALS=true` in `.env` or production environment variables
  * to deploy the 3 websites as strictly isolated standalone applications.
  */
-export const PROTOTYPE_UNIFIED_MODE = true;
+export function resolvePrototypeUnifiedMode(separatePortalsEnv?: string | boolean): boolean {
+  const normalized = String(separatePortalsEnv ?? '')
+    .trim()
+    .toLowerCase();
+  return normalized !== 'true' && normalized !== '1';
+}
+
+const viteSeparatePortalsEnv =
+  typeof import.meta !== 'undefined' &&
+  typeof (import.meta as { env?: Record<string, string | undefined> }).env === 'object'
+    ? (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_SEPARATE_PORTALS
+    : typeof process !== 'undefined' && process.env
+      ? process.env.VITE_SEPARATE_PORTALS
+      : undefined;
+
+export const PROTOTYPE_UNIFIED_MODE: boolean = resolvePrototypeUnifiedMode(viteSeparatePortalsEnv);
 
 export interface PrototypePortalMeta {
   id: CanteenPortal;

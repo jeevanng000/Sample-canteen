@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import {
   BellRing,
   ChefHat,
@@ -32,14 +32,23 @@ import {
 } from './utils/canteenLogic';
 import { AuthScreen } from './components/AuthScreen';
 import { CustomerMenuView } from './components/CustomerMenuView';
-import { CustomerOrdersView } from './components/CustomerOrdersView';
-import { CustomerProfileView } from './components/CustomerProfileView';
-import { KitchenQueueView } from './components/KitchenQueueView';
-import { AdminDashboardView } from './components/AdminDashboardView';
 import { FirebaseGuideModal } from './components/FirebaseGuideModal';
 import { ClassroomQrModal } from './components/ClassroomQrModal';
 import { LiveOrderBottomTracker } from './components/LiveOrderBottomTracker';
 import { OrderFeedbackModal } from './components/OrderFeedbackModal';
+
+const CustomerOrdersView = lazy(() =>
+  import('./components/CustomerOrdersView').then((m) => ({ default: m.CustomerOrdersView }))
+);
+const CustomerProfileView = lazy(() =>
+  import('./components/CustomerProfileView').then((m) => ({ default: m.CustomerProfileView }))
+);
+const KitchenQueueView = lazy(() =>
+  import('./components/KitchenQueueView').then((m) => ({ default: m.KitchenQueueView }))
+);
+const AdminDashboardView = lazy(() =>
+  import('./components/AdminDashboardView').then((m) => ({ default: m.AdminDashboardView }))
+);
 
 type CustomerTab = 'menu' | 'orders' | 'profile';
 
@@ -396,18 +405,26 @@ const StudentOrderingWebsite: React.FC<{
       {/* Main Content Container */}
       <main className="mx-auto max-w-7xl px-4 pt-4 sm:px-6 lg:px-8">
         <div key={customerTab} className="animate-view-enter">
-          {customerTab === 'menu' && (
-            <CustomerMenuView onOrderPlaced={() => selectTab('orders')} />
-          )}
-          {customerTab === 'orders' && (
-            <CustomerOrdersView onNavigateToMenu={() => selectTab('menu')} />
-          )}
-          {customerTab === 'profile' && (
-            <CustomerProfileView
-              onOpenGuide={onOpenGuide}
-              onNavigateToMenu={() => selectTab('menu')}
-            />
-          )}
+          <Suspense
+            fallback={
+              <div className="mac-glass-card rounded-3xl p-8 text-center text-xs font-semibold text-slate-500">
+                Loading campus view...
+              </div>
+            }
+          >
+            {customerTab === 'menu' && (
+              <CustomerMenuView onOrderPlaced={() => selectTab('orders')} />
+            )}
+            {customerTab === 'orders' && (
+              <CustomerOrdersView onNavigateToMenu={() => selectTab('menu')} />
+            )}
+            {customerTab === 'profile' && (
+              <CustomerProfileView
+                onOpenGuide={onOpenGuide}
+                onNavigateToMenu={() => selectTab('menu')}
+              />
+            )}
+          </Suspense>
         </div>
       </main>
 
@@ -509,7 +526,15 @@ const KitchenPortalWebsite: React.FC<{ onOpenGuide: () => void }> = ({ onOpenGui
       </header>
 
       <main className="animate-view-enter mx-auto max-w-7xl px-4 pt-5 sm:px-6 lg:px-8">
-        <KitchenQueueView />
+        <Suspense
+          fallback={
+            <div className="mac-glass-card rounded-3xl p-8 text-center text-xs font-semibold text-slate-500">
+              Loading Kitchen KDS...
+            </div>
+          }
+        >
+          <KitchenQueueView />
+        </Suspense>
       </main>
     </div>
   );
@@ -560,7 +585,15 @@ const AdminAndPaymentWebsite: React.FC<{ onOpenGuide: () => void }> = ({ onOpenG
       </header>
 
       <main className="animate-view-enter mx-auto max-w-7xl px-4 pt-5 sm:px-6 lg:px-8">
-        <AdminDashboardView />
+        <Suspense
+          fallback={
+            <div className="mac-glass-card rounded-3xl p-8 text-center text-xs font-semibold text-slate-500">
+              Loading Admin &amp; Payment Console...
+            </div>
+          }
+        >
+          <AdminDashboardView />
+        </Suspense>
       </main>
     </div>
   );

@@ -33,30 +33,48 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
     clearAuthError,
     themePreference,
     setThemePreference,
+    staffAuthStatus,
+    claimStaffPasscode,
   } = useCanteen();
 
   const [mode, setMode] = useState<'login' | 'signup'>('login');
   const [email, setEmail] = useState('ananya.r@snpsu.edu.in');
-  const [password, setPassword] = useState('campus123');
+  const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('Ananya Krishnan');
   const [studentStaffId, setStudentStaffId] = useState('CS23B018');
+  const [claimMessage, setClaimMessage] = useState<string | null>(null);
 
   useEffect(() => {
     setMode('login');
+    setClaimMessage(null);
     if (activePortal === 'kitchen') {
       setEmail(DEFAULT_KITCHEN_CREDENTIALS.staffId);
-      setPassword(DEFAULT_KITCHEN_CREDENTIALS.password);
+      setPassword('');
     } else if (activePortal === 'admin') {
       setEmail(DEFAULT_ADMIN_CREDENTIALS.staffId);
-      setPassword(DEFAULT_ADMIN_CREDENTIALS.password);
+      setPassword('');
     } else {
       setEmail('ananya.r@snpsu.edu.in');
-      setPassword('campus123');
+      setPassword('');
     }
   }, [activePortal]);
 
+  const isStaffUnconfigured =
+    (activePortal === 'kitchen' && !staffAuthStatus.kitchenConfigured) ||
+    (activePortal === 'admin' && !staffAuthStatus.adminConfigured);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setClaimMessage(null);
+    if (isStaffUnconfigured && (activePortal === 'kitchen' || activePortal === 'admin')) {
+      const claimed = await claimStaffPasscode(activePortal, password);
+      if (claimed) {
+        setClaimMessage(
+          `Initial ${activePortal.toUpperCase()} passcode claimed and hashed with scrypt on the server.`
+        );
+      }
+      return;
+    }
     if (activePortal !== 'order' || mode === 'login') {
       await loginWithEmail(email, password);
     } else {
@@ -72,9 +90,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
           headline: 'Live kitchen preparation queue, countdown timers & stock control.',
           subtext:
             'Restricted to authorized Kitchen Staff and Canteen Administrators at SAPTHAGIRI NPS UNIVERSITY.',
-          formTitle: 'Kitchen Staff Sign In',
-          formSubtext: 'Enter your authorized kitchen staff ID or email to open the live order queue.',
-          submitLabel: 'Sign In to Kitchen Website',
+          formTitle: isStaffUnconfigured
+            ? 'First-Run Kitchen Passcode Setup'
+            : 'Kitchen Staff Sign In',
+          formSubtext: isStaffUnconfigured
+            ? 'Set and claim the initial server-hashed kitchen passcode (or configure SAPTIEN_KITCHEN_PASSCODE in .env).'
+            : 'Enter your authorized kitchen staff ID or email and server-verified passcode.',
+          submitLabel: isStaffUnconfigured
+            ? 'Claim & Sign In to Kitchen Website'
+            : 'Sign In to Kitchen Website',
           demoRole: 'kitchen' as const,
           demoLabel: 'Quick Kitchen Staff Login (Chef Murugan)',
           Icon: ChefHat,
@@ -86,9 +110,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
             headline: 'Daily Cashfree payment reconciliation, sales analytics & menu control.',
             subtext:
               'Strictly restricted to Canteen Administrators. Verify Cashfree gateway settlements against database orders and manage SAPTHAGIRI NPS UNIVERSITY campus operations.',
-            formTitle: 'Administrator Sign In',
-            formSubtext: 'Enter your administrator credentials to access payment checking & admin tools.',
-            submitLabel: 'Sign In to Payment & Admin Website',
+            formTitle: isStaffUnconfigured
+              ? 'First-Run Admin Passcode Setup'
+              : 'Administrator Sign In',
+            formSubtext: isStaffUnconfigured
+              ? 'Set and claim the initial server-hashed admin passcode (or configure SAPTIEN_ADMIN_PASSCODE in .env).'
+              : 'Enter your administrator credentials to access payment checking & admin tools.',
+            submitLabel: isStaffUnconfigured
+              ? 'Claim & Sign In to Admin Website'
+              : 'Sign In to Payment & Admin Website',
             demoRole: 'admin' as const,
             demoLabel: 'Quick Admin & Payment Login',
             Icon: ShieldCheck,
@@ -191,17 +221,17 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
                 </div>
                 {activePortal === 'kitchen' && (
                   <div className="flex items-center justify-between">
-                    <span>Default Kitchen ID &amp; Pass</span>
+                    <span>Kitchen Staff ID</span>
                     <span className="font-mono text-emerald-400">
-                      {DEFAULT_KITCHEN_CREDENTIALS.staffId} · {DEFAULT_KITCHEN_CREDENTIALS.password}
+                      {DEFAULT_KITCHEN_CREDENTIALS.staffId} · Server-Hashed Auth
                     </span>
                   </div>
                 )}
                 {activePortal === 'admin' && (
                   <div className="flex items-center justify-between">
-                    <span>Default Admin ID &amp; Pass</span>
+                    <span>Admin Staff ID</span>
                     <span className="font-mono text-emerald-400">
-                      {DEFAULT_ADMIN_CREDENTIALS.staffId} · {DEFAULT_ADMIN_CREDENTIALS.password}
+                      {DEFAULT_ADMIN_CREDENTIALS.staffId} · Server-Hashed Auth
                     </span>
                   </div>
                 )}
@@ -212,27 +242,29 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
               </div>
             </div>
 
-            <div className="mt-8 border-t border-slate-800 pt-6">
-              <p className="text-xs font-semibold text-slate-400">
-                One-Tap Authorized Demo Access for this Website
-              </p>
-              <div className="mt-3">
-                <button
-                  type="button"
-                  onClick={() => quickDemoLogin(portalMeta.demoRole)}
-                  className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-amber-500 px-4 py-2.5 text-xs font-bold text-slate-950 hover:bg-amber-400 cursor-pointer"
-                >
-                  {activePortal === 'order' ? (
-                    <GraduationCap className="h-4 w-4" />
-                  ) : activePortal === 'kitchen' ? (
-                    <ChefHat className="h-4 w-4" />
-                  ) : (
-                    <ShieldCheck className="h-4 w-4" />
-                  )}
-                  <span>{portalMeta.demoLabel}</span>
-                </button>
+            {staffAuthStatus.prototypeUnifiedMode && (
+              <div className="mt-8 border-t border-slate-800 pt-6">
+                <p className="text-xs font-semibold text-slate-400">
+                  One-Tap Authorized Demo Access for this Website
+                </p>
+                <div className="mt-3">
+                  <button
+                    type="button"
+                    onClick={() => quickDemoLogin(portalMeta.demoRole)}
+                    className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-amber-500 px-4 py-2.5 text-xs font-bold text-slate-950 hover:bg-amber-400 cursor-pointer"
+                  >
+                    {activePortal === 'order' ? (
+                      <GraduationCap className="h-4 w-4" />
+                    ) : activePortal === 'kitchen' ? (
+                      <ChefHat className="h-4 w-4" />
+                    ) : (
+                      <ShieldCheck className="h-4 w-4" />
+                    )}
+                    <span>{portalMeta.demoLabel}</span>
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
           </div>
 
           {/* Right Column: Portal-Specific Login / Signup Form */}
@@ -292,6 +324,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
                 {portalMeta.formTitle}
               </h2>
               <p className="mt-1 text-xs text-slate-500">{portalMeta.formSubtext}</p>
+
+              {claimMessage && (
+                <div
+                  role="status"
+                  className="mt-4 flex items-start gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 text-xs font-medium text-emerald-800"
+                >
+                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                  <span>{claimMessage}</span>
+                </div>
+              )}
 
               {authError && (
                 <div

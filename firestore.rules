@@ -61,7 +61,7 @@ service cloud.firestore {
 
     function isValidMenuItem(data) {
       return data.keys().hasAll(['name', 'price', 'category', 'photo', 'isVeg', 'description', 'prepTimeMinutes', 'available']) &&
-        data.keys().hasOnly(['name', 'price', 'category', 'photo', 'isVeg', 'description', 'prepTimeMinutes', 'available', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['name', 'price', 'category', 'photo', 'isVeg', 'description', 'prepTimeMinutes', 'available', 'inventoryCount', 'dietaryBadge', 'createdAt', 'updatedAt']) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
         data.price is number && data.price >= 1 && data.price <= 5000 &&
         data.category in ['Dosa & Idli', 'Rice & Meals', 'Snacks & Vada', 'Beverages'] &&
@@ -93,7 +93,7 @@ service cloud.firestore {
         data.dateStr is string && data.dateStr.size() >= 8 && data.dateStr.size() <= 16 &&
         data.timeStr is string && data.timeStr.size() >= 4 && data.timeStr.size() <= 10 &&
         data.bookedCount is number && data.bookedCount >= 0 &&
-        data.capacity is number && data.capacity >= 1 &&
+        data.capacity is number && data.capacity >= 1 && data.capacity <= 100 &&
         data.bookedCount <= data.capacity;
     }
 
@@ -117,7 +117,8 @@ service cloud.firestore {
           'dateStr', 'orderType', 'tableNumber', 'slotTime', 'slotId',
           'items', 'subtotal', 'discount', 'totalAmount', 'status',
           'paymentMode', 'paymentId', 'refundStatus', 'refundId', 'refundReason',
-          'maxPrepTimeMinutes', 'readyAtMs', 'createdAtMs', 'updatedAtMs'
+          'maxPrepTimeMinutes', 'readyAtMs', 'feedbackRating', 'feedbackTags',
+          'feedbackComment', 'feedbackSubmittedAtMs', 'createdAtMs', 'updatedAtMs'
         ]) &&
         data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
         data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 160 &&
@@ -130,9 +131,12 @@ service cloud.firestore {
         data.slotTime is string && data.slotTime.size() >= 4 && data.slotTime.size() <= 10 &&
         data.slotId is string && data.slotId.size() >= 1 && data.slotId.size() <= 64 &&
         data.items is list && data.items.size() >= 1 && data.items.size() <= 25 &&
-        data.subtotal is number && data.subtotal >= 1 &&
-        data.discount is number && data.discount >= 0 &&
+        data.items[0].price is number && data.items[0].price >= 1 && data.items[0].price <= 5000 &&
+        data.items[0].quantity is number && data.items[0].quantity >= 1 && data.items[0].quantity <= 9 &&
+        data.subtotal is number && data.subtotal >= 1 && data.subtotal <= 125000 &&
+        data.discount is number && data.discount >= 0 && data.discount <= data.subtotal && data.discount <= 500 &&
         data.totalAmount is number && data.totalAmount >= 0 &&
+        data.totalAmount == data.subtotal - data.discount &&
         data.status in ['placed', 'preparing', 'ready', 'collected', 'cancelled', 'rejected', 'no_show'] &&
         data.paymentMode in ['test', 'cashfree'] &&
         data.paymentId is string && data.paymentId.size() >= 1 && data.paymentId.size() <= 128 &&
@@ -144,8 +148,8 @@ service cloud.firestore {
 
     // 1. User Profiles: Each user can read only their own profile and cannot edit the role field; only admin can change roles.
     match /users/{userId} {
-      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
-      allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(userId) && (isAdmin() || request.auth.uid == userId);
+      allow list: if isSignedIn() && (isAdmin() || resource.data.uid == request.auth.uid);
       allow create: if isSignedIn() && isValidId(userId) && request.auth.uid == userId &&
         isValidUserProfile(incoming()) &&
         incoming().uid == request.auth.uid &&
@@ -165,12 +169,12 @@ service cloud.firestore {
     // 2. Menu Items: Everyone logged in can read the menu; only admin can write (kitchen/admin can toggle availability when an item runs out).
     match /menu/{itemId} {
       allow get: if isSignedIn() && isValidId(itemId);
-      allow list: if isSignedIn() && resource.data.price >= 0;
+      allow list: if isSignedIn();
       allow create: if isSignedIn() && isValidId(itemId) && isValidMenuItem(incoming()) && isAdmin();
       allow update: if isSignedIn() && isValidId(itemId) && isValidMenuItem(incoming()) && (
         isAdmin() || (
           isKitchenOrAdmin() &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['available', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['available', 'inventoryCount', 'updatedAt'])
         )
       );
       allow delete: if isSignedIn() && isValidId(itemId) && isAdmin();
@@ -179,27 +183,37 @@ service cloud.firestore {
     // 3. Canteen Settings: Everyone logged in can read; Kitchen Staff and Admin can configure hours & order rate limits.
     match /settings/{settingId} {
       allow get: if isSignedIn() && isValidId(settingId);
-      allow list: if isSignedIn() && resource.data.ordersPerSlot >= 1;
+      allow list: if isSignedIn();
       allow create, update: if isSignedIn() && isValidId(settingId) && isValidSettings(incoming()) && isKitchenOrAdmin();
       allow delete: if false;
     }
 
     // 4. Slot Bookings: Used in transaction when booking or cancelling an order.
+    // Non-admin customers can only initialize a slot with bookedCount == 1 or change bookedCount by +1 / -1 while keeping capacity immutable.
     match /slots/{slotId} {
       allow get: if isSignedIn() && isValidId(slotId);
-      allow list: if isSignedIn() && resource.data.capacity >= 1;
-      allow create: if isSignedIn() && isValidId(slotId) && isValidSlotBooking(incoming());
+      allow list: if isSignedIn();
+      allow create: if isSignedIn() && isValidId(slotId) && isValidSlotBooking(incoming()) && (
+        incoming().bookedCount == 1 || isKitchenOrAdmin()
+      );
       allow update: if isSignedIn() && isValidId(slotId) && isValidSlotBooking(incoming()) &&
         incoming().slotId == existing().slotId &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['bookedCount', 'capacity', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['bookedCount', 'capacity', 'updatedAt']) && (
+          isKitchenOrAdmin() || (
+            incoming().capacity == existing().capacity &&
+            (incoming().bookedCount == existing().bookedCount + 1 || incoming().bookedCount == existing().bookedCount - 1)
+          )
+        );
       allow delete: if isAdmin() && isValidId(slotId);
     }
 
     // 5. Daily Token Counter: Used in transaction to assign #101, #102...
     match /counters/{dateStr} {
       allow get: if isSignedIn() && isValidId(dateStr);
-      allow list: if isSignedIn() && resource.data.lastToken >= 100;
-      allow create: if isSignedIn() && isValidId(dateStr) && isValidDailyCounter(incoming());
+      allow list: if isSignedIn();
+      allow create: if isSignedIn() && isValidId(dateStr) && isValidDailyCounter(incoming()) && (
+        incoming().lastToken == 101 || isKitchenOrAdmin()
+      );
       allow update: if isSignedIn() && isValidId(dateStr) && isValidDailyCounter(incoming()) &&
         incoming().dateStr == existing().dateStr &&
         incoming().lastToken == existing().lastToken + 1 &&
@@ -210,10 +224,10 @@ service cloud.firestore {
     // 6. Orders: Customer creates and reads own orders (can cancel only while placed); Kitchen/Admin manages queue & refunds.
     match /orders/{orderId} {
       allow get: if isSignedIn() && isValidId(orderId) && (
-        resource.data.userId == request.auth.uid || isKitchenOrAdmin()
+        isKitchenOrAdmin() || resource.data.userId == request.auth.uid
       );
       allow list: if isSignedIn() && (
-        resource.data.userId == request.auth.uid || isKitchenOrAdmin()
+        isKitchenOrAdmin() || resource.data.userId == request.auth.uid
       );
       allow create: if isSignedIn() && isValidId(orderId) && isValidOrder(incoming()) &&
         incoming().userId == request.auth.uid &&
@@ -221,6 +235,8 @@ service cloud.firestore {
       allow update: if isSignedIn() && isValidId(orderId) && isValidOrder(incoming()) &&
         incoming().userId == existing().userId &&
         incoming().tokenNumber == existing().tokenNumber &&
+        incoming().subtotal == existing().subtotal &&
+        incoming().discount == existing().discount &&
         incoming().totalAmount == existing().totalAmount && (
           isAdmin() ||
           // Customer Action: Cancel own order ONLY while status is 'placed'
@@ -229,6 +245,13 @@ service cloud.firestore {
             existing().status == 'placed' &&
             incoming().status == 'cancelled' &&
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'refundStatus', 'refundId', 'refundReason', 'updatedAtMs'])
+          ) ||
+          // Customer Action: Submit rating feedback after order reaches 'ready' or 'collected'
+          (
+            request.auth.uid == existing().userId &&
+            existing().status in ['ready', 'collected'] &&
+            incoming().status == existing().status &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['feedbackRating', 'feedbackTags', 'feedbackComment', 'feedbackSubmittedAtMs', 'updatedAtMs'])
           ) ||
           // Kitchen Action: Advance or reject active non-terminal orders
           (

@@ -35,11 +35,12 @@ type AdminTab = 'analytics' | 'menu' | 'settings' | 'roles' | 'reconciliation';
 const PUBLIC_ORIGIN =
   typeof window !== 'undefined' && window.location?.origin
     ? window.location.origin
-    : 'https://ais-dev-fhyiowbxmdbhjsxaduccsa-763214530749.asia-northeast1.run.app';
+    : 'http://localhost:3000';
 
 export const AdminDashboardView: React.FC = () => {
   const {
     currentUser,
+    sessionToken,
     navigateToPortal,
     menu,
     settings,
@@ -94,7 +95,7 @@ export const AdminDashboardView: React.FC = () => {
     cfTotalCaptured: number;
   } | null>(null);
   const [reconcileLoading, setReconcileLoading] = useState(false);
-  const [simulateDiscrepancies, setSimulateDiscrepancies] = useState(true);
+  const [simulateDiscrepancies, setSimulateDiscrepancies] = useState(false);
   const [reconcileFilter, setReconcileFilter] = useState<'all' | 'matched' | 'mismatch'>('all');
   const [reconcileSearch, setReconcileSearch] = useState('');
   const [selectedDayIdx, setSelectedDayIdx] = useState<number>(LAST_7_DAYS_SALES_SEED.length - 1);
@@ -120,9 +121,16 @@ export const AdminDashboardView: React.FC = () => {
     async function runReconciliation() {
       setReconcileLoading(true);
       try {
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'SaptienCanteenClient',
+        };
+        if (sessionToken) {
+          headers.Authorization = `Bearer ${sessionToken}`;
+        }
         const res = await fetch('/api/cashfree/reconcile', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({
             dbOrders: orders,
             includeSimulatedDiscrepancies: simulateDiscrepancies,
@@ -143,7 +151,7 @@ export const AdminDashboardView: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [orders, simulateDiscrepancies, activeTab]);
+  }, [orders, simulateDiscrepancies, activeTab, sessionToken]);
 
   // Analytics Computations
   const analyticsData = useMemo(() => {
@@ -1110,7 +1118,7 @@ export const AdminDashboardView: React.FC = () => {
                       Unique Kitchen ID: <strong>{DEFAULT_KITCHEN_CREDENTIALS.uniqueId}</strong>
                     </p>
                     <p>
-                      Kitchen Password: <strong>{DEFAULT_KITCHEN_CREDENTIALS.password}</strong>
+                      Kitchen Auth: <strong>Server-Hashed (scrypt / .env)</strong>
                     </p>
                   </div>
                 </div>
@@ -1141,7 +1149,7 @@ export const AdminDashboardView: React.FC = () => {
                       Unique Admin ID: <strong>{DEFAULT_ADMIN_CREDENTIALS.uniqueId}</strong>
                     </p>
                     <p>
-                      Admin Password: <strong>{DEFAULT_ADMIN_CREDENTIALS.password}</strong>
+                      Admin Auth: <strong>Server-Hashed (scrypt / .env)</strong>
                     </p>
                   </div>
                 </div>
@@ -1342,8 +1350,7 @@ export const AdminDashboardView: React.FC = () => {
                             </span>
                           </div>
                           <p className="font-mono text-slate-500">
-                            {u.email}
-                            {u.accessPassword ? ` · Pass: ${u.accessPassword}` : ''}
+                            {u.email} · Auth: Server-Hashed (scrypt)
                           </p>
                         </div>
 

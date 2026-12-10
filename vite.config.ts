@@ -16,9 +16,9 @@ export default defineConfig(() => {
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: '/',
-          name: 'Monien Campus Canteen',
-          short_name: 'Monien',
-          description: 'Mobile-first college campus canteen pre-ordering PWA with live slot capacity, rush meter, quiet-slot discounts, kitchen queue, and Cashfree reconciliation.',
+          name: 'Saptien · SAPTHAGIRI NPS UNIVERSITY',
+          short_name: 'Saptien',
+          description: 'Official SAPTHAGIRI NPS UNIVERSITY (Saptien) campus pre-ordering web app with Swiggy/Zomato-style menu, live pickup tokens, kitchen KDS, and Cashfree reconciliation.',
           theme_color: '#0f172a',
           background_color: '#f8fafc',
           display: 'standalone',

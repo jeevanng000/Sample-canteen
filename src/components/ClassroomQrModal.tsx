@@ -33,7 +33,7 @@ export const ClassroomQrModal: React.FC<ClassroomQrModalProps> = ({
     const origin =
       typeof window !== 'undefined' && window.location?.origin
         ? window.location.origin
-        : 'https://ais-pre-fhyiowbxmdbhjsxaduccsa-763214530749.asia-northeast1.run.app';
+        : 'http://localhost:3000';
     return buildStudentOnlyClassroomUrl(origin);
   }, []);
 

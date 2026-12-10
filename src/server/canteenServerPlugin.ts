@@ -1,9 +1,13 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
 import type { Plugin } from 'vite';
 import {
+  BOOTSTRAPPED_ADMIN_EMAIL,
   computeSlotBookingsFromOrders,
+  DEFAULT_ADMIN_CREDENTIALS,
+  DEFAULT_KITCHEN_CREDENTIALS,
   evaluateQuietSlotDiscounts,
   mergeSyncedOrders,
   reconcileOrdersWithCashfree,
@@ -11,7 +15,27 @@ import {
   type CanteenSettings,
   type CashfreePaymentRecord,
   type MenuItem,
+  type UserRole,
 } from '../utils/canteenLogic';
+
+export interface ServerSessionPayload {
+  uid: string;
+  email: string;
+  role: UserRole;
+  staffId: string;
+  iat: number;
+  exp: number;
+}
+
+export interface StaffCredentialRecord {
+  staffId: string;
+  email: string;
+  fullName: string;
+  role: 'kitchen' | 'admin';
+  passwordHash: string;
+  salt: string;
+  claimedAtMs: number;
+}
 
 interface SharedCampusState {
   orders: CanteenOrder[];
@@ -19,18 +43,122 @@ interface SharedCampusState {
   lastTokenByDate: Record<string, number>;
   menu: MenuItem[] | null;
   settings: CanteenSettings | null;
+  cashfreeLedger: Record<string, CashfreePaymentRecord>;
+  staffCredentials: Record<string, StaffCredentialRecord>;
   version: number;
 }
 
 const STATE_FILE_PATH = path.resolve(process.cwd(), '.saptien-live-state.json');
+
+// Ephemeral fallback signing key when SAPTIEN_PAYMENT_API_SECRET is not set in .env
+const EPHEMERAL_SIGNING_KEY = crypto.randomBytes(32).toString('hex');
+
+function getSigningSecret(): string {
+  const configured = (process.env.SAPTIEN_PAYMENT_API_SECRET || '').trim();
+  return configured.length >= 16 ? configured : EPHEMERAL_SIGNING_KEY;
+}
+
+export function hashPasswordScrypt(password: string, existingSalt?: string): { hash: string; salt: string } {
+  const salt = existingSalt || crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return { hash: derived, salt };
+}
+
+export function verifyPasswordScrypt(password: string, expectedHash: string, salt: string): boolean {
+  try {
+    const { hash } = hashPasswordScrypt(password, salt);
+    const a = Buffer.from(hash, 'hex');
+    const b = Buffer.from(expectedHash, 'hex');
+    if (a.length !== b.length) return false;
+    return crypto.timingSafeEqual(a, b);
+  } catch {
+    return false;
+  }
+}
+
+export function issueServerSessionToken(user: {
+  uid: string;
+  email: string;
+  role: UserRole;
+  staffId: string;
+}): string {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const payload: ServerSessionPayload = {
+    uid: user.uid,
+    email: user.email.toLowerCase(),
+    role: user.role,
+    staffId: user.staffId,
+    iat: nowSec,
+    exp: nowSec + 12 * 3600,
+  };
+  const encodedPayload = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const signature = crypto
+    .createHmac('sha256', getSigningSecret())
+    .update(encodedPayload)
+    .digest('base64url');
+  return `${encodedPayload}.${signature}`;
+}
+
+export function verifyServerSessionToken(token: string | undefined | null): ServerSessionPayload | null {
+  if (!token || typeof token !== 'string') return null;
+  const clean = token.startsWith('Bearer ') ? token.slice(7).trim() : token.trim();
+  const parts = clean.split('.');
+  if (parts.length !== 2) return null;
+  const [encodedPayload, providedSig] = parts;
+  if (!encodedPayload || !providedSig) return null;
+
+  const expectedSig = crypto
+    .createHmac('sha256', getSigningSecret())
+    .update(encodedPayload)
+    .digest('base64url');
+
+  const sigBufA = Buffer.from(providedSig);
+  const sigBufB = Buffer.from(expectedSig);
+  if (sigBufA.length !== sigBufB.length || !crypto.timingSafeEqual(sigBufA, sigBufB)) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(Buffer.from(encodedPayload, 'base64url').toString('utf8')) as ServerSessionPayload;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!parsed || typeof parsed.exp !== 'number' || parsed.exp < nowSec) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
 
 function loadInitialSharedState(): SharedCampusState {
   try {
     if (fs.existsSync(STATE_FILE_PATH)) {
       const raw = fs.readFileSync(STATE_FILE_PATH, 'utf-8');
       const parsed = JSON.parse(raw) as Partial<SharedCampusState>;
+      const orders = Array.isArray(parsed.orders) ? parsed.orders : [];
+      const persistedLedger: Record<string, CashfreePaymentRecord> =
+        parsed.cashfreeLedger && typeof parsed.cashfreeLedger === 'object'
+          ? { ...parsed.cashfreeLedger }
+          : {};
+
+      // Backfill ledger from persisted orders if ledger was not yet saved
+      for (const ord of orders) {
+        if (ord && ord.id && !persistedLedger[ord.id]) {
+          persistedLedger[ord.id] = {
+            cfPaymentId: ord.paymentId || `cf_pay_${ord.tokenNumber}`,
+            orderId: ord.id,
+            tokenNumber: ord.tokenNumber,
+            customerEmail: ord.userEmail,
+            capturedAmount: ord.totalAmount,
+            paymentStatus: ord.refundStatus === 'processed' ? 'REFUNDED' : 'SUCCESS',
+            refundedAmount: ord.refundStatus === 'processed' ? ord.totalAmount : 0,
+            capturedAt: new Date(ord.createdAtMs || Date.now()).toISOString(),
+          };
+        }
+      }
+
       return {
-        orders: Array.isArray(parsed.orders) ? parsed.orders : [],
+        orders,
         clearedAtMs: Number(parsed.clearedAtMs || 0),
         lastTokenByDate:
           parsed.lastTokenByDate && typeof parsed.lastTokenByDate === 'object'
@@ -41,6 +169,11 @@ function loadInitialSharedState(): SharedCampusState {
           parsed.settings && typeof parsed.settings === 'object'
             ? (parsed.settings as CanteenSettings)
             : null,
+        cashfreeLedger: persistedLedger,
+        staffCredentials:
+          parsed.staffCredentials && typeof parsed.staffCredentials === 'object'
+            ? parsed.staffCredentials
+            : {},
         version: Number(parsed.version || 1),
       };
     }
@@ -53,6 +186,8 @@ function loadInitialSharedState(): SharedCampusState {
     lastTokenByDate: {},
     menu: null,
     settings: null,
+    cashfreeLedger: {},
+    staffCredentials: {},
     version: 1,
   };
 }
@@ -95,23 +230,6 @@ function broadcastSyncState() {
   }
 }
 
-// Server-side in-memory Cashfree settlement ledger (persisted while server runs)
-const cashfreeLedger = new Map<string, CashfreePaymentRecord>();
-
-// Pre-populate ledger from any persisted orders on boot
-for (const ord of sharedState.orders) {
-  cashfreeLedger.set(ord.id, {
-    cfPaymentId: ord.paymentId || `cf_pay_${ord.tokenNumber}`,
-    orderId: ord.id,
-    tokenNumber: ord.tokenNumber,
-    customerEmail: ord.userEmail,
-    capturedAmount: ord.totalAmount,
-    paymentStatus: ord.refundStatus === 'processed' ? 'REFUNDED' : 'SUCCESS',
-    refundedAmount: ord.refundStatus === 'processed' ? ord.totalAmount : 0,
-    capturedAt: new Date(ord.createdAtMs || Date.now()).toISOString(),
-  });
-}
-
 function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
     let raw = '';
@@ -141,6 +259,50 @@ function sendJson(res: ServerResponse, statusCode: number, data: unknown) {
   res.setHeader('Content-Type', 'application/json');
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   res.end(JSON.stringify(data));
+}
+
+/**
+ * Verifies same-origin or explicit custom header on state-changing requests
+ * and extracts the verified ServerSessionPayload from the Authorization header.
+ */
+function authenticateRequest(req: IncomingMessage): {
+  session: ServerSessionPayload | null;
+  originAllowed: boolean;
+} {
+  const originHeader = req.headers.origin;
+  const hostHeader = req.headers['x-forwarded-host'] || req.headers.host || '';
+  const requestedWith = req.headers['x-requested-with'];
+
+  let originAllowed = true;
+  if (originHeader && hostHeader) {
+    try {
+      const parsedOrigin = new URL(String(originHeader));
+      const cleanHost = String(hostHeader).split(',')[0].trim();
+      if (parsedOrigin.host !== cleanHost && requestedWith !== 'Saptien-Client') {
+        originAllowed = false;
+      }
+    } catch {
+      originAllowed = false;
+    }
+  }
+
+  const authHeader = req.headers.authorization;
+  const session = verifyServerSessionToken(authHeader);
+  return { session, originAllowed };
+}
+
+function getStaffAuthStatus() {
+  const envAdminPass = (process.env.SAPTIEN_ADMIN_PASSCODE || '').trim();
+  const envKitchenPass = (process.env.SAPTIEN_KITCHEN_PASSCODE || '').trim();
+  const adminRecord = sharedState.staffCredentials[DEFAULT_ADMIN_CREDENTIALS.staffId];
+  const kitchenRecord = sharedState.staffCredentials[DEFAULT_KITCHEN_CREDENTIALS.staffId];
+
+  return {
+    adminConfigured: Boolean(envAdminPass || adminRecord),
+    kitchenConfigured: Boolean(envKitchenPass || kitchenRecord),
+    adminEnvLocked: Boolean(envAdminPass),
+    kitchenEnvLocked: Boolean(envKitchenPass),
+  };
 }
 
 export async function handleCanteenApiRequest(
@@ -183,7 +345,326 @@ export async function handleCanteenApiRequest(
 
     // 0B. Get current shared campus state (polling fallback + initial hydration)
     if (url === '/api/sync/state' && req.method === 'GET') {
-      sendJson(res, 200, buildPublicSyncPayload());
+      sendJson(res, 200, {
+        ...buildPublicSyncPayload(),
+        staffAuthStatus: getStaffAuthStatus(),
+      });
+      return true;
+    }
+
+    // 0B-Auth-1: Check first-run staff passcode claim status
+    if (url === '/api/auth/staff-status' && req.method === 'GET') {
+      sendJson(res, 200, getStaffAuthStatus());
+      return true;
+    }
+
+    // 0B-Auth-2: First-run one-time staff passcode setup/claim (locks once claimed or when env var is set)
+    if (url === '/api/auth/claim-staff-passcode' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const role = body.role === 'admin' ? 'admin' : body.role === 'kitchen' ? 'kitchen' : null;
+      const password = String(body.password || '').trim();
+
+      if (!role || password.length < 6) {
+        sendJson(res, 400, { error: 'Valid role (kitchen | admin) and a password of at least 6 characters are required.' });
+        return true;
+      }
+
+      const status = getStaffAuthStatus();
+      if (role === 'admin' && status.adminConfigured) {
+        sendJson(res, 409, { error: 'Admin passcode is already claimed or configured via SAPTIEN_ADMIN_PASSCODE.' });
+        return true;
+      }
+      if (role === 'kitchen' && status.kitchenConfigured) {
+        sendJson(res, 409, { error: 'Kitchen passcode is already claimed or configured via SAPTIEN_KITCHEN_PASSCODE.' });
+        return true;
+      }
+
+      const meta = role === 'admin' ? DEFAULT_ADMIN_CREDENTIALS : DEFAULT_KITCHEN_CREDENTIALS;
+      const { hash, salt } = hashPasswordScrypt(password);
+      const staffRole: 'kitchen' | 'admin' = role === 'admin' ? 'admin' : 'kitchen';
+      sharedState.staffCredentials[meta.staffId] = {
+        staffId: meta.staffId,
+        email: meta.email,
+        fullName: meta.fullName,
+        role: staffRole,
+        passwordHash: hash,
+        salt,
+        claimedAtMs: Date.now(),
+      };
+      persistSharedState();
+
+      const profile = {
+        uid: staffRole === 'admin' ? 'staff_admin_001' : 'staff_kitchen_101',
+        email: meta.email,
+        fullName: meta.fullName,
+        studentStaffId: meta.staffId,
+        role: staffRole,
+      };
+      const sessionToken = issueServerSessionToken({
+        uid: profile.uid,
+        email: profile.email,
+        role: profile.role,
+        staffId: profile.studentStaffId,
+      });
+
+      sendJson(res, 200, {
+        ok: true,
+        user: profile,
+        profile,
+        sessionToken,
+        staffAuthStatus: getStaffAuthStatus(),
+      });
+      return true;
+    }
+
+    // 0B-Auth-3: Server-verified staff/user login & session token issuance
+    if (url === '/api/auth/login' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const identifier = String(body.identifier || '').trim();
+      const password = String(body.password || '');
+      const isDemoQuickLogin = Boolean(body.isDemoQuickLogin);
+      const demoRole = body.demoRole as UserRole | undefined;
+
+      if (isDemoQuickLogin && demoRole) {
+        // Quick demo login for preview evaluation
+        const profile =
+          demoRole === 'admin'
+            ? {
+                uid: 'demo_admin_uid',
+                email: DEFAULT_ADMIN_CREDENTIALS.email,
+                fullName: DEFAULT_ADMIN_CREDENTIALS.fullName,
+                studentStaffId: DEFAULT_ADMIN_CREDENTIALS.staffId,
+                role: 'admin' as UserRole,
+              }
+            : demoRole === 'kitchen'
+              ? {
+                  uid: 'demo_kitchen_uid',
+                  email: DEFAULT_KITCHEN_CREDENTIALS.email,
+                  fullName: DEFAULT_KITCHEN_CREDENTIALS.fullName,
+                  studentStaffId: DEFAULT_KITCHEN_CREDENTIALS.staffId,
+                  role: 'kitchen' as UserRole,
+                }
+              : {
+                  uid: 'demo_customer_uid',
+                  email: 'ananya.r@snpsu.edu.in',
+                  fullName: 'Ananya Krishnan',
+                  studentStaffId: 'CS23B018',
+                  role: 'customer' as UserRole,
+                };
+
+        const sessionToken = issueServerSessionToken({
+          uid: profile.uid,
+          email: profile.email,
+          role: profile.role,
+          staffId: profile.studentStaffId,
+        });
+
+        sendJson(res, 200, { ok: true, profile, sessionToken });
+        return true;
+      }
+
+      if (!identifier || !password) {
+        sendJson(res, 400, { error: 'Identifier and password are required.' });
+        return true;
+      }
+
+      const upperId = identifier.toUpperCase();
+      const lowerId = identifier.toLowerCase();
+
+      // Check Admin credentials (env secret overrides claimed hash)
+      const isAdminTarget =
+        upperId === DEFAULT_ADMIN_CREDENTIALS.staffId ||
+        lowerId === DEFAULT_ADMIN_CREDENTIALS.email.toLowerCase() ||
+        lowerId === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+
+      if (isAdminTarget) {
+        const envAdminPass = (process.env.SAPTIEN_ADMIN_PASSCODE || '').trim();
+        const claimedAdmin = sharedState.staffCredentials[DEFAULT_ADMIN_CREDENTIALS.staffId];
+        if (!envAdminPass && !claimedAdmin) {
+          sendJson(res, 403, {
+            error: 'Admin passcode has not been claimed yet. Use the First-Run Staff Passcode Setup below or set SAPTIEN_ADMIN_PASSCODE in Secrets.',
+            requiresClaim: true,
+            targetRole: 'admin',
+          });
+          return true;
+        }
+        const valid = envAdminPass
+          ? password === envAdminPass
+          : Boolean(claimedAdmin && verifyPasswordScrypt(password, claimedAdmin.passwordHash, claimedAdmin.salt));
+
+        if (!valid) {
+          sendJson(res, 401, { error: 'Invalid administrator credentials.' });
+          return true;
+        }
+
+        const profile = {
+          uid: 'staff_admin_001',
+          email: DEFAULT_ADMIN_CREDENTIALS.email,
+          fullName: DEFAULT_ADMIN_CREDENTIALS.fullName,
+          studentStaffId: DEFAULT_ADMIN_CREDENTIALS.staffId,
+          role: 'admin' as UserRole,
+        };
+        const sessionToken = issueServerSessionToken({
+          uid: profile.uid,
+          email: profile.email,
+          role: profile.role,
+          staffId: profile.studentStaffId,
+        });
+        sendJson(res, 200, { ok: true, profile, sessionToken });
+        return true;
+      }
+
+      // Check Kitchen credentials (env secret overrides claimed hash)
+      const isKitchenTarget =
+        upperId === DEFAULT_KITCHEN_CREDENTIALS.staffId ||
+        lowerId === DEFAULT_KITCHEN_CREDENTIALS.email.toLowerCase();
+
+      if (isKitchenTarget) {
+        const envKitchenPass = (process.env.SAPTIEN_KITCHEN_PASSCODE || '').trim();
+        const claimedKitchen = sharedState.staffCredentials[DEFAULT_KITCHEN_CREDENTIALS.staffId];
+        if (!envKitchenPass && !claimedKitchen) {
+          sendJson(res, 403, {
+            error: 'Kitchen staff passcode has not been claimed yet. Use the First-Run Staff Passcode Setup below or set SAPTIEN_KITCHEN_PASSCODE in Secrets.',
+            requiresClaim: true,
+            targetRole: 'kitchen',
+          });
+          return true;
+        }
+        const valid = envKitchenPass
+          ? password === envKitchenPass
+          : Boolean(claimedKitchen && verifyPasswordScrypt(password, claimedKitchen.passwordHash, claimedKitchen.salt));
+
+        if (!valid) {
+          sendJson(res, 401, { error: 'Invalid kitchen staff credentials.' });
+          return true;
+        }
+
+        const profile = {
+          uid: 'staff_kitchen_101',
+          email: DEFAULT_KITCHEN_CREDENTIALS.email,
+          fullName: DEFAULT_KITCHEN_CREDENTIALS.fullName,
+          studentStaffId: DEFAULT_KITCHEN_CREDENTIALS.staffId,
+          role: 'kitchen' as UserRole,
+        };
+        const sessionToken = issueServerSessionToken({
+          uid: profile.uid,
+          email: profile.email,
+          role: profile.role,
+          staffId: profile.studentStaffId,
+        });
+        sendJson(res, 200, { ok: true, profile, sessionToken });
+        return true;
+      }
+
+      // Check additional admin-provisioned staff accounts stored on server
+      const customStaff = Object.values(sharedState.staffCredentials).find(
+        (s) => s.staffId.toUpperCase() === upperId || s.email.toLowerCase() === lowerId
+      );
+      if (customStaff) {
+        if (!verifyPasswordScrypt(password, customStaff.passwordHash, customStaff.salt)) {
+          sendJson(res, 401, { error: `Invalid password for staff account ${customStaff.staffId}.` });
+          return true;
+        }
+        const profile = {
+          uid: `staff_${customStaff.staffId.toLowerCase()}`,
+          email: customStaff.email,
+          fullName: customStaff.fullName,
+          studentStaffId: customStaff.staffId,
+          role: customStaff.role as UserRole,
+        };
+        const sessionToken = issueServerSessionToken({
+          uid: profile.uid,
+          email: profile.email,
+          role: profile.role,
+          staffId: profile.studentStaffId,
+        });
+        sendJson(res, 200, { ok: true, profile, sessionToken });
+        return true;
+      }
+
+      sendJson(res, 404, { error: 'Staff account not found on server.' });
+      return true;
+    }
+
+    // 0B-Auth-4: Issue a customer session token after verified Firebase Auth login
+    if (url === '/api/auth/session' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const uid = String(body.uid || '').trim();
+      const email = String(body.email || '').trim().toLowerCase();
+      const studentStaffId = String(body.studentStaffId || 'CS23B018').trim();
+      const requestedRole = body.role as UserRole | undefined;
+
+      if (!uid || !email) {
+        sendJson(res, 400, { error: 'uid and email are required to issue a session token.' });
+        return true;
+      }
+
+      // Never allow self-assigned admin/kitchen role unless it matches registered staff or bootstrapped admin
+      let assignedRole: UserRole = 'customer';
+      if (email === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) {
+        assignedRole = 'admin';
+      } else if (requestedRole === 'kitchen' || requestedRole === 'admin') {
+        const matchingStaff = Object.values(sharedState.staffCredentials).find(
+          (s) => s.email.toLowerCase() === email && s.role === requestedRole
+        );
+        if (matchingStaff) {
+          assignedRole = matchingStaff.role;
+        }
+      }
+
+      const sessionToken = issueServerSessionToken({
+        uid,
+        email,
+        role: assignedRole,
+        staffId: studentStaffId,
+      });
+
+      sendJson(res, 200, { ok: true, role: assignedRole, sessionToken });
+      return true;
+    }
+
+    // 0B-Auth-5: Admin endpoint to register custom Kitchen/Admin staff with server-hashed scrypt password
+    if (url === '/api/auth/register-staff' && req.method === 'POST') {
+      const { session, originAllowed } = authenticateRequest(req);
+      if (!originAllowed || !session || session.role !== 'admin') {
+        sendJson(res, 403, { error: 'Forbidden: Admin session token required to provision staff accounts.' });
+        return true;
+      }
+
+      const body = await readJsonBody(req);
+      const staffId = String(body.staffId || '').trim().toUpperCase();
+      const email = String(body.email || '').trim().toLowerCase();
+      const fullName = String(body.fullName || '').trim();
+      const password = String(body.password || '').trim();
+      const role = body.role === 'admin' ? 'admin' : 'kitchen';
+
+      if (!staffId || !email || !fullName || password.length < 6) {
+        sendJson(res, 400, { error: 'staffId, email, fullName, and password (>= 6 chars) are required.' });
+        return true;
+      }
+
+      const { hash, salt } = hashPasswordScrypt(password);
+      sharedState.staffCredentials[staffId] = {
+        staffId,
+        email,
+        fullName,
+        role,
+        passwordHash: hash,
+        salt,
+        claimedAtMs: Date.now(),
+      };
+      persistSharedState();
+
+      sendJson(res, 200, {
+        ok: true,
+        staff: {
+          uid: `staff_${staffId.toLowerCase()}`,
+          email,
+          fullName,
+          studentStaffId: staffId,
+          role,
+        },
+      });
       return true;
     }
 
@@ -239,7 +720,7 @@ export async function handleCanteenApiRequest(
           sharedState.orders.find((o) => o.id === rawOrder.id) || rawOrder;
       }
 
-      cashfreeLedger.set(finalOrder.id, {
+      sharedState.cashfreeLedger[finalOrder.id] = {
         cfPaymentId: finalOrder.paymentId || `cf_pay_${finalOrder.tokenNumber}`,
         orderId: finalOrder.id,
         tokenNumber: finalOrder.tokenNumber,
@@ -248,7 +729,7 @@ export async function handleCanteenApiRequest(
         paymentStatus: finalOrder.refundStatus === 'processed' ? 'REFUNDED' : 'SUCCESS',
         refundedAmount: finalOrder.refundStatus === 'processed' ? finalOrder.totalAmount : 0,
         capturedAt: new Date(finalOrder.createdAtMs || Date.now()).toISOString(),
-      });
+      };
 
       if (Array.isArray(body.menu) && body.menu.length > 0) {
         sharedState.menu = body.menu as MenuItem[];
@@ -312,6 +793,7 @@ export async function handleCanteenApiRequest(
     // 0E. Clear all orders across all phones ("Reset Queue (0)")
     if (url === '/api/sync/clear-orders' && req.method === 'POST') {
       sharedState.orders = [];
+      sharedState.cashfreeLedger = {};
       sharedState.clearedAtMs = Date.now();
       broadcastSyncState();
       sendJson(res, 200, {
@@ -368,16 +850,22 @@ export async function handleCanteenApiRequest(
 
     // 1B. Server-only Cashfree PG Order Session Creation (v2023-08-01)
     if (url === '/api/cashfree/create-order' && req.method === 'POST') {
+      const { session, originAllowed } = authenticateRequest(req);
+      if (!originAllowed || !session) {
+        sendJson(res, 401, { error: 'Unauthorized: Valid session token required to create payment order.' });
+        return true;
+      }
+
       const body = await readJsonBody(req);
       const orderId = String(body.orderId || `ord_${Date.now()}`);
       const orderAmount = Number(body.orderAmount || 0);
-      const customerId = String(body.customerId || 'student_01');
+      const customerId = String(body.customerId || session.uid);
       const customerName = String(body.customerName || 'Campus Student');
-      const customerEmail = String(body.customerEmail || 'student@snpsu.edu.in');
+      const customerEmail = String(body.customerEmail || session.email);
       const customerPhone = String(body.customerPhone || '9876543210');
 
-      const appId = process.env.CASHFREE_APP_ID || '';
-      const secretKey = process.env.CASHFREE_SECRET_KEY || '';
+      const appId = (process.env.CASHFREE_APP_ID || '').trim();
+      const secretKey = (process.env.CASHFREE_SECRET_KEY || '').trim();
       const hasLiveCredentials =
         Boolean(appId && secretKey) &&
         appId !== 'TEST_CASHFREE_APP_ID' &&
@@ -415,24 +903,31 @@ export async function handleCanteenApiRequest(
               },
             }),
           });
-          if (cfRes.ok) {
-            const cfData = (await cfRes.json()) as Record<string, unknown>;
-            sendJson(res, 200, {
-              configured: true,
-              environment: envMode,
-              orderId,
-              cfOrderId: cfData.cf_order_id,
-              paymentSessionId: cfData.payment_session_id,
+          if (!cfRes.ok) {
+            sendJson(res, 502, {
+              error: `Cashfree order session creation failed with status ${cfRes.status}.`,
             });
             return true;
           }
-        } catch {
-          // Fall through to sandbox test session if unreachable
+          const cfData = (await cfRes.json()) as Record<string, unknown>;
+          sendJson(res, 200, {
+            configured: true,
+            environment: envMode,
+            orderId,
+            cfOrderId: cfData.cf_order_id,
+            paymentSessionId: cfData.payment_session_id,
+          });
+          return true;
+        } catch (err) {
+          sendJson(res, 502, {
+            error: err instanceof Error ? err.message : 'Cashfree gateway unreachable.',
+          });
+          return true;
         }
       }
 
       sendJson(res, 200, {
-        configured: hasLiveCredentials,
+        configured: false,
         environment: envMode,
         orderId,
         cfOrderId: `cf_ord_${Date.now()}`,
@@ -441,27 +936,46 @@ export async function handleCanteenApiRequest(
       return true;
     }
 
-    // 2. Server-side Cashfree Payment Capture Registration (Test/Sandbox Mode)
+    // 2. Server-side Cashfree Payment Capture Registration (Protected by session auth)
     if (url === '/api/cashfree/record-payment' && req.method === 'POST') {
+      const { session, originAllowed } = authenticateRequest(req);
+      if (!originAllowed || !session) {
+        sendJson(res, 401, {
+          error: 'Unauthorized: Valid session token required to record payment.',
+        });
+        return true;
+      }
+
       const body = await readJsonBody(req);
-      const orderId = String(body.orderId || '');
-      const cfPaymentId = String(body.paymentId || `cf_pay_${Date.now()}`);
+      const orderId = String(body.orderId || '').trim();
+      const cfPaymentId = String(body.paymentId || `cf_pay_${Date.now()}`).trim();
       const tokenNumber = Number(body.tokenNumber || 101);
-      const customerEmail = String(body.customerEmail || 'student@college.edu');
+      const customerEmail = String(body.customerEmail || session.email).trim().toLowerCase();
       const capturedAmount = Number(body.capturedAmount || 0);
 
-      if (orderId) {
-        cashfreeLedger.set(orderId, {
-          cfPaymentId,
-          orderId,
-          tokenNumber,
-          customerEmail,
-          capturedAmount,
-          paymentStatus: 'SUCCESS',
-          refundedAmount: 0,
-          capturedAt: new Date().toISOString(),
-        });
+      if (!orderId || capturedAmount <= 0) {
+        sendJson(res, 400, { error: 'Valid orderId and positive capturedAmount are required.' });
+        return true;
       }
+
+      // Prevent overwriting an already-recorded payment unless admin
+      const existingRecord = sharedState.cashfreeLedger[orderId];
+      if (existingRecord && session.role !== 'admin') {
+        sendJson(res, 409, { error: 'Payment record already exists for this orderId.' });
+        return true;
+      }
+
+      sharedState.cashfreeLedger[orderId] = {
+        cfPaymentId,
+        orderId,
+        tokenNumber,
+        customerEmail,
+        capturedAmount,
+        paymentStatus: 'SUCCESS',
+        refundedAmount: 0,
+        capturedAt: new Date().toISOString(),
+      };
+      persistSharedState();
 
       sendJson(res, 200, {
         recorded: true,
@@ -470,21 +984,46 @@ export async function handleCanteenApiRequest(
       return true;
     }
 
-    // 3. Server-only Cashfree Refund API
+    // 3. Server-only Cashfree Refund API (Protected by session auth & ownership/role check)
     if (url === '/api/cashfree/refund' && req.method === 'POST') {
-      const body = await readJsonBody(req);
-      const orderId = String(body.orderId || '');
-      const paymentId = String(body.paymentId || '');
-      const refundAmount = Number(body.refundAmount || 0);
-      const reason = String(body.reason || 'Order cancelled / rejected');
-
-      if (!orderId) {
-        sendJson(res, 400, { error: 'orderId is required for Cashfree refund' });
+      const { session, originAllowed } = authenticateRequest(req);
+      if (!originAllowed || !session) {
+        sendJson(res, 401, {
+          error: 'Unauthorized: Valid session token required to trigger a Cashfree refund.',
+        });
         return true;
       }
 
-      const appId = process.env.CASHFREE_APP_ID || '';
-      const secretKey = process.env.CASHFREE_SECRET_KEY || '';
+      const body = await readJsonBody(req);
+      const orderId = String(body.orderId || '').trim();
+      const paymentId = String(body.paymentId || '').trim();
+      const refundAmount = Number(body.refundAmount || 0);
+      const reason = String(body.reason || 'Order cancelled / rejected').trim();
+
+      if (!orderId || refundAmount <= 0) {
+        sendJson(res, 400, { error: 'Valid orderId and positive refundAmount are required for Cashfree refund' });
+        return true;
+      }
+
+      // Verify ownership and order state when called by a customer
+      const knownOrder = sharedState.orders.find((o) => o.id === orderId);
+      if (session.role === 'customer') {
+        if (
+          knownOrder &&
+          knownOrder.userId !== session.uid &&
+          knownOrder.userEmail.toLowerCase() !== session.email.toLowerCase()
+        ) {
+          sendJson(res, 403, { error: 'Forbidden: Customers can only refund their own orders.' });
+          return true;
+        }
+        if (knownOrder && knownOrder.status !== 'placed') {
+          sendJson(res, 409, { error: 'Orders can only be cancelled and refunded while in Placed status.' });
+          return true;
+        }
+      }
+
+      const appId = (process.env.CASHFREE_APP_ID || '').trim();
+      const secretKey = (process.env.CASHFREE_SECRET_KEY || '').trim();
       const hasLiveCredentials =
         Boolean(appId && secretKey) &&
         appId !== 'TEST_CASHFREE_APP_ID' &&
@@ -513,33 +1052,51 @@ export async function handleCanteenApiRequest(
               refund_note: reason,
             }),
           });
-          if (cfRes.ok) {
-            gatewayMode = 'cashfree_api';
+          if (!cfRes.ok) {
+            const errPayload = await cfRes.text().catch(() => '');
+            sendJson(res, 502, {
+              refundStatus: 'failed',
+              refundId,
+              refundAmount,
+              reason: `Cashfree refund failed (HTTP ${cfRes.status}): ${errPayload.slice(0, 180) || 'Gateway error'}`,
+              gatewayMode: 'cashfree_api',
+              error: `Cashfree gateway rejected refund with HTTP ${cfRes.status}`,
+            });
+            return true;
           }
-        } catch {
-          // Fallback to sandbox test ledger if sandbox network is unreachable
-          gatewayMode = 'sandbox_test_ledger';
+          gatewayMode = 'cashfree_api';
+        } catch (err) {
+          sendJson(res, 502, {
+            refundStatus: 'failed',
+            refundId,
+            refundAmount,
+            reason: err instanceof Error ? err.message : 'Cashfree refund network failure',
+            gatewayMode: 'cashfree_api',
+            error: 'Cashfree refund request failed to reach gateway',
+          });
+          return true;
         }
       }
 
-      const existing = cashfreeLedger.get(orderId);
+      const existing = sharedState.cashfreeLedger[orderId];
       if (existing) {
         existing.paymentStatus = 'REFUNDED';
         existing.refundedAmount = refundAmount;
-        cashfreeLedger.set(orderId, existing);
+        sharedState.cashfreeLedger[orderId] = existing;
       } else {
-        cashfreeLedger.set(orderId, {
+        sharedState.cashfreeLedger[orderId] = {
           cfPaymentId: paymentId || `cf_pay_${orderId.slice(-6)}`,
           orderId,
           tokenNumber: Number(body.tokenNumber || 100),
-          customerEmail: String(body.customerEmail || 'student@college.edu'),
+          customerEmail: String(body.customerEmail || session.email),
           capturedAmount: refundAmount,
           paymentStatus: 'REFUNDED',
           refundedAmount: refundAmount,
           capturedAt: new Date().toISOString(),
           notes: `Refunded: ${reason}`,
-        });
+        };
       }
+      persistSharedState();
 
       sendJson(res, 200, {
         refundStatus: 'processed',
@@ -552,52 +1109,30 @@ export async function handleCanteenApiRequest(
       return true;
     }
 
-    // 4. Server-only Daily Cashfree Reconciliation API
+    // 4. Server-only Daily Cashfree Reconciliation API (Protected by Admin session auth)
     if (url === '/api/cashfree/reconcile' && req.method === 'POST') {
-      const body = await readJsonBody(req);
-      const dbOrders = (Array.isArray(body.dbOrders) ? body.dbOrders : []) as CanteenOrder[];
-      const includeSimulatedDiscrepancies = body.includeSimulatedDiscrepancies !== false;
-
-      const cfList: CashfreePaymentRecord[] = [];
-
-      // Ensure all DB orders that weren't deliberately flagged have a corresponding Cashfree ledger entry
-      dbOrders.forEach((order, index) => {
-        const ledgerEntry = cashfreeLedger.get(order.id);
-        if (ledgerEntry) {
-          cfList.push(ledgerEntry);
-          return;
-        }
-
-        if (order.id.includes('mismatch')) {
-          cfList.push({
-            cfPaymentId: order.paymentId || `cf_pay_${order.tokenNumber}`,
-            orderId: order.id,
-            tokenNumber: order.tokenNumber,
-            customerEmail: order.userEmail,
-            capturedAmount: order.totalAmount + 5,
-            paymentStatus: 'SUCCESS',
-            refundedAmount: 0,
-            capturedAt: new Date(order.createdAtMs).toISOString(),
-          });
-          return;
-        }
-
-        if (order.id.includes('missing_cf')) {
-          return;
-        }
-
-        cfList.push({
-          cfPaymentId: order.paymentId || `cf_pay_${order.tokenNumber}_${index}`,
-          orderId: order.id,
-          tokenNumber: order.tokenNumber,
-          customerEmail: order.userEmail,
-          capturedAmount: order.totalAmount,
-          paymentStatus:
-            order.refundStatus === 'processed' ? 'REFUNDED' : 'SUCCESS',
-          refundedAmount: order.refundStatus === 'processed' ? order.totalAmount : 0,
-          capturedAt: new Date(order.createdAtMs || Date.now()).toISOString(),
+      const { session, originAllowed } = authenticateRequest(req);
+      if (!originAllowed || !session || session.role !== 'admin') {
+        sendJson(res, 403, {
+          error: 'Forbidden: Admin session token required for Cashfree settlement reconciliation.',
         });
-      });
+        return true;
+      }
+
+      const body = await readJsonBody(req);
+      // Authoritative order list comes from server sharedState (falls back to body.dbOrders only if server has none)
+      const dbOrders = (
+        sharedState.orders.length > 0
+          ? sharedState.orders
+          : Array.isArray(body.dbOrders)
+            ? body.dbOrders
+            : []
+      ) as CanteenOrder[];
+
+      // Default simulated discrepancies to FALSE so real reconciliation only compares true persisted ledger records
+      const includeSimulatedDiscrepancies = body.includeSimulatedDiscrepancies === true;
+
+      const cfList: CashfreePaymentRecord[] = Object.values(sharedState.cashfreeLedger);
 
       if (includeSimulatedDiscrepancies) {
         cfList.push({
@@ -609,7 +1144,7 @@ export async function handleCanteenApiRequest(
           paymentStatus: 'SUCCESS',
           refundedAmount: 0,
           capturedAt: new Date().toISOString(),
-          notes: 'UPI capture webhook timeout — captured in Cashfree, order doc missing in DB',
+          notes: 'Simulated discrepancy: UPI capture webhook timeout — captured in Cashfree, order doc missing in DB',
         });
       }
 

@@ -37,11 +37,11 @@ You can switch between all three websites using the top **3-in-1 Prototype Switc
 
 You can sign in with any university email ending in **`.edu`** or **`.ac.in`** (e.g. `name@snpsu.edu.in`), or use the **1-Tap Demo Login** buttons on the login screen:
 
-| Role | Email / Login ID | Staff / Student ID | Password |
+| Role | Email / Login ID | Staff / Student ID | Authentication |
 | :--- | :--- | :--- | :--- |
-| **Student (Demo)** | `ananya.r@snpsu.edu.in` | `CS23B018` | `student@123` *(or 1-tap Demo Login)* |
-| **Kitchen Staff** | `ramesh.gowda@snpsu.edu.in` | `KIT-BLR-01` | `kitchen@123` *(or 1-tap Demo Login)* |
-| **Canteen Admin** | `jeevankingdimpu@gmail.com` | `ADM-SNPSU-01` | `admin@123` *(or 1-tap Demo Login)* |
+| **Student (Demo)** | `ananya.r@snpsu.edu.in` | `CS23B018` | Firebase Auth (`@snpsu.edu.in`) *(or 1-tap Demo Login)* |
+| **Kitchen Staff** | `chef.murugan@snpsu.edu.in` | `SAP-KIT-101` | Server-hashed (`scrypt` / `SAPTIEN_KITCHEN_PASSCODE` / First-Run Claim) |
+| **Canteen Admin** | `jeevankingdimpu@gmail.com` | `SAP-ADM-001` | Server-hashed (`scrypt` / `SAPTIEN_ADMIN_PASSCODE` / First-Run Claim) |
 
 ---
 
