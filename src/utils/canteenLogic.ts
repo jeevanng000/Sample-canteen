@@ -1771,6 +1771,18 @@ export const DEFAULT_MENU_INVENTORY_COUNTS: Record<string, number> = {
   item_mysore_bonda: 0, // Sold Out (0 units)
   item_filter_coffee: 30,
   item_badam_milk: 12,
+  item_idli_chutney: 25,
+  item_steamed_rice_sambar: 22,
+  item_campus_veg_biryani: 20,
+  item_veg_fried_rice: 18,
+  item_veg_hakka_noodles: 18,
+  item_crispy_samosa: 30,
+  item_veg_cheese_sandwich: 16,
+  item_veggie_burger: 14,
+  item_packaged_snacks: 40,
+  item_masala_chai: 45,
+  item_watermelon_juice: 25,
+  item_bottled_soft_drink: 35,
 };
 
 export interface MenuItemInventoryStatus {

@@ -948,3 +948,56 @@ test('computeUpdatedMenuItemStock supports direct quantity typing, -1/+1/+10 adj
   assert.ok(restored.inventoryCount > 0);
 });
 
+test('SEED_SOUTH_INDIAN_MENU includes all Campus Cafeteria & Canteen Offerings within student-friendly price ranges', async () => {
+  const { SEED_SOUTH_INDIAN_MENU } = await import('../data/seedMenu');
+  const { resolveMenuItemInventoryCount } = await import('./canteenLogic');
+
+  const byId = new Map(SEED_SOUTH_INDIAN_MENU.map((i) => [i.id, i]));
+
+  // South Indian Tiffin & Meals (₹35–₹90)
+  const idli = byId.get('item_idli_chutney');
+  assert.ok(idli && idli.price >= 35 && idli.price <= 90);
+  const dosa = byId.get('item_masala_dosa');
+  assert.ok(dosa && dosa.price >= 35 && dosa.price <= 90);
+  const steamedRice = byId.get('item_steamed_rice_sambar');
+  assert.ok(steamedRice && steamedRice.price >= 35 && steamedRice.price <= 90);
+
+  // Rice & Indo-Chinese Mains (₹35–₹90)
+  const vegBiryani = byId.get('item_campus_veg_biryani');
+  assert.ok(vegBiryani && vegBiryani.price >= 35 && vegBiryani.price <= 90);
+  const friedRice = byId.get('item_veg_fried_rice');
+  assert.ok(friedRice && friedRice.price >= 35 && friedRice.price <= 90);
+  const noodles = byId.get('item_veg_hakka_noodles');
+  assert.ok(noodles && noodles.price >= 35 && noodles.price <= 90);
+
+  // Snacks & Packaged Items (₹20–₹80)
+  const samosa = byId.get('item_crispy_samosa');
+  assert.ok(samosa && samosa.price >= 20 && samosa.price <= 80);
+  const sandwich = byId.get('item_veg_cheese_sandwich');
+  assert.ok(sandwich && sandwich.price >= 20 && sandwich.price <= 80);
+  const burger = byId.get('item_veggie_burger');
+  assert.ok(burger && burger.price >= 20 && burger.price <= 80);
+  const packaged = byId.get('item_packaged_snacks');
+  assert.ok(packaged && packaged.price >= 20 && packaged.price <= 80);
+
+  // Beverages (₹15–₹30)
+  const chai = byId.get('item_masala_chai');
+  assert.ok(chai && chai.price >= 15 && chai.price <= 30);
+  const coffee = byId.get('item_filter_coffee');
+  assert.ok(coffee && coffee.price >= 15 && coffee.price <= 30);
+  const watermelon = byId.get('item_watermelon_juice');
+  assert.ok(watermelon && watermelon.price >= 15 && watermelon.price <= 30);
+  const softDrink = byId.get('item_bottled_soft_drink');
+  assert.ok(softDrink && softDrink.price >= 15 && softDrink.price <= 30);
+
+  // Every available seeded item has positive default inventory; unavailable items resolve to 0
+  for (const item of SEED_SOUTH_INDIAN_MENU) {
+    if (item.available) {
+      assert.ok(resolveMenuItemInventoryCount(item) > 0, `Expected positive default stock for ${item.id}`);
+    } else {
+      assert.equal(resolveMenuItemInventoryCount(item), 0);
+    }
+  }
+});
+
+

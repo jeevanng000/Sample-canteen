@@ -23,6 +23,7 @@ import {
   formatTime12Hour,
   generateGstTaxBill,
   parseTimeToMinutes,
+  resolveMenuItemInventoryCount,
   type CanteenOrder,
   type RateLimitWindowMinutes,
 } from '../utils/canteenLogic';
@@ -43,6 +44,8 @@ export const KitchenQueueView: React.FC = () => {
     rejectKitchenOrderWithRefund,
     simulateOrderAgedReadyForNoShow,
     toggleMenuItemAvailability,
+    updateMenuItemInventory,
+    adjustMenuItemInventory,
     clearAllOrders,
     studentsOnline,
     presenceSummary,
@@ -53,6 +56,7 @@ export const KitchenQueueView: React.FC = () => {
   const [queueSearch, setQueueSearch] = useState('');
   const [feedbackBanner, setFeedbackBanner] = useState<string | null>(null);
   const [printedBillOrderId, setPrintedBillOrderId] = useState<string | null>(null);
+  const [stockInputDrafts, setStockInputDrafts] = useState<Record<string, string>>({});
 
   // Restrict access to kitchen and admin roles only
   if (!currentUser || (currentUser.role !== 'kitchen' && currentUser.role !== 'admin')) {
@@ -188,14 +192,68 @@ export const KitchenQueueView: React.FC = () => {
   const handleStockToggle = async (itemId: string, itemName: string, nextAvailable: boolean) => {
     try {
       await toggleMenuItemAvailability(itemId, nextAvailable);
+      setStockInputDrafts((prev) => {
+        const next = { ...prev };
+        delete next[itemId];
+        return next;
+      });
       setFeedbackBanner(
         nextAvailable
-          ? `${itemName} marked back in stock.`
-          : `${itemName} marked Sold Out. Any unstarted 'placed' orders with this item were automatically refunded via Cashfree.`
+          ? `${itemName} marked Available and restored in stock.`
+          : `${itemName} marked Unavailable (Sold Out). Any unstarted 'placed' orders with this item were automatically refunded via Cashfree.`
       );
     } catch (err) {
       setFeedbackBanner(
         err instanceof Error ? err.message : `Could not update ${itemName} stock.`
+      );
+    }
+  };
+
+  const handleStockDelta = async (itemId: string, itemName: string, delta: number) => {
+    try {
+      await adjustMenuItemInventory(itemId, delta);
+      setStockInputDrafts((prev) => {
+        const next = { ...prev };
+        delete next[itemId];
+        return next;
+      });
+      setFeedbackBanner(
+        `${itemName} stock updated (${delta > 0 ? `+${delta}` : delta} portions).`
+      );
+    } catch (err) {
+      setFeedbackBanner(
+        err instanceof Error ? err.message : `Could not adjust ${itemName} quantity.`
+      );
+    }
+  };
+
+  const handleCommitTypedStock = async (itemId: string, itemName: string, rawVal: string) => {
+    const trimmed = rawVal.trim();
+    if (trimmed === '') {
+      setStockInputDrafts((prev) => {
+        const next = { ...prev };
+        delete next[itemId];
+        return next;
+      });
+      return;
+    }
+    const parsed = Math.min(999, Math.max(0, Math.floor(Number(trimmed))));
+    if (!Number.isFinite(parsed)) return;
+    try {
+      await updateMenuItemInventory(itemId, parsed);
+      setStockInputDrafts((prev) => {
+        const next = { ...prev };
+        delete next[itemId];
+        return next;
+      });
+      setFeedbackBanner(
+        parsed === 0
+          ? `${itemName} quantity set to 0 (Unavailable / Sold Out).`
+          : `${itemName} stock quantity updated to ${parsed} portions.`
+      );
+    } catch (err) {
+      setFeedbackBanner(
+        err instanceof Error ? err.message : `Could not set ${itemName} quantity.`
       );
     }
   };
@@ -864,34 +922,128 @@ export const KitchenQueueView: React.FC = () => {
         </div>
       )}
 
-      {/* Quick Kitchen Stock Toggle Bar (Auto-Refunds unstarted orders if an item runs out) */}
-      <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-xs">
-        <h2 className="font-display text-base font-bold text-slate-900">
-          Quick Kitchen Stock Switchboard
-        </h2>
-        <p className="mt-0.5 text-xs text-slate-500">
-          Marking an item Sold Out immediately prevents new orders and triggers automatic server-side Cashfree refunds on any unstarted &apos;placed&apos; orders containing that item.
-        </p>
-        <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-          {menu.map((item) => (
-            <div
-              key={item.id}
-              className="flex items-center justify-between gap-2 rounded-2xl border border-slate-200 px-3.5 py-2.5 text-xs"
-            >
-              <span className="truncate font-semibold text-slate-800">{item.name}</span>
-              <button
-                type="button"
-                onClick={() => handleStockToggle(item.id, item.name, !item.available)}
-                className={`min-h-[38px] rounded-xl px-3 py-1.5 font-semibold transition cursor-pointer whitespace-nowrap ${
-                  item.available
-                    ? 'bg-emerald-100 text-emerald-900 hover:bg-emerald-200'
-                    : 'bg-red-100 text-red-900 hover:bg-red-200'
-                }`}
+      {/* Quick Kitchen Stock & Quantity Switchboard (-1, Type Quantity, +1, +10, Make Unavailable) */}
+      <section className="mac-glass-card rounded-3xl p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="font-display text-base font-bold text-slate-900">
+              Quick Kitchen Stock &amp; Quantity Switchboard ({menu.length} Dishes)
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-500">
+              Type an exact stock count, tap -1 / +1 / +10, or mark an item Unavailable (Sold Out). Changes sync immediately to Student Ordering.
+            </p>
+          </div>
+        </div>
+        <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
+          {menu.map((item) => {
+            const liveCount = resolveMenuItemInventoryCount(item);
+            const isAvailable = item.available && liveCount > 0;
+            const draftVal =
+              stockInputDrafts[item.id] !== undefined
+                ? stockInputDrafts[item.id]
+                : String(liveCount);
+
+            return (
+              <div
+                key={item.id}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white/80 px-4 py-3 text-xs"
               >
-                {item.available ? 'In Stock' : 'Sold Out'}
-              </button>
-            </div>
-          ))}
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="truncate font-bold text-slate-900">{item.name}</span>
+                    <span className="font-mono font-semibold text-slate-600 tabular-nums">
+                      ₹{item.price}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-slate-500">
+                    {item.category} ·{' '}
+                    <strong
+                      className={
+                        !isAvailable
+                          ? 'text-red-700'
+                          : liveCount < 5
+                            ? 'text-amber-700'
+                            : 'text-emerald-700'
+                      }
+                    >
+                      {isAvailable ? `${liveCount} in stock` : '0 in stock (Unavailable)'}
+                    </strong>
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {/* -1 button */}
+                  <button
+                    type="button"
+                    onClick={() => handleStockDelta(item.id, item.name, -1)}
+                    disabled={liveCount <= 0}
+                    aria-label={`Decrease ${item.name} stock by 1`}
+                    className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white font-mono text-xs font-bold text-slate-800 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                  >
+                    -1
+                  </button>
+
+                  {/* Type-in stock quantity input */}
+                  <input
+                    type="number"
+                    min={0}
+                    max={999}
+                    aria-label={`${item.name} stock quantity`}
+                    value={draftVal}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setStockInputDrafts((prev) => ({ ...prev, [item.id]: val }));
+                    }}
+                    onBlur={(e) => handleCommitTypedStock(item.id, item.name, e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void handleCommitTypedStock(
+                          item.id,
+                          item.name,
+                          (e.target as HTMLInputElement).value
+                        );
+                      }
+                    }}
+                    className="h-9 w-16 rounded-xl border border-slate-300 bg-white px-2 text-center font-mono text-xs font-bold text-slate-900 tabular-nums focus:border-teal-600 focus:outline-none"
+                  />
+
+                  {/* +1 button */}
+                  <button
+                    type="button"
+                    onClick={() => handleStockDelta(item.id, item.name, 1)}
+                    aria-label={`Increase ${item.name} stock by 1`}
+                    className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white font-mono text-xs font-bold text-slate-800 hover:bg-slate-100 cursor-pointer"
+                  >
+                    +1
+                  </button>
+
+                  {/* +10 button */}
+                  <button
+                    type="button"
+                    onClick={() => handleStockDelta(item.id, item.name, 10)}
+                    aria-label={`Increase ${item.name} stock by 10`}
+                    className="flex h-9 items-center justify-center rounded-xl border border-teal-200 bg-teal-50 px-2.5 font-mono text-xs font-bold text-teal-900 hover:bg-teal-100 cursor-pointer"
+                  >
+                    +10
+                  </button>
+
+                  {/* Available / Make Unavailable toggle */}
+                  <button
+                    type="button"
+                    onClick={() => handleStockToggle(item.id, item.name, !isAvailable)}
+                    className={`min-h-[36px] rounded-xl px-3 py-1.5 font-semibold transition cursor-pointer whitespace-nowrap ${
+                      isAvailable
+                        ? 'bg-emerald-100 text-emerald-900 hover:bg-emerald-200'
+                        : 'bg-red-100 text-red-900 hover:bg-red-200'
+                    }`}
+                  >
+                    {isAvailable ? 'Available' : 'Unavailable'}
+                  </button>
+                </div>
+              </div>
+            );
+          })}
         </div>
       </section>
 

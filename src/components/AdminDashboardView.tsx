@@ -23,6 +23,7 @@ import {
   buildPortalShareUrl,
   computeCategorySalesBreakdown,
   formatTime12Hour,
+  resolveMenuItemInventoryCount,
   type MenuItem,
   type ReconciliationRow,
   type UserRole,
@@ -48,6 +49,8 @@ export const AdminDashboardView: React.FC = () => {
     saveMenuItem,
     deleteMenuItem,
     toggleMenuItemAvailability,
+    updateMenuItemInventory,
+    adjustMenuItemInventory,
     updateUserRoleByEmail,
     addStaffMember,
     removeStaffMember,
@@ -65,9 +68,11 @@ export const AdminDashboardView: React.FC = () => {
   const [itemPhoto, setItemPhoto] = useState('');
   const [itemIsVeg, setItemIsVeg] = useState(true);
   const [itemPrepTime, setItemPrepTime] = useState('8');
+  const [itemInventoryCount, setItemInventoryCount] = useState('20');
   const [itemAvailable, setItemAvailable] = useState(true);
   const [itemDesc, setItemDesc] = useState('');
   const [menuBanner, setMenuBanner] = useState<string | null>(null);
+  const [stockInputDrafts, setStockInputDrafts] = useState<Record<string, string>>({});
 
   // Role & Staff Manager State
   const [roleEmail, setRoleEmail] = useState('');
@@ -257,6 +262,7 @@ export const AdminDashboardView: React.FC = () => {
     setItemPhoto(item.photo);
     setItemIsVeg(item.isVeg);
     setItemPrepTime(String(item.prepTimeMinutes));
+    setItemInventoryCount(String(resolveMenuItemInventoryCount(item)));
     setItemAvailable(item.available);
     setItemDesc(item.description);
     setActiveTab('menu');
@@ -276,6 +282,7 @@ export const AdminDashboardView: React.FC = () => {
     setItemPhoto('');
     setItemIsVeg(true);
     setItemPrepTime('8');
+    setItemInventoryCount('20');
     setItemAvailable(true);
     setItemDesc('');
   };
@@ -285,6 +292,8 @@ export const AdminDashboardView: React.FC = () => {
     if (!itemName.trim() || menuSaving) return;
     setMenuBanner(null);
     setMenuSaving(true);
+    const parsedStock = Math.min(999, Math.max(0, Math.floor(Number(itemInventoryCount) || 0)));
+    const effectiveAvailable = itemAvailable && parsedStock > 0;
     try {
       await saveMenuItem({
         id: editingItemId || undefined,
@@ -295,7 +304,8 @@ export const AdminDashboardView: React.FC = () => {
         isVeg: itemIsVeg,
         description: itemDesc || 'Freshly prepared in the campus canteen.',
         prepTimeMinutes: Number(itemPrepTime) || 8,
-        available: itemAvailable,
+        available: effectiveAvailable,
+        inventoryCount: effectiveAvailable ? parsedStock : 0,
       });
     } catch (err) {
       setMenuBanner(
@@ -309,8 +319,8 @@ export const AdminDashboardView: React.FC = () => {
     setMenuSaving(false);
     setMenuBanner(
       editingItemId
-        ? `Updated "${itemName}" in the menu.`
-        : `Added "${itemName}" to the menu.`
+        ? `Updated "${itemName}" in the menu (${effectiveAvailable ? `${parsedStock} in stock` : 'Unavailable'}).`
+        : `Added "${itemName}" to the menu (${effectiveAvailable ? `${parsedStock} in stock` : 'Unavailable'}).`
     );
     resetMenuForm();
   };
@@ -814,6 +824,72 @@ export const AdminDashboardView: React.FC = () => {
                 />
               </div>
 
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                <div className="flex items-center justify-between">
+                  <label htmlFor="item-stock" className="block text-xs font-semibold text-slate-700">
+                    Stock Quantity (Portions)
+                  </label>
+                  <span className="text-[11px] font-medium text-slate-500">
+                    Type quantity or use -1 / +1 / +10
+                  </span>
+                </div>
+                <div className="mt-1.5 flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = Math.max(0, (Number(itemInventoryCount) || 0) - 1);
+                      setItemInventoryCount(String(next));
+                      setItemAvailable(next > 0);
+                    }}
+                    className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl border border-slate-300 bg-white text-sm font-bold text-slate-800 hover:bg-slate-100 cursor-pointer"
+                    aria-label="Decrease form stock by 1"
+                  >
+                    −1
+                  </button>
+                  <input
+                    id="item-stock"
+                    type="number"
+                    min={0}
+                    max={999}
+                    required
+                    value={itemInventoryCount}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setItemInventoryCount(val);
+                      const num = Number(val);
+                      if (Number.isFinite(num)) {
+                        setItemAvailable(num > 0);
+                      }
+                    }}
+                    className="min-h-[40px] w-full flex-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-center font-mono text-sm font-bold text-slate-900"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = Math.min(999, (Number(itemInventoryCount) || 0) + 1);
+                      setItemInventoryCount(String(next));
+                      setItemAvailable(next > 0);
+                    }}
+                    className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl border border-emerald-300 bg-emerald-50 text-sm font-bold text-emerald-900 hover:bg-emerald-100 cursor-pointer"
+                    aria-label="Increase form stock by 1"
+                  >
+                    +1
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = Math.min(999, (Number(itemInventoryCount) || 0) + 10);
+                      setItemInventoryCount(String(next));
+                      setItemAvailable(next > 0);
+                    }}
+                    className="flex min-h-[40px] items-center justify-center rounded-xl border border-emerald-600 bg-emerald-700 px-3 text-xs font-bold text-white hover:bg-emerald-600 cursor-pointer"
+                    aria-label="Increase form stock by 10"
+                  >
+                    +10
+                  </button>
+                </div>
+              </div>
+
               <div className="flex items-center justify-between rounded-xl bg-slate-50 px-3.5 py-2.5">
                 <span className="text-xs font-semibold text-slate-700">
                   Available for Ordering (students can add it to the cart)
@@ -821,7 +897,15 @@ export const AdminDashboardView: React.FC = () => {
                 <input
                   type="checkbox"
                   checked={itemAvailable}
-                  onChange={(e) => setItemAvailable(e.target.checked)}
+                  onChange={(e) => {
+                    const nextAvail = e.target.checked;
+                    setItemAvailable(nextAvail);
+                    if (!nextAvail) {
+                      setItemInventoryCount('0');
+                    } else if ((Number(itemInventoryCount) || 0) <= 0) {
+                      setItemInventoryCount('20');
+                    }
+                  }}
                   className="h-5 w-5 accent-slate-900"
                   aria-label="Available for ordering"
                 />
@@ -861,75 +945,170 @@ export const AdminDashboardView: React.FC = () => {
               Canteen Menu Items ({menu.length})
             </h2>
             <p className="text-xs text-slate-500">
-              Tap Edit to modify details or toggle stock availability
+              Type a stock quantity directly, use −1 / +1 / +10 buttons, or toggle Available / Unavailable
             </p>
 
             <div className="mt-4 divide-y divide-slate-100">
-              {menu.map((item) => (
-                <div
-                  key={item.id}
-                  className="flex flex-wrap items-center justify-between gap-3 py-3.5 text-xs"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span
-                        className={`font-bold ${
-                          item.isVeg ? 'text-emerald-700' : 'text-red-700'
+              {menu.map((item) => {
+                const currentStock = resolveMenuItemInventoryCount(item);
+                const draftValue = stockInputDrafts[item.id] ?? String(currentStock);
+
+                const commitTypedQuantity = () => {
+                  const raw = stockInputDrafts[item.id];
+                  if (raw === undefined) return;
+                  const parsed = Math.floor(Number(raw));
+                  setStockInputDrafts((prev) => {
+                    const next = { ...prev };
+                    delete next[item.id];
+                    return next;
+                  });
+                  if (!Number.isFinite(parsed) || parsed < 0) return;
+                  runSettingsUpdate(`"${item.name}" stock (${parsed})`, () =>
+                    updateMenuItemInventory(item.id, parsed)
+                  );
+                };
+
+                return (
+                  <div
+                    key={item.id}
+                    className="flex flex-wrap items-center justify-between gap-3 py-3.5 text-xs"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`font-bold ${
+                            item.isVeg ? 'text-emerald-700' : 'text-red-700'
+                          }`}
+                        >
+                          [{item.isVeg ? 'VEG' : 'NON-VEG'}]
+                        </span>
+                        <span className="font-bold text-slate-900">{item.name}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono font-bold text-slate-900 tabular-nums">
+                          ₹{item.price}
+                        </span>
+                        <span
+                          className={`rounded-md px-2 py-0.5 font-mono text-[11px] font-bold tabular-nums ${
+                            item.available && currentStock > 0
+                              ? 'bg-emerald-50 text-emerald-800'
+                              : 'bg-red-50 text-red-800'
+                          }`}
+                        >
+                          {item.available && currentStock > 0
+                            ? `${currentStock} in stock`
+                            : '0 in stock (Unavailable)'}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-slate-500">
+                        {item.category} · {item.prepTimeMinutes}m prep
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={currentStock <= 0}
+                        onClick={() =>
+                          runSettingsUpdate(`"${item.name}" stock (−1)`, () =>
+                            adjustMenuItemInventory(item.id, -1)
+                          )
+                        }
+                        aria-label={`Remove 1 from ${item.name} stock`}
+                        className="flex min-h-[38px] min-w-[36px] items-center justify-center rounded-xl border border-slate-200 bg-white px-2 font-mono text-xs font-bold text-slate-800 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                      >
+                        −1
+                      </button>
+
+                      <input
+                        type="number"
+                        min={0}
+                        max={999}
+                        inputMode="numeric"
+                        aria-label={`Quantity for ${item.name}`}
+                        value={draftValue}
+                        onChange={(e) =>
+                          setStockInputDrafts((prev) => ({
+                            ...prev,
+                            [item.id]: e.target.value,
+                          }))
+                        }
+                        onBlur={commitTypedQuantity}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            commitTypedQuantity();
+                            (e.target as HTMLInputElement).blur();
+                          }
+                        }}
+                        className="min-h-[38px] w-16 rounded-xl border border-slate-300 bg-white px-2 py-1 text-center font-mono text-xs font-bold text-slate-900 tabular-nums focus:border-slate-900 focus:outline-none"
+                      />
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          runSettingsUpdate(`"${item.name}" stock (+1)`, () =>
+                            adjustMenuItemInventory(item.id, 1)
+                          )
+                        }
+                        aria-label={`Add 1 to ${item.name} stock`}
+                        className="flex min-h-[38px] min-w-[36px] items-center justify-center rounded-xl border border-emerald-200 bg-emerald-50 px-2 font-mono text-xs font-bold text-emerald-900 hover:bg-emerald-100 cursor-pointer"
+                      >
+                        +1
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          runSettingsUpdate(`"${item.name}" stock (+10)`, () =>
+                            adjustMenuItemInventory(item.id, 10)
+                          )
+                        }
+                        aria-label={`Add 10 to ${item.name} stock`}
+                        className="flex min-h-[38px] items-center justify-center rounded-xl border border-emerald-600 bg-emerald-700 px-2.5 font-mono text-xs font-bold text-white hover:bg-emerald-600 cursor-pointer"
+                      >
+                        +10
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          runSettingsUpdate(
+                            `"${item.name}" availability`,
+                            () => toggleMenuItemAvailability(item.id, !item.available)
+                          )
+                        }
+                        className={`min-h-[38px] rounded-xl px-3 py-1.5 font-semibold cursor-pointer ${
+                          item.available && currentStock > 0
+                            ? 'bg-emerald-100 text-emerald-900'
+                            : 'bg-red-100 text-red-900'
                         }`}
                       >
-                        [{item.isVeg ? 'VEG' : 'NON-VEG'}]
-                      </span>
-                      <span className="font-bold text-slate-900">{item.name}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono font-bold text-slate-900 tabular-nums">
-                        ₹{item.price}
-                      </span>
+                        {item.available && currentStock > 0 ? 'Available' : 'Unavailable'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => startEditMenuItem(item)}
+                        aria-label={`Edit ${item.name}`}
+                        className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 cursor-pointer"
+                      >
+                        <Edit3 className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          runSettingsUpdate(`Removing "${item.name}"`, () =>
+                            deleteMenuItem(item.id)
+                          )
+                        }
+                        aria-label={`Delete ${item.name}`}
+                        className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-xl border border-red-200 text-red-600 hover:bg-red-50 cursor-pointer"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
                     </div>
-                    <p className="mt-0.5 text-slate-500">
-                      {item.category} · {item.prepTimeMinutes}m prep
-                    </p>
                   </div>
-
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        runSettingsUpdate(
-                          `"${item.name}" stock`,
-                          () => toggleMenuItemAvailability(item.id, !item.available)
-                        )
-                      }
-                      className={`min-h-[38px] rounded-xl px-3 py-1.5 font-semibold cursor-pointer ${
-                        item.available
-                          ? 'bg-emerald-100 text-emerald-900'
-                          : 'bg-red-100 text-red-900'
-                      }`}
-                    >
-                      {item.available ? 'Available' : 'Sold Out'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => startEditMenuItem(item)}
-                      aria-label={`Edit ${item.name}`}
-                      className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 cursor-pointer"
-                    >
-                      <Edit3 className="h-4 w-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        runSettingsUpdate(`Removing "${item.name}"`, () =>
-                          deleteMenuItem(item.id)
-                        )
-                      }
-                      aria-label={`Delete ${item.name}`}
-                      className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-xl border border-red-200 text-red-600 hover:bg-red-50 cursor-pointer"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </section>
         </div>

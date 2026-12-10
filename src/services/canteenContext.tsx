@@ -428,7 +428,14 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [menu, setMenu] = useState<MenuItem[]>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEYS.MENU);
-      if (saved) return JSON.parse(saved);
+      if (saved) {
+        const parsed = JSON.parse(saved) as MenuItem[];
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          const existingIds = new Set(parsed.map((m) => m.id));
+          const missingSeeds = SEED_SOUTH_INDIAN_MENU.filter((s) => !existingIds.has(s.id));
+          return [...parsed, ...missingSeeds];
+        }
+      }
     } catch {
       // ignore
     }
@@ -699,19 +706,24 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         });
         firestoreMenuIdsRef.current = docIds;
 
-        // If the shared menu collection in Firestore has not been seeded yet,
-        // seed all default dishes once so stock & availability edits persist
-        // cleanly for every item across Kitchen, Admin, and Student portals.
-        if (items.length === 0 && !menuSeededRef.current && auth.currentUser) {
+        // If the shared menu collection in Firestore is missing any default
+        // campus dishes on first load, seed the missing dishes once so stock &
+        // availability edits persist cleanly for every item across all portals.
+        const missingSeeds = SEED_SOUTH_INDIAN_MENU.filter((s) => !docIds.has(s.id));
+        if (missingSeeds.length > 0 && !menuSeededRef.current && auth.currentUser) {
           menuSeededRef.current = true;
           void Promise.all(
-            SEED_SOUTH_INDIAN_MENU.map((seedItem) =>
+            missingSeeds.map((seedItem) =>
               setDoc(doc(db, 'menu', seedItem.id), buildFirestoreMenuDoc(seedItem)).catch(() => {})
             )
           );
         }
 
-        setMenu(items.length > 0 ? items : SEED_SOUTH_INDIAN_MENU);
+        const mergedMenu =
+          items.length > 0
+            ? [...items, ...SEED_SOUTH_INDIAN_MENU.filter((s) => !docIds.has(s.id))]
+            : SEED_SOUTH_INDIAN_MENU;
+        setMenu(mergedMenu);
         setSyncError(null);
       },
       (error) => {

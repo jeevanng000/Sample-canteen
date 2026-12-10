@@ -428,6 +428,278 @@ export const SEED_SOUTH_INDIAN_MENU: MenuItem[] = [
        <ellipse cx="168" cy="116" rx="5" ry="2.5" fill="#d97706"/>`
     ),
   },
+  {
+    id: 'item_idli_chutney',
+    name: 'Idli with Sambar & Coconut Chutney (3 Pcs)',
+    price: 35,
+    category: 'Dosa & Idli',
+    isVeg: true,
+    dietaryBadge: 'Vegan',
+    prepTimeMinutes: 5,
+    available: true,
+    inventoryCount: 25,
+    description:
+      'Three fluffy steamed rice-lentil idlis served piping hot with drumstick sambar and fresh ground coconut chutney.',
+    photo: makeSquareDishPhotoUri(
+      '#065f46',
+      '#022c22',
+      '#34d399',
+      '#ecfdf5',
+      `<circle cx="118" cy="100" r="22" fill="#ffffff" stroke="#cbd5e1" stroke-width="3"/>
+       <circle cx="118" cy="100" r="16" fill="#ea580c"/>
+       <circle cx="202" cy="100" r="22" fill="#ffffff" stroke="#cbd5e1" stroke-width="3"/>
+       <circle cx="202" cy="100" r="16" fill="#f8fafc"/>
+       <circle cx="128" cy="172" r="32" fill="#ffffff" stroke="#e2e8f0" stroke-width="3"/>
+       <circle cx="192" cy="172" r="32" fill="#ffffff" stroke="#e2e8f0" stroke-width="3"/>
+       <circle cx="160" cy="152" r="34" fill="#f8fafc" stroke="#cbd5e1" stroke-width="3"/>`
+    ),
+  },
+  {
+    id: 'item_steamed_rice_sambar',
+    name: 'Steamed Rice with Dal & Sambar',
+    price: 50,
+    category: 'Rice & Meals',
+    isVeg: true,
+    dietaryBadge: 'High Protein',
+    prepTimeMinutes: 6,
+    available: true,
+    inventoryCount: 22,
+    description:
+      'Wholesome campus lunch plate of fluffy steamed white rice served with tempered yellow toor dal, vegetable sambar, and papad.',
+    photo: makeSquareDishPhotoUri(
+      '#1e3a8a',
+      '#0f172a',
+      '#38bdf8',
+      '#f0f9ff',
+      `<circle cx="114" cy="102" r="22" fill="#ffffff" stroke="#cbd5e1" stroke-width="3"/>
+       <circle cx="114" cy="102" r="16" fill="#facc15"/>
+       <circle cx="206" cy="102" r="22" fill="#ffffff" stroke="#cbd5e1" stroke-width="3"/>
+       <circle cx="206" cy="102" r="16" fill="#ea580c"/>
+       <circle cx="160" cy="172" r="54" fill="#ffffff" stroke="#e2e8f0" stroke-width="4"/>
+       <circle cx="160" cy="172" r="22" fill="#f59e0b" opacity="0.75"/>`
+    ),
+  },
+  {
+    id: 'item_campus_veg_biryani',
+    name: 'Veg Biryani with Onion Raita',
+    price: 75,
+    category: 'Rice & Meals',
+    isVeg: true,
+    dietaryBadge: 'Spicy',
+    prepTimeMinutes: 8,
+    available: true,
+    inventoryCount: 20,
+    description:
+      'Fragrant basmati rice layered with spiced garden vegetables, mint, and caramelized onions, served with chilled cucumber-onion raita.',
+    photo: makeSquareDishPhotoUri(
+      '#7c2d12',
+      '#431407',
+      '#fb923c',
+      '#ffedd5',
+      `<circle cx="214" cy="102" r="22" fill="#ffffff" stroke="#cbd5e1" stroke-width="3"/>
+       <circle cx="214" cy="102" r="16" fill="#f8fafc"/>
+       <ellipse cx="152" cy="168" rx="66" ry="52" fill="#d97706" stroke="#9a3412" stroke-width="4"/>
+       <circle cx="136" cy="156" r="6" fill="#16a34a"/>
+       <circle cx="164" cy="152" r="6" fill="#dc2626"/>
+       <circle cx="150" cy="176" r="6" fill="#16a34a"/>`
+    ),
+  },
+  {
+    id: 'item_veg_fried_rice',
+    name: 'Vegetable Fried Rice',
+    price: 65,
+    category: 'Rice & Meals',
+    isVeg: true,
+    dietaryBadge: 'Vegan',
+    prepTimeMinutes: 7,
+    available: true,
+    inventoryCount: 18,
+    description:
+      'Wok-tossed Indo-Chinese rice with crunchy carrots, French beans, spring onions, capsicum, and white pepper.',
+    photo: makeSquareDishPhotoUri(
+      '#14532d',
+      '#052e16',
+      '#4ade80',
+      '#dcfce7',
+      `<circle cx="160" cy="164" r="58" fill="#fef9c3" stroke="#eab308" stroke-width="4"/>
+       <circle cx="140" cy="148" r="5" fill="#16a34a"/>
+       <circle cx="176" cy="152" r="5" fill="#ea580c"/>
+       <circle cx="152" cy="174" r="5" fill="#16a34a"/>
+       <circle cx="172" cy="176" r="5" fill="#dc2626"/>`
+    ),
+  },
+  {
+    id: 'item_veg_hakka_noodles',
+    name: 'Vegetable Hakka Noodles',
+    price: 70,
+    category: 'Rice & Meals',
+    isVeg: true,
+    dietaryBadge: 'Spicy',
+    prepTimeMinutes: 8,
+    available: true,
+    inventoryCount: 18,
+    description:
+      'Street-style wok-tossed Hakka noodles with julienned cabbage, bell peppers, carrots, soy-garlic glaze, and chilli vinegar.',
+    photo: makeSquareDishPhotoUri(
+      '#881337',
+      '#4c0519',
+      '#fb7185',
+      '#ffe4e6',
+      `<circle cx="160" cy="164" r="58" fill="#fde68a" stroke="#d97706" stroke-width="4"/>
+       <path d="M120 152 Q160 132 200 156" fill="none" stroke="#b45309" stroke-width="5" stroke-linecap="round"/>
+       <path d="M118 168 Q160 188 202 164" fill="none" stroke="#d97706" stroke-width="5" stroke-linecap="round"/>
+       <path d="M126 182 Q160 162 194 182" fill="none" stroke="#92400e" stroke-width="5" stroke-linecap="round"/>`
+    ),
+  },
+  {
+    id: 'item_crispy_samosa',
+    name: 'Crispy Punjabi Samosa (2 Pcs)',
+    price: 25,
+    category: 'Snacks & Vada',
+    isVeg: true,
+    dietaryBadge: 'Vegan',
+    prepTimeMinutes: 4,
+    available: true,
+    inventoryCount: 30,
+    description:
+      'Golden flaky pastry triangles stuffed with spiced mashed potatoes and green peas, served with mint & sweet tamarind chutneys.',
+    photo: makeSquareDishPhotoUri(
+      '#92400e',
+      '#451a03',
+      '#f59e0b',
+      '#fef3c7',
+      `<polygon points="124,116 88,194 162,194" fill="#d97706" stroke="#fef08a" stroke-width="3"/>
+       <polygon points="196,120 158,198 232,198" fill="#b45309" stroke="#fef08a" stroke-width="3"/>`
+    ),
+  },
+  {
+    id: 'item_veg_cheese_sandwich',
+    name: 'Toasted Veg & Cheese Sandwich',
+    price: 50,
+    category: 'Snacks & Vada',
+    isVeg: true,
+    dietaryBadge: 'High Protein',
+    prepTimeMinutes: 6,
+    available: true,
+    inventoryCount: 16,
+    description:
+      'Buttered bread toasted crisp on the panini grill with melted cheddar cheese, cucumber, tomato, potato slices, and green mint chutney.',
+    photo: makeSquareDishPhotoUri(
+      '#1e40af',
+      '#172554',
+      '#60a5fa',
+      '#eff6ff',
+      `<polygon points="104,126 206,126 104,204" fill="#f59e0b" stroke="#fef08a" stroke-width="3"/>
+       <polygon points="216,134 216,210 116,210" fill="#d97706" stroke="#fde047" stroke-width="3"/>`
+    ),
+  },
+  {
+    id: 'item_veggie_burger',
+    name: 'Campus Crispy Veggie Burger',
+    price: 65,
+    category: 'Snacks & Vada',
+    isVeg: true,
+    dietaryBadge: 'High Protein',
+    prepTimeMinutes: 7,
+    available: true,
+    inventoryCount: 14,
+    description:
+      'Toasted sesame bun layered with a crunchy vegetable & corn patty, cheese slice, fresh lettuce, onion rings, and tangy burger mayo.',
+    photo: makeSquareDishPhotoUri(
+      '#7f1d1d',
+      '#450a0a',
+      '#f87171',
+      '#fef2f2',
+      `<path d="M110 152 Q160 104 210 152 Z" fill="#d97706" stroke="#fef08a" stroke-width="3"/>
+       <rect x="108" y="154" width="104" height="12" rx="6" fill="#16a34a"/>
+       <rect x="110" y="166" width="100" height="16" rx="7" fill="#78350f"/>
+       <rect x="114" y="182" width="92" height="16" rx="8" fill="#b45309"/>`
+    ),
+  },
+  {
+    id: 'item_packaged_snacks',
+    name: 'Chips, Biscuits & Chocolates Combo Pack',
+    price: 30,
+    category: 'Snacks & Vada',
+    isVeg: true,
+    dietaryBadge: 'Vegan',
+    prepTimeMinutes: 2,
+    available: true,
+    inventoryCount: 40,
+    description:
+      'Quick grab-and-go campus counter snack pack with salted potato wafers, cream biscuits, and a milk chocolate bar.',
+    photo: makeSquareDishPhotoUri(
+      '#312e81',
+      '#1e1b4b',
+      '#818cf8',
+      '#eef2ff',
+      `<rect x="108" y="114" width="54" height="82" rx="10" fill="#ef4444" stroke="#fef08a" stroke-width="3"/>
+       <rect x="166" y="128" width="48" height="68" rx="8" fill="#78350f" stroke="#fde68a" stroke-width="3"/>`
+    ),
+  },
+  {
+    id: 'item_masala_chai',
+    name: 'Kadak Ginger Masala Chai',
+    price: 15,
+    category: 'Beverages',
+    isVeg: true,
+    dietaryBadge: 'High Protein',
+    prepTimeMinutes: 3,
+    available: true,
+    inventoryCount: 45,
+    description:
+      'Freshly boiled Assam tea infused with crushed ginger, green cardamom, and cloves, served piping hot.',
+    photo: makeSquareDishPhotoUri(
+      '#78350f',
+      '#451a03',
+      '#f59e0b',
+      '#fef3c7',
+      `<rect x="128" y="116" width="64" height="78" rx="12" fill="#d97706" stroke="#fef3c7" stroke-width="4"/>
+       <ellipse cx="160" cy="118" rx="30" ry="10" fill="#fde68a"/>`
+    ),
+  },
+  {
+    id: 'item_watermelon_juice',
+    name: 'Fresh Chilled Watermelon Juice',
+    price: 30,
+    category: 'Beverages',
+    isVeg: true,
+    dietaryBadge: 'Vegan',
+    prepTimeMinutes: 4,
+    available: true,
+    inventoryCount: 25,
+    description:
+      '100% fresh-pressed chilled watermelon juice with a hint of black salt and fresh mint leaves — no added preservatives.',
+    photo: makeSquareDishPhotoUri(
+      '#881337',
+      '#4c0519',
+      '#fb7185',
+      '#ffe4e6',
+      `<rect x="128" y="108" width="64" height="88" rx="12" fill="#e11d48" stroke="#ffffff" stroke-width="3.5"/>
+       <circle cx="176" cy="112" r="14" fill="#16a34a"/>`
+    ),
+  },
+  {
+    id: 'item_bottled_soft_drink',
+    name: 'Chilled Bottled Soft Drink (250ml)',
+    price: 25,
+    category: 'Beverages',
+    isVeg: true,
+    dietaryBadge: 'Vegan',
+    prepTimeMinutes: 1,
+    available: true,
+    inventoryCount: 35,
+    description:
+      'Ice-cold bottled fizzy campus soft drink & sparkling lime refresher straight from the counter cooler.',
+    photo: makeSquareDishPhotoUri(
+      '#0f172a',
+      '#020617',
+      '#38bdf8',
+      '#e0f2fe',
+      `<rect x="138" y="102" width="44" height="96" rx="14" fill="#0284c7" stroke="#bae6fd" stroke-width="3.5"/>
+       <rect x="148" y="88" width="24" height="16" rx="4" fill="#ef4444"/>`
+    ),
+  },
 ];
 
 export const LAST_7_DAYS_SALES_SEED = [
