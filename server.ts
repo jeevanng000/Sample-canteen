@@ -1,8 +1,9 @@
 import 'dotenv/config';
 import express from 'express';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { handleCanteenApiRequest } from './src/server/canteenServerPlugin';
+import { handleCanteenApiRequest } from './src/server/canteenServerPlugin.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -19,7 +20,19 @@ app.use(async (req, res, next) => {
 
 const distPath = path.join(__dirname, 'dist');
 app.use(express.static(distPath));
-app.get('*', (_req, res) => {
+
+// Standalone portal paths (/kitchen, /admin, …) must serve the SPA shell, same
+// as the Vite dev server does, so deep links work in production too.
+const PORTAL_PATHS = new Set([
+  '/kitchen', '/admin', '/order', '/customer', '/menu', '/orders', '/profile',
+  '/payments', '/payment',
+]);
+app.get('*', (req, res) => {
+  const clean = (req.path || '/').toLowerCase().replace(/\/$/, '') || '/';
+  if (!PORTAL_PATHS.has(clean) && !fs.existsSync(path.join(distPath, 'index.html'))) {
+    res.status(503).send('Build not found — run `npm run build` first.');
+    return;
+  }
   res.sendFile(path.join(distPath, 'index.html'));
 });
 

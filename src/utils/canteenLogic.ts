@@ -26,6 +26,7 @@ export interface MenuItem {
   description: string;
   prepTimeMinutes: number;
   available: boolean;
+  /** Optional stock count; the app falls back to a default when absent. */
   inventoryCount?: number;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -91,11 +92,12 @@ export interface CanteenOrder {
   refundId?: string;
   refundReason?: string;
   maxPrepTimeMinutes: number;
-  readyAtMs?: number;
+  // Optional post-order rating (Order Feedback modal)
   feedbackRating?: number;
   feedbackTags?: string[];
   feedbackComment?: string;
   feedbackSubmittedAtMs?: number;
+  readyAtMs?: number;
   createdAtMs: number;
   updatedAtMs: number;
 }
@@ -175,6 +177,58 @@ export function isValidCollegeEmail(email: string): boolean {
     domain.includes('iit') ||
     domain.includes('nit')
   );
+}
+
+/**
+ * Maps Firebase Authentication error codes to friendly, actionable messages.
+ * Keeping this pure makes it unit-testable and keeps the Auth screen free of
+ * raw Firebase error strings (e.g. "Firebase: Error (auth/operation-not-allowed).").
+ */
+export function describeFirebaseAuthError(error: unknown): string {
+  let rawCode = '';
+  let rawMessage = '';
+  if (typeof error === 'string') {
+    rawCode = error;
+  } else if (error && typeof error === 'object') {
+    const candidate = error as { code?: unknown; message?: unknown };
+    rawCode = typeof candidate.code === 'string' ? candidate.code : '';
+    rawMessage = typeof candidate.message === 'string' ? candidate.message : '';
+  }
+  const normalized = rawCode.trim().toLowerCase();
+  switch (normalized) {
+    case 'auth/operation-not-allowed':
+      return 'Email & password sign-in is not enabled for this app yet. In the Firebase Console open Authentication → Sign-in method and enable “Email/Password”, then reload this page.';
+    case 'auth/unauthorized-domain':
+      return 'This website’s domain is not authorized. In the Firebase Console open Authentication → Settings → Authorized domains, add it, then reload.';
+    case 'auth/invalid-email':
+      return 'That does not look like a valid email address. Please check and try again.';
+    case 'auth/missing-password':
+      return 'Please enter your password.';
+    case 'auth/weak-password':
+      return 'Please choose a stronger password (at least 6 characters).';
+    case 'auth/email-already-in-use':
+      return 'An account already exists for this email. Switch to “Log In” instead.';
+    case 'auth/wrong-password':
+    case 'auth/invalid-credential':
+    case 'auth/user-not-found':
+    case 'auth/user-mismatch':
+      return 'Incorrect email or password. Please try again.';
+    case 'auth/too-many-requests':
+      return 'Too many attempts. Please wait a minute and try again.';
+    case 'auth/network-request-failed':
+      return 'Network error — check your connection and try again.';
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return 'Google sign-in was cancelled before it finished.';
+    case 'auth/popup-blocked':
+      return 'Your browser blocked the Google sign-in popup. Allow popups for this site and try again.';
+    case 'auth/requires-recent-login':
+      return 'For security, please sign in again to continue.';
+    case '':
+      return rawMessage.trim() || 'Something went wrong signing in. Please try again.';
+    default:
+      return rawMessage.trim() || `Sign-in failed (${normalized}). Please try again.`;
+  }
 }
 
 export function getTodayDateStr(now: Date = new Date()): string {
@@ -369,24 +423,26 @@ export function computeAuthoritativeOrderSnapshot(
   const skippedSoldOutNames: string[] = [];
 
   for (const [itemId, rawQty] of Object.entries(cartQuantities)) {
-    const requestedQty = Math.max(0, Math.floor(Number(rawQty) || 0));
-    if (requestedQty <= 0) continue;
+    const qty = Math.min(9, Math.max(0, Math.floor(Number(rawQty) || 0)));
+    if (qty <= 0) continue;
     const menuItem = menuById.get(itemId);
     if (!menuItem) continue;
-    const maxOrderable = getMaxOrderableQuantity(menuItem);
-    if (!menuItem.available || maxOrderable <= 0) {
+    if (!menuItem.available) {
       skippedSoldOutNames.push(menuItem.name);
       continue;
     }
-    const qty = Math.min(maxOrderable, requestedQty);
-    if (qty <= 0) continue;
     items.push({
       itemId: menuItem.id,
-      name: menuItem.name,
-      price: Number(menuItem.price),
+      // Snapshot values are clamped to the same bounds the security rules
+      // enforce, so a malformed menu doc can never block a real order.
+      name: String(menuItem.name).slice(0, 160),
+      price: Math.min(5000, Math.max(1, Math.round(Number(menuItem.price) || 0))),
       quantity: qty,
       isVeg: Boolean(menuItem.isVeg),
-      prepTimeMinutes: Math.max(1, Number(menuItem.prepTimeMinutes) || 10),
+      prepTimeMinutes: Math.min(
+        120,
+        Math.max(1, Math.round(Number(menuItem.prepTimeMinutes) || 10))
+      ),
     });
   }
 
@@ -395,9 +451,13 @@ export function computeAuthoritativeOrderSnapshot(
     (max, item) => Math.max(max, item.prepTimeMinutes),
     0
   );
+  // Discount is capped by the subtotal, the configured quiet-slot ceiling (500)
+  // and a ₹1 floor on the payable total — exactly what the rules validate.
   const safeDiscount =
-    subtotal > 0 ? Math.min(subtotal - 1, Math.max(0, Number(serverDiscount) || 0)) : 0;
-  const totalAmount = Math.max(0, subtotal - safeDiscount);
+    subtotal > 1
+      ? Math.min(subtotal - 1, 500, Math.max(0, Number(serverDiscount) || 0))
+      : 0;
+  const totalAmount = subtotal - safeDiscount;
 
   return {
     items,
@@ -705,15 +765,20 @@ export function isStudentOnlyMode(search: string = '', hash: string = ''): boole
 
 /**
  * Builds the public shareable Student-Only URL for the classroom QR code.
- * Dynamically derives the origin from the runtime host and converts private `ais-dev-*`
- * preview hosts to their public `ais-pre-*` counterpart without hardcoding container URLs.
+ * Automatically converts `localhost`, `127.0.0.1`, and private `ais-dev-*` preview hosts
+ * to the public `ais-pre-*` Shared App URL so every student in class can scan and open it on their phone.
  */
-export function buildStudentOnlyClassroomUrl(origin?: string): string {
-  const runtimeOrigin =
-    typeof window !== 'undefined' && window.location?.origin
-      ? window.location.origin
-      : 'http://localhost:3000';
-  const rawOrigin = (origin || runtimeOrigin).trim().replace(/\/+$/, '') || runtimeOrigin;
+export function buildStudentOnlyClassroomUrl(origin: string): string {
+  const fallbackSharedOrigin =
+    'https://ais-pre-fhyiowbxmdbhjsxaduccsa-763214530749.asia-northeast1.run.app';
+  const rawOrigin = (origin || fallbackSharedOrigin).trim().replace(/\/+$/, '');
+  if (
+    !rawOrigin ||
+    rawOrigin.includes('localhost') ||
+    rawOrigin.includes('127.0.0.1')
+  ) {
+    return `${fallbackSharedOrigin}/?studentOnly=1`;
+  }
   const publicOrigin = rawOrigin.replace('://ais-dev-', '://ais-pre-');
   return `${publicOrigin}/?studentOnly=1`;
 }
@@ -1133,7 +1198,6 @@ export interface AccountRecord {
   fullName: string;
   studentStaffId: string;
   role: UserRole;
-  accessPassword?: string;
 }
 
 export interface CustomerDetailSummary {
@@ -1237,26 +1301,14 @@ export function buildCustomerDirectoryDetails(
 
 /**
  * 3-IN-1 PROTOTYPE CONFIGURATION:
- * Resolves whether the unified 3-Website Prototype Dock is enabled.
- * Set `VITE_SEPARATE_PORTALS=true` in `.env` or production environment variables
- * to deploy the 3 websites as strictly isolated standalone applications.
+ * Keeping `PROTOTYPE_UNIFIED_MODE = true` surfaces the unified 3-Website Prototype Dock
+ * so evaluators can switch between Student Ordering (/), Kitchen KDS (/?portal=kitchen),
+ * and Admin & Payment Console (/?portal=admin) inside one shell.
+ * Set `PROTOTYPE_UNIFIED_MODE = false` in production to deploy the 3 websites as
+ * strictly isolated standalone applications (the dock disappears; each portal is
+ * reached through its own URL only).
  */
-export function resolvePrototypeUnifiedMode(separatePortalsEnv?: string | boolean): boolean {
-  const normalized = String(separatePortalsEnv ?? '')
-    .trim()
-    .toLowerCase();
-  return normalized !== 'true' && normalized !== '1';
-}
-
-const viteSeparatePortalsEnv =
-  typeof import.meta !== 'undefined' &&
-  typeof (import.meta as { env?: Record<string, string | undefined> }).env === 'object'
-    ? (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_SEPARATE_PORTALS
-    : typeof process !== 'undefined' && process.env
-      ? process.env.VITE_SEPARATE_PORTALS
-      : undefined;
-
-export const PROTOTYPE_UNIFIED_MODE: boolean = resolvePrototypeUnifiedMode(viteSeparatePortalsEnv);
+export const PROTOTYPE_UNIFIED_MODE = true;
 
 export interface PrototypePortalMeta {
   id: CanteenPortal;
@@ -1596,11 +1648,10 @@ export function buildOrderReadyPushPayload(
   };
 }
 
-/**
- * Deterministically merges local and remote cross-phone orders by ID,
- * keeping the most recently updated state (`updatedAtMs`) and excluding
- * any orders created at or before `clearedAtMs`.
- */
+// ---------------------------------------------------------------------------
+// Ported from main: inventory, payment terms, order feedback, skeletons & merge
+// ---------------------------------------------------------------------------
+
 export function mergeSyncedOrders(
   localOrders: CanteenOrder[],
   remoteOrders: CanteenOrder[],
@@ -1632,10 +1683,6 @@ export function mergeSyncedOrders(
   return Array.from(map.values()).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
 }
 
-/**
- * Computes active slot booking counts across all non-cancelled, non-rejected orders
- * so slot capacity stays synchronized across all phones.
- */
 export function computeSlotBookingsFromOrders(
   orders: Pick<CanteenOrder, 'slotId' | 'status'>[]
 ): Record<string, number> {
@@ -1673,10 +1720,6 @@ export interface MenuItemInventoryStatus {
   warningLabel: string | null;
 }
 
-/**
- * Resolves the current unit inventory count for a menu item.
- * If an item is marked unavailable (`available: false`), its active inventory count is 0.
- */
 export function resolveMenuItemInventoryCount(
   item: Pick<MenuItem, 'id' | 'available' | 'inventoryCount'>
 ): number {
@@ -1688,10 +1731,6 @@ export function resolveMenuItemInventoryCount(
   return typeof fallback === 'number' ? Math.max(1, fallback) : 12;
 }
 
-/**
- * Evaluates whether a menu item's inventory count falls below 5 units
- * (`threshold = 5`) and returns structured warning metadata for KitchenQueueView.
- */
 export function evaluateMenuItemInventory(
   item: Pick<MenuItem, 'id' | 'available' | 'inventoryCount'>,
   threshold: number = LOW_INVENTORY_THRESHOLD
@@ -1721,11 +1760,6 @@ export function evaluateMenuItemInventory(
 
 export const MAX_ORDERABLE_QTY_PER_ITEM = 9;
 
-/**
- * Returns the maximum units a student can add to their cart for a given menu item,
- * synced with live kitchen inventory (`Math.min(9, inventoryCount)`).
- * For example, if 4 units are in stock, the student can only add up to 4 to their cart.
- */
 export function getMaxOrderableQuantity(
   item: Pick<MenuItem, 'id' | 'available' | 'inventoryCount'>
 ): number {
@@ -1734,11 +1768,6 @@ export function getMaxOrderableQuantity(
   return Math.max(0, Math.min(MAX_ORDERABLE_QTY_PER_ITEM, availableStock));
 }
 
-/**
- * Synchronizes a student's cart against the live menu inventory:
- * - Removes items that are unavailable or have 0 stock
- * - Clamps any item quantity down to `getMaxOrderableQuantity(item)` when stock drops
- */
 export function clampCartToMenuInventory(
   cart: Record<string, number>,
   menu: MenuItem[]
@@ -1769,16 +1798,9 @@ export function clampCartToMenuInventory(
     nextCart[itemId] = clampedQty;
   }
 
-  return {
-    nextCart: changed ? nextCart : cart,
-    changed,
-  };
+  return { nextCart, changed };
 }
 
-/**
- * Deducts ordered item quantities from the menu's live inventory counts.
- * Automatically marks an item `available: false` if its remaining stock reaches 0.
- */
 export function deductOrderItemsFromMenuInventory(
   menu: MenuItem[],
   orderedItems: Pick<OrderItemSnapshot, 'itemId' | 'quantity'>[]
@@ -1812,6 +1834,16 @@ export type PaymentTermsCategory =
   | 'cancellation_refunds'
   | 'pickup_noshow'
   | 'gst_pricing';
+
+export interface PaymentTermsSection {
+  id: string;
+  sectionNumber: string;
+  category: Exclude<PaymentTermsCategory, 'all'>;
+  categoryLabel: string;
+  title: string;
+  summaryBadge: string;
+  clauses: string[];
+}
 
 export interface PaymentTermsSection {
   id: string;
@@ -1943,9 +1975,6 @@ export const PAYMENT_TERMS_AND_CONDITIONS: PaymentTermsSection[] = [
   },
 ];
 
-/**
- * Filters Payment Terms & Conditions sections by category and optional search query.
- */
 export function filterPaymentTermsSections(
   category: PaymentTermsCategory = 'all',
   searchQuery: string = ''
@@ -1983,10 +2012,6 @@ export const ORDER_RATING_LABELS: Record<number, string> = {
   5: 'Loved It · 5-Star Campus Meal! (5/5)',
 };
 
-/**
- * Determines whether a customer can rate an order experience.
- * Orders become eligible for rating once they move to 'ready' (or 'collected').
- */
 export function canRateOrderExperience(
   order: Pick<CanteenOrder, 'status'> | null | undefined
 ): boolean {
@@ -1994,10 +2019,6 @@ export function canRateOrderExperience(
   return order.status === 'ready' || order.status === 'collected';
 }
 
-/**
- * Determines whether the feedback modal should automatically prompt when an order's
- * status transitions into 'ready'.
- */
 export function shouldPromptOrderFeedbackOnReady(
   previousStatus: OrderStatus | undefined,
   nextOrder: Pick<CanteenOrder, 'status' | 'feedbackRating'>
@@ -2017,9 +2038,6 @@ export interface OrderFeedbackValidationResult {
   sanitizedComment: string;
 }
 
-/**
- * Validates and sanitizes customer order feedback before saving.
- */
 export function validateOrderFeedbackInput(
   rating: number,
   tags: string[] = [],
@@ -2056,18 +2074,12 @@ export function validateOrderFeedbackInput(
   };
 }
 
-/**
- * SKELETON LOADER CONFIGURATION & STATE RESOLUTION:
- * Determines when KitchenQueueView and CustomerOrdersView should render their
- * high-craft `.mac-glass` shimmer skeleton loaders (during initial order hydration,
- * manual cross-phone sync, or when `?skeleton=1` preview is active).
- */
 export const SKELETON_CARD_COUNTS = {
   customerSummaryMetrics: 4,
   customerOrders: 2,
   kitchenTickets: 2,
   kitchenInventoryItems: 6,
-} as const;
+}
 
 export function shouldShowOrdersSkeleton(params: {
   ordersLoading: boolean;

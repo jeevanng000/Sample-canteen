@@ -3,8 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { Suspense, lazy, useEffect, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   BellRing,
   ChefHat,
   ClipboardList,
@@ -32,17 +33,15 @@ import {
 } from './utils/canteenLogic';
 import { AuthScreen } from './components/AuthScreen';
 import { CustomerMenuView } from './components/CustomerMenuView';
+import { CustomerOrdersView } from './components/CustomerOrdersView';
+import { CustomerProfileView } from './components/CustomerProfileView';
 import { FirebaseGuideModal } from './components/FirebaseGuideModal';
-import { ClassroomQrModal } from './components/ClassroomQrModal';
-import { LiveOrderBottomTracker } from './components/LiveOrderBottomTracker';
 import { OrderFeedbackModal } from './components/OrderFeedbackModal';
 
-const CustomerOrdersView = lazy(() =>
-  import('./components/CustomerOrdersView').then((m) => ({ default: m.CustomerOrdersView }))
-);
-const CustomerProfileView = lazy(() =>
-  import('./components/CustomerProfileView').then((m) => ({ default: m.CustomerProfileView }))
-);
+import { ClassroomQrModal } from './components/ClassroomQrModal';
+import { LiveOrderBottomTracker } from './components/LiveOrderBottomTracker';
+
+// Code-split the heavy kitchen/admin portals so the student ordering app loads fast.
 const KitchenQueueView = lazy(() =>
   import('./components/KitchenQueueView').then((m) => ({ default: m.KitchenQueueView }))
 );
@@ -208,6 +207,90 @@ export const ThemeModeControl: React.FC = () => {
 };
 
 /**
+ * Realtime sync health indicator — tells users at a glance whether this
+ * device is connected to the shared Firebase data (orders visible everywhere)
+ * or running an isolated demo session.
+ */
+export const SyncStatusPill: React.FC = () => {
+  const { syncStatus, syncMessage } = useCanteen();
+  if (syncStatus === 'signed-out') return null;
+  const config =
+    syncStatus === 'live'
+      ? {
+          dot: 'bg-emerald-500',
+          text: 'Live',
+          title: 'Orders sync in real time across every signed-in device.',
+        }
+      : syncStatus === 'error'
+        ? {
+            dot: 'bg-amber-500 animate-pulse',
+            text: 'Sync issue',
+            title: syncMessage || 'Live sync encountered an error — reload to retry.',
+          }
+        : {
+            dot: 'bg-slate-400',
+            text: 'Demo · this device',
+            title: syncMessage || 'Demo mode — data stays on this device.',
+          };
+  return (
+    <span
+      title={config.title}
+      className="inline-flex min-h-[28px] items-center gap-1.5 rounded-full border border-slate-200 bg-white/80 px-2.5 text-[11px] font-semibold text-slate-600"
+    >
+      <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${config.dot}`} />
+      <span className="hidden whitespace-nowrap sm:inline">{config.text}</span>
+    </span>
+  );
+};
+
+/**
+ * Global, dismissible warning shown when a signed-in device loses its realtime
+ * connection to the shared canteen data. Without it, users would silently see a
+ * frozen queue and assume orders are not reaching the kitchen.
+ */
+export const SyncErrorBanner: React.FC = () => {
+  const { syncStatus, syncMessage } = useCanteen();
+  const [dismissed, setDismissed] = useState(false);
+
+  useEffect(() => {
+    if (syncStatus !== 'error') setDismissed(false);
+  }, [syncStatus]);
+
+  if (syncStatus !== 'error' || dismissed) return null;
+
+  return (
+    <div
+      role="status"
+      className="mx-auto mb-3 flex max-w-7xl items-start gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950"
+    >
+      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+      <div className="flex-1">
+        <p className="font-bold">Live sync is interrupted on this device</p>
+        <p className="mt-0.5 leading-relaxed">
+          {syncMessage ||
+            'Orders may not reach the kitchen. Check your connection, then reload this page.'}{' '}
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="font-bold underline underline-offset-2 cursor-pointer"
+          >
+            Reload
+          </button>
+        </p>
+      </div>
+      <button
+        type="button"
+        onClick={() => setDismissed(true)}
+        aria-label="Dismiss sync warning"
+        className="rounded-lg p-1 text-amber-700 hover:bg-amber-100 cursor-pointer"
+      >
+        <X className="h-3.5 w-3.5" />
+      </button>
+    </div>
+  );
+};
+
+/**
  * WEBSITE 1: Student & Faculty Ordering Website (/ or /order)
  */
 const StudentOrderingWebsite: React.FC<{
@@ -223,15 +306,7 @@ const StudentOrderingWebsite: React.FC<{
   isStudentOnlyPreview,
   onExitStudentOnlyPreview,
 }) => {
-  const {
-    myOrders,
-    readyBannerOrder,
-    dismissReadyBanner,
-    feedbackPromptOrder,
-    openOrderFeedbackModal,
-    closeOrderFeedbackModal,
-    submitOrderFeedback,
-  } = useCanteen();
+  const { myOrders, readyBannerOrder, dismissReadyBanner } = useCanteen();
   const [customerTab, setCustomerTab] = useState<CustomerTab>(() => {
     if (typeof window !== 'undefined') {
       const h = window.location.hash.replace(/^#\/?/, '').toLowerCase();
@@ -326,6 +401,7 @@ const StudentOrderingWebsite: React.FC<{
               <span>Exit Student-Only Preview</span>
             </button>
           )}
+          <SyncStatusPill />
           <ThemeModeControl />
           {!isUrlStudentOnly && (
             <button
@@ -374,13 +450,6 @@ const StudentOrderingWebsite: React.FC<{
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={() => openOrderFeedbackModal(readyBannerOrder)}
-                className="mac-pill-inactive min-h-[34px] rounded-xl px-2.5 py-1 text-xs font-bold text-amber-700 cursor-pointer whitespace-nowrap"
-              >
-                Rate ★
-              </button>
-              <button
-                type="button"
                 onClick={() => selectTab('orders')}
                 className="mac-pill-active min-h-[34px] rounded-xl px-3 py-1 text-xs font-bold cursor-pointer whitespace-nowrap"
               >
@@ -405,35 +474,20 @@ const StudentOrderingWebsite: React.FC<{
       {/* Main Content Container */}
       <main className="mx-auto max-w-7xl px-4 pt-4 sm:px-6 lg:px-8">
         <div key={customerTab} className="animate-view-enter">
-          <Suspense
-            fallback={
-              <div className="mac-glass-card rounded-3xl p-8 text-center text-xs font-semibold text-slate-500">
-                Loading campus view...
-              </div>
-            }
-          >
-            {customerTab === 'menu' && (
-              <CustomerMenuView onOrderPlaced={() => selectTab('orders')} />
-            )}
-            {customerTab === 'orders' && (
-              <CustomerOrdersView onNavigateToMenu={() => selectTab('menu')} />
-            )}
-            {customerTab === 'profile' && (
-              <CustomerProfileView
-                onOpenGuide={onOpenGuide}
-                onNavigateToMenu={() => selectTab('menu')}
-              />
-            )}
-          </Suspense>
+          {customerTab === 'menu' && (
+            <CustomerMenuView onOrderPlaced={() => selectTab('orders')} />
+          )}
+          {customerTab === 'orders' && (
+            <CustomerOrdersView onNavigateToMenu={() => selectTab('menu')} />
+          )}
+          {customerTab === 'profile' && (
+            <CustomerProfileView
+              onOpenGuide={onOpenGuide}
+              onNavigateToMenu={() => selectTab('menu')}
+            />
+          )}
         </div>
       </main>
-
-      {/* Customer Order Experience Feedback Modal (Auto-triggered on 'ready' transition or manual 'Rate Order Experience') */}
-      <OrderFeedbackModal
-        order={feedbackPromptOrder}
-        onClose={closeOrderFeedbackModal}
-        onSubmitFeedback={submitOrderFeedback}
-      />
 
       {/* Fixed Bottom Navigation Bar — Strictly 3 Customer Tabs (Menu, Orders, Profile) */}
       <nav
@@ -506,6 +560,7 @@ const KitchenPortalWebsite: React.FC<{ onOpenGuide: () => void }> = ({ onOpenGui
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          <SyncStatusPill />
           <ThemeModeControl />
           <button
             type="button"
@@ -526,15 +581,7 @@ const KitchenPortalWebsite: React.FC<{ onOpenGuide: () => void }> = ({ onOpenGui
       </header>
 
       <main className="animate-view-enter mx-auto max-w-7xl px-4 pt-5 sm:px-6 lg:px-8">
-        <Suspense
-          fallback={
-            <div className="mac-glass-card rounded-3xl p-8 text-center text-xs font-semibold text-slate-500">
-              Loading Kitchen KDS...
-            </div>
-          }
-        >
-          <KitchenQueueView />
-        </Suspense>
+        <KitchenQueueView />
       </main>
     </div>
   );
@@ -565,6 +612,7 @@ const AdminAndPaymentWebsite: React.FC<{ onOpenGuide: () => void }> = ({ onOpenG
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          <SyncStatusPill />
           <ThemeModeControl />
           <button
             type="button"
@@ -585,22 +633,21 @@ const AdminAndPaymentWebsite: React.FC<{ onOpenGuide: () => void }> = ({ onOpenG
       </header>
 
       <main className="animate-view-enter mx-auto max-w-7xl px-4 pt-5 sm:px-6 lg:px-8">
-        <Suspense
-          fallback={
-            <div className="mac-glass-card rounded-3xl p-8 text-center text-xs font-semibold text-slate-500">
-              Loading Admin &amp; Payment Console...
-            </div>
-          }
-        >
-          <AdminDashboardView />
-        </Suspense>
+        <AdminDashboardView />
       </main>
     </div>
   );
 };
 
 const MainShell: React.FC = () => {
-  const { activePortal, currentUser, navigateToPortal } = useCanteen();
+  const {
+    activePortal,
+    currentUser,
+    navigateToPortal,
+    feedbackPromptOrder,
+    closeOrderFeedbackModal,
+    submitOrderFeedback,
+  } = useCanteen();
   const [isGuideOpen, setIsGuideOpen] = useState(false);
   const [isClassQrOpen, setIsClassQrOpen] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -634,6 +681,16 @@ const MainShell: React.FC = () => {
   const studentOnlyLocked = isUrlStudentOnly || isStudentOnlyPreview;
   const effectivePortal: CanteenPortal = studentOnlyLocked ? 'order' : activePortal;
 
+  // Browser tab title follows the active portal (modern multi-portal UX).
+  useEffect(() => {
+    document.title =
+      effectivePortal === 'kitchen'
+        ? 'Saptien Kitchen · SAPTHAGIRI NPS UNIVERSITY'
+        : effectivePortal === 'admin'
+          ? 'Saptien Payment & Admin · SAPTHAGIRI NPS UNIVERSITY'
+          : 'Saptien · SAPTHAGIRI NPS UNIVERSITY';
+  }, [effectivePortal]);
+
   const isAuthorizedForCurrentWebsite =
     currentUser !== null && canUserAccessPortal(effectivePortal, currentUser.role);
 
@@ -650,21 +707,34 @@ const MainShell: React.FC = () => {
         hiddenInStudentOnlyMode={studentOnlyLocked}
         onOpenClassQr={() => setIsClassQrOpen(true)}
       />
-      {!isAuthorizedForCurrentWebsite ? (
-        <AuthScreen onOpenGuide={() => setIsGuideOpen(true)} />
-      ) : effectivePortal === 'kitchen' ? (
-        <KitchenPortalWebsite onOpenGuide={() => setIsGuideOpen(true)} />
-      ) : effectivePortal === 'admin' ? (
-        <AdminAndPaymentWebsite onOpenGuide={() => setIsGuideOpen(true)} />
-      ) : (
-        <StudentOrderingWebsite
-          onOpenGuide={() => setIsGuideOpen(true)}
-          onOpenClassQr={() => setIsClassQrOpen(true)}
-          isUrlStudentOnly={isUrlStudentOnly}
-          isStudentOnlyPreview={isStudentOnlyPreview}
-          onExitStudentOnlyPreview={() => setIsStudentOnlyPreview(false)}
-        />
-      )}
+      <SyncErrorBanner />
+      <Suspense
+        fallback={
+          <div className="flex min-h-[60vh] items-center justify-center">
+            <div
+              role="status"
+              aria-label="Loading"
+              className="h-8 w-8 animate-spin rounded-full border-2 border-slate-300 border-t-amber-500"
+            />
+          </div>
+        }
+      >
+        {!isAuthorizedForCurrentWebsite ? (
+          <AuthScreen onOpenGuide={() => setIsGuideOpen(true)} />
+        ) : effectivePortal === 'kitchen' ? (
+          <KitchenPortalWebsite onOpenGuide={() => setIsGuideOpen(true)} />
+        ) : effectivePortal === 'admin' ? (
+          <AdminAndPaymentWebsite onOpenGuide={() => setIsGuideOpen(true)} />
+        ) : (
+          <StudentOrderingWebsite
+            onOpenGuide={() => setIsGuideOpen(true)}
+            onOpenClassQr={() => setIsClassQrOpen(true)}
+            isUrlStudentOnly={isUrlStudentOnly}
+            isStudentOnlyPreview={isStudentOnlyPreview}
+            onExitStudentOnlyPreview={() => setIsStudentOnlyPreview(false)}
+          />
+        )}
+      </Suspense>
 
       <ClassroomQrModal
         isOpen={isClassQrOpen}
@@ -674,6 +744,13 @@ const MainShell: React.FC = () => {
       />
 
       <FirebaseGuideModal isOpen={isGuideOpen} onClose={() => setIsGuideOpen(false)} />
+
+      {/* Post-order rating modal (auto-prompted when an order turns 'ready') */}
+      <OrderFeedbackModal
+        order={feedbackPromptOrder}
+        onClose={closeOrderFeedbackModal}
+        onSubmitFeedback={submitOrderFeedback}
+      />
     </div>
   );
 };

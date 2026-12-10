@@ -2,6 +2,8 @@ import React, { createContext, useContext, useEffect, useMemo, useRef, useState 
 import {
   createUserWithEmailAndPassword,
   onAuthStateChanged,
+  sendEmailVerification,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
@@ -26,27 +28,24 @@ import {
   buildPortalRelativeUrl,
   calculateRushMeter,
   canUserAccessPortal,
-  clampCartToMenuInventory,
   computeAuthoritativeOrderSnapshot,
-  computeSlotBookingsFromOrders,
-  deductOrderItemsFromMenuInventory,
   DEFAULT_ADMIN_CREDENTIALS,
   DEFAULT_KITCHEN_CREDENTIALS,
-  DEFAULT_MENU_INVENTORY_COUNTS,
+  describeFirebaseAuthError,
+  validateOrderFeedbackInput,
+  clampCartToMenuInventory,
+  getMaxOrderableQuantity,
+  deductOrderItemsFromMenuInventory,
   evaluateOrderRateLimit,
   formatMinutesToTimeStr,
   generatePickupSlots,
-  getMaxOrderableQuantity,
   getTodayDateStr,
   isOrderExpiredNoShow,
   isValidCollegeEmail,
-  mergeSyncedOrders,
   resolveEffectiveTheme,
-  resolveMenuItemInventoryCount,
   resolvePortalFromPath,
-  shouldPromptOrderFeedbackOnReady,
   shouldTriggerOrderReadyPushNotification,
-  validateOrderFeedbackInput,
+  shouldPromptOrderFeedbackOnReady,
   type CanteenOrder,
   type CanteenPortal,
   type CanteenSettings,
@@ -73,7 +72,6 @@ export interface UserProfile {
   fullName: string;
   studentStaffId: string;
   role: UserRole;
-  accessPassword?: string;
 }
 
 interface CanteenContextValue {
@@ -86,15 +84,32 @@ interface CanteenContextValue {
   activePortal: CanteenPortal;
   navigateToPortal: (portal: CanteenPortal) => void;
 
-  // Auth & Profile (Scoped to Active Website Portal)
+  // Auth & Profile (Real Firebase session shared across portals)
   currentUser: UserProfile | null;
-  sessionToken: string | null;
-  staffAuthStatus: {
-    adminConfigured: boolean;
-    kitchenConfigured: boolean;
-    prototypeUnifiedMode: boolean;
-  };
-  claimStaffPasscode: (role: 'kitchen' | 'admin', password: string) => Promise<boolean>;
+  /** Real Firebase-signed-in profile (null in demo mode) — used for role checks even when a portal blocks access. */
+  firebaseProfile: UserProfile | null;
+  /**
+   * Cross-device sync health:
+   * - 'live'      → Firestore listeners connected; orders sync across phones/devices.
+   * - 'error'     → connected but a listener failed (permission/network) — data may be stale.
+   * - 'demo'      → local demo session; data stays on THIS device only.
+   * - 'signed-out'→ no session.
+   */
+  syncStatus: 'live' | 'error' | 'demo' | 'signed-out';
+  syncMessage: string | null;
+  /** True on the first Firestore snapshot for the signed-in user. */
+  ordersLoading: boolean;
+  /** True while a manual refresh is running (drives the skeleton). */
+  ordersSyncing: boolean;
+  syncOrdersNow: (options?: { showSkeleton?: boolean }) => Promise<void>;
+  /** Order whose rating modal is open (post-order feedback). */
+  feedbackPromptOrder: CanteenOrder | null;
+  openOrderFeedbackModal: (order: CanteenOrder) => void;
+  closeOrderFeedbackModal: () => void;
+  submitOrderFeedback: (
+    orderId: string,
+    payload: { rating: number; tags: string[]; comment: string }
+  ) => Promise<void>;
   authLoading: boolean;
   authError: string | null;
   clearAuthError: () => void;
@@ -107,6 +122,7 @@ interface CanteenContextValue {
   ) => Promise<void>;
   loginWithGoogle: () => Promise<void>;
   quickDemoLogin: (role: UserRole) => void;
+  requestPasswordReset: (email: string) => Promise<{ ok: boolean; message: string }>;
   logout: () => Promise<void>;
   updateOwnProfile: (fullName: string, studentStaffId: string) => Promise<void>;
 
@@ -119,7 +135,6 @@ interface CanteenContextValue {
   updateMenuItemPhoto: (itemId: string, photoUrl: string) => Promise<void>;
   deleteMenuItem: (id: string) => Promise<void>;
   toggleMenuItemAvailability: (id: string, available: boolean) => Promise<void>;
-  updateMenuItemInventory: (id: string, nextCount: number) => Promise<void>;
 
   // Slots, Rush Meter & Per-Hour / Per-30-Min Order Rate Limit
   slots: SlotInfo[];
@@ -138,35 +153,27 @@ interface CanteenContextValue {
     slotId: string;
   }) => Promise<CanteenOrder>;
 
-  // Orders, Kitchen Queue, Browser Push Notifications & Order Feedback
+  // Orders, Kitchen Queue & Browser Push Notifications
   orders: CanteenOrder[];
   myOrders: CanteenOrder[];
-  ordersLoading: boolean;
-  ordersSyncing: boolean;
   readyBannerOrder: CanteenOrder | null;
   dismissReadyBanner: () => void;
-  feedbackPromptOrder: CanteenOrder | null;
-  openOrderFeedbackModal: (order: CanteenOrder) => void;
-  closeOrderFeedbackModal: () => void;
-  submitOrderFeedback: (
-    orderId: string,
-    payload: { rating: number; tags: string[]; comment: string }
-  ) => Promise<void>;
-  latestIncomingOrder: CanteenOrder | null;
-  dismissIncomingOrder: () => void;
-  lastSyncedAtMs: number;
-  syncOrdersNow: (options?: { showSkeleton?: boolean }) => Promise<void>;
   pushPermission: BrowserPushPermissionState;
   pushAlertsEnabled: boolean;
   enableBrowserPushNotifications: () => Promise<BrowserPushPermissionState>;
   togglePushAlertsEnabled: (enabled: boolean) => void;
   sendTestOrderReadyPush: () => Promise<void>;
-  cancelCustomerOrder: (orderId: string) => Promise<void>;
+  cancelCustomerOrder: (
+    orderId: string
+  ) => Promise<{ refundStatus: 'processed' | 'failed'; refundId: string; refundReason: string } | null>;
   advanceKitchenOrderStatus: (orderId: string, nextStatus: OrderStatus) => Promise<void>;
-  rejectKitchenOrderWithRefund: (orderId: string, reason: string) => Promise<void>;
+  rejectKitchenOrderWithRefund: (
+    orderId: string,
+    reason: string
+  ) => Promise<{ refundStatus: 'processed' | 'failed'; refundId: string; refundReason: string } | undefined>;
   simulateOrderAgedReadyForNoShow: (orderId: string) => Promise<void>;
   stepActiveOrderDemoStage: (orderId: string) => void;
-  clearAllOrders: () => Promise<void>;
+  clearAllOrders: () => Promise<{ ok: boolean; message: string }>;
 
   // Admin Role & Staff Management
   registeredUsers: UserProfile[];
@@ -175,7 +182,6 @@ interface CanteenContextValue {
     fullName: string;
     email: string;
     staffId: string;
-    password: string;
     role: 'kitchen' | 'admin';
   }) => Promise<{ ok: boolean; message: string }>;
   removeStaffMember: (uid: string) => Promise<{ ok: boolean; message: string }>;
@@ -186,7 +192,6 @@ const CanteenContext = createContext<CanteenContextValue | null>(null);
 const STORAGE_KEYS = {
   THEME: 'saptien_theme_pref_v1',
   PUSH_ENABLED: 'saptien_push_enabled_v1',
-  PORTAL_USERS: 'saptien_portal_users_v10',
   USERS_LIST: 'saptien_users_v10',
   MENU: 'saptien_menu_v10',
   SETTINGS: 'saptien_settings_v10',
@@ -308,7 +313,11 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [registeredUsers, setRegisteredUsers] = useState<UserProfile[]>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEYS.USERS_LIST);
-      if (saved) return JSON.parse(saved);
+      if (saved) {
+        // Older builds cached plaintext demo passwords on this device — drop them.
+        const parsed = JSON.parse(saved) as (UserProfile & { accessPassword?: string })[];
+        return parsed.map(({ accessPassword: _legacy, ...rest }) => rest as UserProfile);
+      }
     } catch {
       // ignore
     }
@@ -354,138 +363,51 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setActivePortal(portal);
   };
 
-  const [portalUsers, setPortalUsers] = useState<Record<CanteenPortal, UserProfile | null>>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEYS.PORTAL_USERS);
-      if (saved) return JSON.parse(saved);
-    } catch {
-      // ignore
-    }
-    return {
-      order: sample.initialUsers[0],
-      kitchen: sample.initialUsers[2],
-      admin: sample.initialUsers[3],
-    };
-  });
-
-  const currentUser = portalUsers[activePortal];
-
-  // In-memory session tokens per portal (never persisted to localStorage)
-  const [portalTokens, setPortalTokens] = useState<Record<CanteenPortal, string | null>>({
+  // Demo sessions are NEVER restored from localStorage and never pre-seeded:
+  // every device starts signed out and must authenticate for real, so orders
+  // written here are visible on every other device (kitchen, admin, phones).
+  const [portalUsers, setPortalUsers] = useState<Record<CanteenPortal, UserProfile | null>>(() => ({
     order: null,
     kitchen: null,
     admin: null,
-  });
-  const sessionToken = portalTokens[activePortal];
+  }));
 
-  const setPortalSessionToken = React.useCallback((portal: CanteenPortal, token: string | null) => {
-    setPortalTokens((prev) => ({
-      ...prev,
-      [portal]: token,
-    }));
-  }, []);
+  // The real Firebase profile (null in demo mode). Single source of truth for identity.
+  const [firebaseProfile, setFirebaseProfile] = useState<UserProfile | null>(null);
 
-  const [staffAuthStatus, setStaffAuthStatus] = useState<{
-    adminConfigured: boolean;
-    kitchenConfigured: boolean;
-    prototypeUnifiedMode: boolean;
-  }>({
-    adminConfigured: false,
-    kitchenConfigured: false,
-    prototypeUnifiedMode: true,
-  });
+  const currentUser = firebaseProfile ?? portalUsers[activePortal];
 
-  const refreshStaffAuthStatus = React.useCallback(async () => {
-    try {
-      const res = await fetch('/api/auth/staff-status', {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setStaffAuthStatus({
-          adminConfigured: Boolean(data.adminConfigured),
-          kitchenConfigured: Boolean(data.kitchenConfigured),
-          prototypeUnifiedMode: data.prototypeUnifiedMode !== false,
-        });
-      }
-    } catch {
-      // ignore offline
-    }
-  }, []);
+  // Keep the latest active portal available to long-lived callbacks
+  // (onAuthStateChanged, async auth flows) without stale-closure bugs.
+  const activePortalRef = useRef<CanteenPortal>(activePortal);
+  activePortalRef.current = activePortal;
 
-  const requestInMemorySessionForUser = React.useCallback(
-    async (portal: CanteenPortal, user: UserProfile | null) => {
-      if (!user) {
-        setPortalSessionToken(portal, null);
-        return null;
-      }
-      try {
-        const res = await fetch('/api/auth/session', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Requested-With': 'SaptienCanteenClient',
-          },
-          body: JSON.stringify({
-            uid: user.uid,
-            email: user.email,
-            role: user.role,
-          }),
-        });
-        if (res.ok) {
-          const data = await res.json();
-          if (data.sessionToken) {
-            setPortalSessionToken(portal, String(data.sessionToken));
-            return String(data.sessionToken);
-          }
-        }
-      } catch {
-        // ignore offline
-      }
-      return null;
-    },
-    [setPortalSessionToken]
-  );
-
-  useEffect(() => {
-    void refreshStaffAuthStatus();
-  }, [refreshStaffAuthStatus]);
-
-  useEffect(() => {
-    if (currentUser && !portalTokens[activePortal]) {
-      void requestInMemorySessionForUser(activePortal, currentUser);
-    }
-  }, [activePortal, currentUser, portalTokens, requestInMemorySessionForUser]);
+  const firebaseProfileRef = useRef<UserProfile | null>(null);
+  firebaseProfileRef.current = firebaseProfile;
 
   const setCurrentUser = (nextUser: UserProfile | null) => {
+    if (firebaseProfileRef.current) {
+      // Real sessions are owned by Firebase Auth, not per-portal local state.
+      setFirebaseProfile(nextUser);
+      return;
+    }
     setPortalUsers((prev) => ({
       ...prev,
-      [activePortal]: nextUser,
+      [activePortalRef.current]: nextUser,
     }));
   };
 
   const [authLoading, setAuthLoading] = useState<boolean>(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [isFirebaseConnectedUser, setIsFirebaseConnectedUser] = useState<boolean>(false);
-  const [firebaseAuthProfile, setFirebaseAuthProfile] = useState<UserProfile | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  // First-load / manual-refresh indicators for the orders feed.
+  const [ordersLoading, setOrdersLoading] = useState<boolean>(false);
+  const [ordersSyncing, setOrdersSyncing] = useState<boolean>(false);
+  const [feedbackPromptOrder, setFeedbackPromptOrder] = useState<CanteenOrder | null>(null);
 
-  const canFirebaseUserActAsStaff = React.useCallback(() => {
-    if (!isFirebaseConnectedUser || !auth.currentUser) return false;
-    return (
-      firebaseAuthProfile?.role === 'admin' ||
-      firebaseAuthProfile?.role === 'kitchen' ||
-      auth.currentUser.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL
-    );
-  }, [isFirebaseConnectedUser, firebaseAuthProfile?.role]);
-
-  const canFirebaseUserActAsAdmin = React.useCallback(() => {
-    if (!isFirebaseConnectedUser || !auth.currentUser) return false;
-    return (
-      firebaseAuthProfile?.role === 'admin' ||
-      auth.currentUser.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL
-    );
-  }, [isFirebaseConnectedUser, firebaseAuthProfile?.role]);
+  const isFirebaseConnectedUserRef = useRef<boolean>(false);
+  isFirebaseConnectedUserRef.current = isFirebaseConnectedUser;
 
   const [menu, setMenu] = useState<MenuItem[]>(() => {
     try {
@@ -527,21 +449,17 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
     return sample.initialOrders;
   });
-  const [ordersLoading, setOrdersLoading] = useState<boolean>(false);
-  const [ordersSyncing, setOrdersSyncing] = useState<boolean>(false);
 
   const [cart, setCart] = useState<Record<string, number>>({});
   const [readyBannerOrder, setReadyBannerOrder] = useState<CanteenOrder | null>(null);
-  const [feedbackPromptOrder, setFeedbackPromptOrder] = useState<CanteenOrder | null>(null);
-  const [latestIncomingOrder, setLatestIncomingOrder] = useState<CanteenOrder | null>(null);
-  const [lastSyncedAtMs, setLastSyncedAtMs] = useState<number>(() => Date.now());
   const previousStatusMapRef = useRef<Record<string, OrderStatus>>({});
   const notifiedReadyOrderIdsRef = useRef<Set<string>>(new Set());
   const promptedFeedbackOrderIdsRef = useRef<Set<string>>(new Set());
-  const knownOrderIdsRef = useRef<Set<string>>(new Set(orders.map((o) => o.id)));
-  const clearedAtMsRef = useRef<number>(0);
-  const hasHydratedServerSyncRef = useRef<boolean>(false);
   const [clockTick, setClockTick] = useState<number>(Date.now());
+
+  // Latest orders snapshot for long-lived timers (no-show expiry) without stale closures.
+  const ordersRef = useRef<CanteenOrder[]>(orders);
+  ordersRef.current = orders;
 
   // Browser Push Notification state
   const [pushPermission, setPushPermission] = useState<BrowserPushPermissionState>(() =>
@@ -582,197 +500,8 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   };
 
-  const applyServerSyncPayload = React.useCallback(
-    (payload: {
-      orders?: CanteenOrder[];
-      clearedAtMs?: number;
-      menu?: MenuItem[] | null;
-      settings?: CanteenSettings | null;
-    }) => {
-      if (!payload || typeof payload !== 'object') return;
-      const incomingClearedAt = Number(payload.clearedAtMs || 0);
-      if (incomingClearedAt > clearedAtMsRef.current) {
-        clearedAtMsRef.current = incomingClearedAt;
-      }
-
-      if (Array.isArray(payload.orders)) {
-        const remoteOrders = payload.orders;
-        const wasHydrated = hasHydratedServerSyncRef.current;
-        hasHydratedServerSyncRef.current = true;
-
-        // Detect brand-new incoming order from another phone
-        let newestRemoteArrival: CanteenOrder | null = null;
-        for (const rem of remoteOrders) {
-          if (!rem || !rem.id) continue;
-          if (!knownOrderIdsRef.current.has(rem.id)) {
-            knownOrderIdsRef.current.add(rem.id);
-            if (wasHydrated && rem.status === 'placed') {
-              newestRemoteArrival = rem;
-            }
-          }
-        }
-
-        if (newestRemoteArrival) {
-          setLatestIncomingOrder(newestRemoteArrival);
-          triggerOrderReadyAlert();
-        }
-
-        setOrders((prev) => {
-          const merged = mergeSyncedOrders(prev, remoteOrders, clearedAtMsRef.current);
-          setSlotBookings(computeSlotBookingsFromOrders(merged));
-          return merged;
-        });
-      }
-
-      if (Array.isArray(payload.menu) && payload.menu.length > 0) {
-        setMenu(payload.menu);
-      }
-
-      if (payload.settings && typeof payload.settings === 'object') {
-        setSettings((prev) => ({ ...prev, ...payload.settings }));
-      }
-
-      setLastSyncedAtMs(Date.now());
-    },
-    []
-  );
-
-  const syncOrdersNow = React.useCallback(
-    async (options?: { showSkeleton?: boolean }) => {
-      const showSkeleton = Boolean(options?.showSkeleton);
-      const startedAt = Date.now();
-      if (showSkeleton) {
-        setOrdersSyncing(true);
-      }
-      try {
-        const res = await fetch('/api/sync/state', {
-          method: 'GET',
-          headers: { Accept: 'application/json' },
-          cache: 'no-store',
-        });
-        if (!res.ok) return;
-        const data = await res.json();
-        applyServerSyncPayload(data);
-      } catch {
-        // ignore offline
-      } finally {
-        if (showSkeleton) {
-          const elapsed = Date.now() - startedAt;
-          const remainingMs = Math.max(0, 420 - elapsed);
-          if (remainingMs > 0) {
-            await new Promise((resolve) => setTimeout(resolve, remainingMs));
-          }
-          setOrdersSyncing(false);
-        }
-      }
-    },
-    [applyServerSyncPayload]
-  );
-
-  // Real-Time Cross-Phone Sync: SSE Stream (/api/sync/stream) + Fast Polling Fallback (/api/sync/state)
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    let isMounted = true;
-
-    // 1. Initial hydration + upload any local unsynced orders to shared campus server
-    void (async () => {
-      try {
-        const res = await fetch('/api/sync/state', {
-          method: 'GET',
-          headers: { Accept: 'application/json' },
-          cache: 'no-store',
-        });
-        if (!res.ok || !isMounted) return;
-        const data = await res.json();
-        const serverIds = new Set(
-          Array.isArray(data.orders) ? data.orders.map((o: CanteenOrder) => o.id) : []
-        );
-        const serverClearedAt = Number(data.clearedAtMs || 0);
-        applyServerSyncPayload(data);
-
-        // Push any local orders created after serverClearedAt that the server hasn't seen yet
-        let savedLocal: CanteenOrder[] = [];
-        try {
-          const raw = localStorage.getItem(STORAGE_KEYS.ORDERS);
-          if (raw) savedLocal = JSON.parse(raw);
-        } catch {
-          // ignore
-        }
-        for (const locOrd of savedLocal) {
-          if (
-            locOrd &&
-            locOrd.id &&
-            !serverIds.has(locOrd.id) &&
-            (locOrd.createdAtMs || 0) > serverClearedAt
-          ) {
-            await fetch('/api/sync/order', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ order: locOrd }),
-            });
-          }
-        }
-      } catch {
-        // ignore
-      } finally {
-        if (isMounted) {
-          setOrdersLoading(false);
-        }
-      }
-    })();
-
-    // 2. Attach Server-Sent Events (SSE) stream for instant <50ms cross-phone order arrival
-    let eventSource: EventSource | null = null;
-    if (typeof EventSource !== 'undefined') {
-      try {
-        eventSource = new EventSource('/api/sync/stream');
-        eventSource.onmessage = (event) => {
-          if (!isMounted || !event.data) return;
-          try {
-            const parsed = JSON.parse(event.data);
-            applyServerSyncPayload(parsed);
-          } catch {
-            // ignore malformed frame
-          }
-        };
-      } catch {
-        // fallback to polling
-      }
-    }
-
-    // 3. Poll every 2.5s + on window focus/visibilitychange so mobile browsers never miss an order
-    const pollInterval = setInterval(() => {
-      void syncOrdersNow();
-    }, 2500);
-
-    const handleVisibilityOrFocus = () => {
-      if (document.visibilityState === 'visible') {
-        void syncOrdersNow();
-      }
-    };
-    window.addEventListener('focus', handleVisibilityOrFocus);
-    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
-
-    return () => {
-      isMounted = false;
-      clearInterval(pollInterval);
-      window.removeEventListener('focus', handleVisibilityOrFocus);
-      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
-      if (eventSource) {
-        eventSource.close();
-      }
-    };
-  }, [applyServerSyncPayload, syncOrdersNow]);
-
-  // Persist local mirror state
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.PORTAL_USERS, JSON.stringify(portalUsers));
-    } catch {
-      // ignore
-    }
-  }, [portalUsers]);
-
+  // Persist local mirror state (sessions are intentionally NOT persisted —
+  // they come from Firebase Auth on every page load)
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEYS.USERS_LIST, JSON.stringify(registeredUsers));
@@ -813,82 +542,88 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   }, [orders]);
 
-  // Listen to real Firebase Auth state
+  // Loads (or lazily creates) the users/{uid} profile document for a signed-in
+  // Firebase account. Used by the auth listener and the login/signup flows.
+  const loadOrCreateFirebaseProfile = async (fbUser: {
+    uid: string;
+    email?: string | null;
+    displayName?: string | null;
+  }): Promise<UserProfile> => {
+    const fallbackProfile = (): UserProfile => ({
+      uid: fbUser.uid,
+      email: (fbUser.email || 'student@college.edu').toLowerCase(),
+      fullName: fbUser.displayName || 'Campus Student',
+      studentStaffId: 'CAMPUS-ID',
+      role:
+        (fbUser.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL ? 'admin' : 'customer',
+    });
+    try {
+      const userDocRef = doc(db, 'users', fbUser.uid);
+      const snap = await getDoc(userDocRef);
+      if (snap.exists()) return snap.data() as UserProfile;
+      const newProfile = fallbackProfile();
+      // merge:true so a concurrent signup write (fullName / studentStaffId) is never clobbered.
+      await setDoc(userDocRef, newProfile, { merge: true });
+      return newProfile;
+    } catch (err) {
+      // Never grant staff roles from a failed read — safe fallback, log for debugging.
+      console.error('Could not load user profile from Firestore:', err);
+      return fallbackProfile();
+    }
+  };
+
+  // Listen to real Firebase Auth state — the ONLY source of sessions.
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
       if (!fbUser) {
-        setFirebaseAuthProfile(null);
         setIsFirebaseConnectedUser(false);
+        setFirebaseProfile(null);
+        setOrdersLoading(false);
         return;
       }
-      const userDocRef = doc(db, 'users', fbUser.uid);
-      try {
-        const snap = await getDoc(userDocRef);
-        let resolvedProfile: UserProfile;
-        if (snap.exists()) {
-          resolvedProfile = snap.data() as UserProfile;
-        } else {
-          const defaultRole: UserRole =
-            fbUser.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL ? 'admin' : 'customer';
-          resolvedProfile = {
-            uid: fbUser.uid,
-            email: fbUser.email || 'student@college.edu',
-            fullName: fbUser.displayName || 'Campus Student',
-            studentStaffId: 'CAMPUS-ID',
-            role: defaultRole,
-          };
-          await setDoc(userDocRef, resolvedProfile);
-        }
-        setFirebaseAuthProfile(resolvedProfile);
-        setCurrentUser(resolvedProfile);
-        setIsFirebaseConnectedUser(true);
-      } catch (err) {
-        try {
-          handleFirestoreError(err, OperationType.GET, `users/${fbUser.uid}`);
-        } catch {
-          // Handled structured log
-        }
-      }
+      setIsFirebaseConnectedUser(true);
+      const profile = await loadOrCreateFirebaseProfile(fbUser);
+      setFirebaseProfile(profile);
     });
     return () => unsub();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Attach real Firestore onSnapshot listeners when authenticated with Firebase
+  // Attach real Firestore onSnapshot listeners when authenticated with Firebase.
+  // Every connected device mirrors the SAME shared collections, which is what
+  // makes an order placed on one phone appear instantly on the kitchen website.
+  const describeSyncError = (error: unknown): string => {
+    const code =
+      error && typeof error === 'object' && 'code' in error
+        ? String((error as { code?: string }).code || '')
+        : '';
+    if (code === 'permission-denied') {
+      return 'Live sync blocked — your account does not have access to the shared canteen data. Reload the page or sign in again.';
+    }
+    if (code === 'unavailable') {
+      return 'Live sync interrupted — check your internet connection. Orders may be delayed.';
+    }
+    return 'Live sync encountered an error — some data may be stale. Reload the page to retry.';
+  };
+
   useEffect(() => {
     if (!isFirebaseConnectedUser || !auth.currentUser) return;
 
     const menuUnsub = onSnapshot(
       collection(db, 'menu'),
       (snap) => {
-        if (!snap.empty) {
-          const items: MenuItem[] = [];
-          snap.forEach((docSnap) => {
-            items.push({ id: docSnap.id, ...(docSnap.data() as Omit<MenuItem, 'id'>) });
-          });
-          setMenu((prev) => {
-            const prevById = new Map(prev.map((m) => [m.id, m]));
-            return items.map((item) => {
-              const existing = prevById.get(item.id);
-              const resolvedCount =
-                typeof item.inventoryCount === 'number'
-                  ? item.inventoryCount
-                  : existing && typeof existing.inventoryCount === 'number'
-                    ? existing.inventoryCount
-                    : resolveMenuItemInventoryCount(item);
-              return {
-                ...item,
-                inventoryCount: item.available ? resolvedCount : 0,
-              };
-            });
-          });
-        }
+        const items: MenuItem[] = [];
+        snap.forEach((docSnap) => {
+          items.push({ id: docSnap.id, ...(docSnap.data() as Omit<MenuItem, 'id'>) });
+        });
+        // Fall back to the bundled seed menu only when the shared menu is empty
+        // (fresh Firebase project), so first-run users still see a menu.
+        setMenu(items.length > 0 ? items : SEED_SOUTH_INDIAN_MENU);
+        setSyncError(null);
       },
       (error) => {
-        try {
-          handleFirestoreError(error, OperationType.LIST, 'menu');
-        } catch {
-          // Logged structured error
-        }
+        console.error('Menu listener error:', error);
+        setSyncError(describeSyncError(error));
       }
     );
 
@@ -898,79 +633,126 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         if (docSnap.exists()) {
           setSettings(docSnap.data() as CanteenSettings);
         }
+        setSyncError(null);
       },
       (error) => {
-        try {
-          handleFirestoreError(error, OperationType.GET, 'settings/global');
-        } catch {
-          // Logged structured error
-        }
+        console.error('Settings listener error:', error);
+        setSyncError(describeSyncError(error));
       }
     );
 
     const slotsUnsub = onSnapshot(
       collection(db, 'slots'),
       (snap) => {
-        if (!snap.empty) {
-          const nextMap: Record<string, number> = {};
-          snap.forEach((d) => {
-            const data = d.data();
-            nextMap[d.id] = Number(data.bookedCount || 0);
-          });
-          setSlotBookings((prev) => ({ ...prev, ...nextMap }));
-        }
+        // Replace (not merge): slot counts must come ONLY from the shared
+        // Firestore docs — stale localStorage ghosts would fake capacity.
+        const nextMap: Record<string, number> = {};
+        snap.forEach((d) => {
+          const data = d.data();
+          nextMap[d.id] = Number(data.bookedCount || 0);
+        });
+        setSlotBookings(nextMap);
+        setSyncError(null);
       },
       (error) => {
-        try {
-          handleFirestoreError(error, OperationType.LIST, 'slots');
-        } catch {
-          // Logged structured error
-        }
+        console.error('Slots listener error:', error);
+        setSyncError(describeSyncError(error));
       }
     );
 
-    const isFirestoreStaffOrAdmin =
-      firebaseAuthProfile?.role === 'admin' ||
-      firebaseAuthProfile?.role === 'kitchen' ||
-      auth.currentUser.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL;
+    const ordersQuery =
+      currentUser?.role === 'admin' || currentUser?.role === 'kitchen'
+        ? collection(db, 'orders')
+        : query(collection(db, 'orders'), where('userId', '==', auth.currentUser.uid));
 
-    const ordersQuery = isFirestoreStaffOrAdmin
-      ? collection(db, 'orders')
-      : query(collection(db, 'orders'), where('userId', '==', auth.currentUser.uid));
-
+    setOrdersLoading(true);
     const ordersUnsub = onSnapshot(
       ordersQuery,
       (snap) => {
-        if (!snap.empty) {
-          const list: CanteenOrder[] = [];
-          snap.forEach((d) => {
-            list.push({ id: d.id, ...(d.data() as Omit<CanteenOrder, 'id'>) });
-          });
-          setOrders((prev) => mergeSyncedOrders(prev, list, clearedAtMsRef.current));
+        setOrdersLoading(false);
+        const list: CanteenOrder[] = [];
+        snap.forEach((d) => {
+          list.push({ id: d.id, ...(d.data() as Omit<CanteenOrder, 'id'>) });
+        });
+        // Replace unconditionally — including when empty, so a signed-out or
+        // switched account never keeps showing the previous user's orders.
+        setOrders(list);
+        setSyncError(null);
+      },
+      (error) => {
+        console.error('Orders listener error:', error);
+        setOrdersLoading(false);
+        setSyncError(describeSyncError(error));
+      }
+    );
+
+    // Live profile listener: picks up role promotions/demotions made by the
+    // admin WITHOUT requiring the user to reload or sign in again.
+    const profileUnsub = onSnapshot(
+      doc(db, 'users', auth.currentUser.uid),
+      (docSnap) => {
+        if (docSnap.exists()) {
+          const data = docSnap.data() as Omit<UserProfile, 'uid'>;
+          setFirebaseProfile((prev) =>
+            prev ? { ...prev, ...data, uid: docSnap.id } : prev
+          );
         }
       },
       (error) => {
-        try {
-          handleFirestoreError(error, OperationType.LIST, 'orders');
-        } catch {
-          // Logged structured error
-        }
+        console.error('Profile listener error:', error);
       }
     );
+
+    // Admins also mirror the shared users directory (roles tab + customer
+    // directory). Rules only allow admins to list all user profiles.
+    const usersUnsub =
+      currentUser?.role === 'admin'
+        ? onSnapshot(
+            collection(db, 'users'),
+            (snap) => {
+              const list: UserProfile[] = [];
+              snap.forEach((d) => {
+                list.push({ ...(d.data() as Omit<UserProfile, 'uid'>), uid: d.id });
+              });
+              setRegisteredUsers(list);
+            },
+            (error) => {
+              console.error('Users listener error:', error);
+            }
+          )
+        : null;
 
     return () => {
       menuUnsub();
       settingsUnsub();
       slotsUnsub();
       ordersUnsub();
+      profileUnsub();
+      usersUnsub?.();
     };
-  }, [isFirebaseConnectedUser, firebaseAuthProfile?.role]);
+  }, [isFirebaseConnectedUser, currentUser?.role]);
 
-  // Remove any sold-out items or clamp cart quantities down when live stock drops
+  // Remove sold-out items and cap quantities to live stock as the menu changes
   useEffect(() => {
     setCart((prev) => {
       const { nextCart, changed } = clampCartToMenuInventory(prev, menu);
-      return changed ? nextCart : prev;
+      if (changed) return nextCart;
+      return prev;
+    });
+  }, [menu]);
+
+  useEffect(() => {
+    setCart((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const itemId of Object.keys(next)) {
+        const item = menu.find((m) => m.id === itemId);
+        if (!item || !item.available) {
+          delete next[itemId];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
     });
   }, [menu]);
 
@@ -994,22 +776,27 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       ) {
         notifiedReadyOrderIdsRef.current.add(order.id);
         setReadyBannerOrder(order);
-        if (
-          shouldPromptOrderFeedbackOnReady(prevStatus, order) &&
-          !promptedFeedbackOrderIdsRef.current.has(order.id)
-        ) {
-          promptedFeedbackOrderIdsRef.current.add(order.id);
-          setFeedbackPromptOrder(order);
-        }
         if (pushAlertsEnabled) {
           void sendOrderReadyBrowserPushNotification(order);
         } else {
           triggerOrderReadyAlert();
         }
       }
+
+      // Ask the student for a rating once their order becomes ready (only for
+      // their own account, once per order).
+      if (
+        firebaseProfile &&
+        order.userId === firebaseProfile.uid &&
+        shouldPromptOrderFeedbackOnReady(prevStatus, order) &&
+        !promptedFeedbackOrderIdsRef.current.has(order.id)
+      ) {
+        promptedFeedbackOrderIdsRef.current.add(order.id);
+        setFeedbackPromptOrder(order);
+      }
       prevMap[order.id] = order.status;
     }
-  }, [orders, currentUser, portalUsers.order, pushAlertsEnabled]);
+  }, [orders, currentUser, firebaseProfile, portalUsers.order, pushAlertsEnabled]);
 
   // Periodic timer (every 15 seconds) for No-Show rule & live countdown refresh:
   // "2. No-show rule: an order left in 'ready' for 20 minutes becomes 'no_show' automatically (no refund). Make the minutes configurable by admin."
@@ -1017,23 +804,38 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const interval = setInterval(() => {
       const nowMs = Date.now();
       setClockTick(nowMs);
-      setOrders((prevOrders) => {
-        let updated = false;
-        const nextOrders = prevOrders.map((ord) => {
-          if (isOrderExpiredNoShow(ord, settings.noShowMinutes, nowMs)) {
-            updated = true;
-            return {
-              ...ord,
-              status: 'no_show' as OrderStatus,
-              refundStatus: 'none' as const,
-              refundReason: `No-show after ${settings.noShowMinutes} mins in Ready state (no refund)`,
-              updatedAtMs: nowMs,
-            };
-          }
-          return ord;
-        });
-        return updated ? nextOrders : prevOrders;
-      });
+      const expired = ordersRef.current.filter((ord) =>
+        isOrderExpiredNoShow(ord, settings.noShowMinutes, nowMs)
+      );
+      if (expired.length === 0) return;
+      const expiredIds = new Set(expired.map((o) => o.id));
+      const reason = `No-show after ${settings.noShowMinutes} mins in Ready state (no refund)`;
+      setOrders((prevOrders) =>
+        prevOrders.map((ord) =>
+          expiredIds.has(ord.id)
+            ? {
+                ...ord,
+                status: 'no_show' as OrderStatus,
+                refundStatus: 'none' as const,
+                refundReason: reason,
+                updatedAtMs: nowMs,
+              }
+            : ord
+        )
+      );
+      // Kitchen/Admin devices persist the transition so every other device
+      // (and any newly opened session) converges on the same state.
+      const role = firebaseProfileRef.current?.role;
+      if (isFirebaseConnectedUserRef.current && (role === 'kitchen' || role === 'admin')) {
+        for (const ord of expired) {
+          updateDoc(doc(db, 'orders', ord.id), {
+            status: 'no_show',
+            refundStatus: 'none',
+            refundReason: reason,
+            updatedAtMs: nowMs,
+          }).catch((err) => console.error('Failed to persist no-show status:', err));
+        }
+      }
     }, 15000);
     return () => clearInterval(interval);
   }, [settings.noShowMinutes]);
@@ -1059,51 +861,6 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, [orders, currentUser]);
 
   const clearAuthError = () => setAuthError(null);
-
-  const claimStaffPasscode = async (
-    role: 'kitchen' | 'admin',
-    password: string
-  ): Promise<boolean> => {
-    setAuthError(null);
-    if (!password || password.trim().length < 8) {
-      setAuthError('Initial staff passcode must be at least 8 characters.');
-      return false;
-    }
-    setAuthLoading(true);
-    try {
-      const res = await fetch('/api/auth/claim-staff-passcode', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'SaptienCanteenClient',
-        },
-        body: JSON.stringify({ role, password }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setAuthError(data.error || 'Could not claim staff passcode.');
-        return false;
-      }
-      await refreshStaffAuthStatus();
-      if (data.user) {
-        const claimedUser = data.user as UserProfile;
-        setCurrentUser(claimedUser);
-        setRegisteredUsers((prev) => [
-          ...prev.filter((u) => u.email.toLowerCase() !== claimedUser.email.toLowerCase()),
-          claimedUser,
-        ]);
-      }
-      if (data.sessionToken) {
-        setPortalSessionToken(activePortal, String(data.sessionToken));
-      }
-      return true;
-    } catch (err: unknown) {
-      setAuthError(err instanceof Error ? err.message : 'Failed to claim staff passcode.');
-      return false;
-    } finally {
-      setAuthLoading(false);
-    }
-  };
 
   const signupWithEmail = async (
     email: string,
@@ -1131,9 +888,13 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     setAuthLoading(true);
     try {
-      const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+      // Real Firebase account + users/{uid} profile doc. Every new user is a
+      // "customer" by default (unless the bootstrapped admin email). No silent
+      // local fallback: if Firebase is misconfigured the user sees WHY.
       const assignedRole: UserRole =
         cleanEmail === BOOTSTRAPPED_ADMIN_EMAIL ? 'admin' : 'customer';
+
+      const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
       const profile: UserProfile = {
         uid: cred.user.uid,
         email: cleanEmail,
@@ -1142,127 +903,80 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         role: assignedRole,
       };
       await setDoc(doc(db, 'users', cred.user.uid), profile);
-      setCurrentUser(profile);
-      await requestInMemorySessionForUser(activePortal, profile);
+      // Verification email: needed for staff promotion and the owner bootstrap.
+      await sendEmailVerification(cred.user).catch((err) => {
+        console.warn('Verification email could not be sent:', err);
+      });
+      setFirebaseProfile(profile);
       setRegisteredUsers((prev) => [
         ...prev.filter((u) => u.email !== cleanEmail),
         profile,
       ]);
     } catch (err: unknown) {
-      setAuthError(err instanceof Error ? err.message : 'Signup failed.');
+      console.error('Signup failed:', err);
+      const code = firebaseErrCode(err);
+      setAuthError(code ? describeFirebaseAuthError(code) : 'Signup failed. Please try again.');
     } finally {
       setAuthLoading(false);
     }
   };
 
+  const firebaseErrCode = (err: unknown): string =>
+    err && typeof err === 'object' && 'code' in err ? String((err as { code?: string }).code || '') : '';
+
+  // A real session exists but this account's role cannot open the requested
+  // portal (e.g. a customer opening /kitchen). End the session so stale
+  // credentials stop blocking the sign-in form, and explain what to do next.
+  const denyPortalAccess = (profile: UserProfile): void => {
+    void auth.signOut().catch(() => {});
+    setFirebaseProfile(null);
+    setAuthError(
+      activePortalRef.current === 'kitchen'
+        ? `Access denied: ${profile.email} (${profile.role.toUpperCase()}) is not Kitchen Staff. Only Kitchen Staff or Admin accounts can open the Saptien Kitchen website.`
+        : `Access denied: ${profile.email} (${profile.role.toUpperCase()}) is not an Admin. Only Canteen Admin accounts can open the Saptien Payment & Admin website.`
+    );
+  };
+
   const loginWithEmail = async (identifier: string, password: string) => {
     setAuthError(null);
-    const cleanInput = identifier.trim();
-    const lowerInput = cleanInput.toLowerCase();
-    const upperInput = cleanInput.toUpperCase();
+    const lowerInput = identifier.trim().toLowerCase();
 
-    if (!cleanInput) {
-      setAuthError('Please enter your Email or Staff/Admin ID.');
+    if (!lowerInput) {
+      setAuthError('Please enter your email address.');
+      return;
+    }
+    if (!lowerInput.includes('@')) {
+      setAuthError(
+        'Please enter your full email address (for example chef.murugan@snpsu.edu.in). Staff IDs are not used for sign-in.'
+      );
       return;
     }
     if (!password) {
       setAuthError('Please enter your password.');
       return;
     }
+    if (!isValidCollegeEmail(lowerInput)) {
+      setAuthError('Please use a valid college email (.edu, .ac.in, or campus domain).');
+      return;
+    }
 
     setAuthLoading(true);
     try {
-      const isStaffLoginAttempt =
-        activePortal === 'kitchen' ||
-        activePortal === 'admin' ||
-        upperInput === DEFAULT_ADMIN_CREDENTIALS.staffId ||
-        upperInput === DEFAULT_KITCHEN_CREDENTIALS.staffId ||
-        lowerInput === BOOTSTRAPPED_ADMIN_EMAIL ||
-        lowerInput === DEFAULT_KITCHEN_CREDENTIALS.email.toLowerCase();
-
-      // 1. Verify against authoritative server-side scrypt credentials & receive signed session token
-      try {
-        const serverRes = await fetch('/api/auth/login', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Requested-With': 'SaptienCanteenClient',
-          },
-          body: JSON.stringify({
-            identifier: cleanInput,
-            password,
-            portal: activePortal,
-          }),
-        });
-
-        if (serverRes.ok) {
-          const data = await serverRes.json();
-          const serverUser = data.user as UserProfile;
-          if (!canUserAccessPortal(activePortal, serverUser.role)) {
-            setAuthError(
-              activePortal === 'kitchen'
-                ? `Access denied: ${serverUser.email} (${serverUser.studentStaffId}) is a Customer account. Only Kitchen Staff or Admin accounts can sign in to the Saptien Kitchen website.`
-                : `Access denied: ${serverUser.email} (${serverUser.role.toUpperCase()}) is not an Admin. Only Canteen Admin accounts can sign in to the Saptien Payment & Admin website.`
-            );
-            return;
-          }
-          setCurrentUser(serverUser);
-          if (data.sessionToken) {
-            setPortalSessionToken(activePortal, String(data.sessionToken));
-          }
-          setRegisteredUsers((prev) => [
-            ...prev.filter((u) => u.email.toLowerCase() !== serverUser.email.toLowerCase()),
-            serverUser,
-          ]);
-          return;
-        }
-
-        if (isStaffLoginAttempt) {
-          const errData = await serverRes.json().catch(() => ({}));
-          setAuthError(
-            errData.error ||
-              'Invalid staff or admin credentials. Never falls back to unverified local profile.'
-          );
-          return;
-        }
-      } catch {
-        if (isStaffLoginAttempt) {
-          setAuthError('Unable to reach staff authentication server. Please try again.');
-          return;
-        }
-      }
-
-      // 2. For college student email login, verify via real Firebase Auth (no fake local fallback!)
-      if (!isValidCollegeEmail(lowerInput)) {
-        setAuthError(
-          'Account ID not found, or email is not a valid college domain (.edu / .ac.in).'
-        );
-        return;
-      }
-
+      // Real Firebase Authentication only — there are no local fallback accounts,
+      // so a "signed in" session always corresponds to a real, shared identity.
       const cred = await signInWithEmailAndPassword(auth, lowerInput, password);
-      const snap = await getDoc(doc(db, 'users', cred.user.uid));
-      const resolvedProfile: UserProfile = snap.exists()
-        ? (snap.data() as UserProfile)
-        : {
-            uid: cred.user.uid,
-            email: lowerInput,
-            fullName: cred.user.displayName || lowerInput.split('@')[0].replace(/[._]/g, ' '),
-            studentStaffId: 'CAMPUS-ID',
-            role: lowerInput === BOOTSTRAPPED_ADMIN_EMAIL ? 'admin' : 'customer',
-          };
-
-      if (!canUserAccessPortal(activePortal, resolvedProfile.role)) {
-        setAuthError(
-          `Access denied: ${resolvedProfile.email} (${resolvedProfile.role.toUpperCase()}) does not have permission for this portal.`
-        );
+      const profile = await loadOrCreateFirebaseProfile(cred.user);
+      if (!canUserAccessPortal(activePortalRef.current, profile.role)) {
+        await signOut(auth);
+        denyPortalAccess(profile);
         return;
       }
-
-      setCurrentUser(resolvedProfile);
-      await requestInMemorySessionForUser(activePortal, resolvedProfile);
+      setFirebaseProfile(profile);
+      setAuthError(null);
     } catch (err: unknown) {
-      setAuthError(err instanceof Error ? err.message : 'Sign in failed.');
+      console.error('Sign-in failed:', err);
+      const code = firebaseErrCode(err);
+      setAuthError(code ? describeFirebaseAuthError(code) : 'Sign in failed. Please try again.');
     } finally {
       setAuthLoading(false);
     }
@@ -1279,15 +993,54 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setAuthError('Only college emails (.edu / .ac.in) or authorized admin accounts are permitted.');
         return;
       }
+      const profile = await loadOrCreateFirebaseProfile(cred.user);
+      if (!canUserAccessPortal(activePortalRef.current, profile.role)) {
+        await signOut(auth);
+        denyPortalAccess(profile);
+        return;
+      }
+      setFirebaseProfile(profile);
     } catch (err: unknown) {
-      setAuthError(err instanceof Error ? err.message : 'Google sign-in could not complete.');
+      console.error('Google sign-in failed:', err);
+      const code = firebaseErrCode(err);
+      setAuthError(
+        code ? describeFirebaseAuthError(code) : 'Google sign-in could not complete. Please try again.'
+      );
     } finally {
       setAuthLoading(false);
     }
   };
 
+  /**
+   * Sends a Firebase password-reset email. This is the ONLY way to recover a
+   * staff account — no shared passwords are stored anywhere in the app.
+   */
+  const requestPasswordReset = async (email: string): Promise<{ ok: boolean; message: string }> => {
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail.includes('@')) {
+      return { ok: false, message: 'Enter the email address of the account first.' };
+    }
+    try {
+      await sendPasswordResetEmail(auth, cleanEmail);
+      return {
+        ok: true,
+        message: `Password reset link sent to ${cleanEmail}. Check the inbox (and spam) on that account.`,
+      };
+    } catch (err) {
+      console.error('Password reset failed:', err);
+      return {
+        ok: false,
+        message: describeFirebaseAuthError(err),
+      };
+    }
+  };
+
   const quickDemoLogin = (role: UserRole) => {
     setAuthError(null);
+    if (firebaseProfileRef.current) {
+      setAuthError('Sign out of your real account first to explore the demo.');
+      return;
+    }
     const found = registeredUsers.find((u) => u.role === role);
     const fallback: UserProfile =
       found ||
@@ -1296,14 +1049,13 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         : role === 'kitchen'
           ? sample.initialUsers[2]
           : sample.initialUsers[0]);
-    if (!canUserAccessPortal(activePortal, fallback.role)) {
+    if (!canUserAccessPortal(activePortalRef.current, fallback.role)) {
       setAuthError(
         `Role "${fallback.role.toUpperCase()}" does not have permission for this website.`
       );
       return;
     }
-    setCurrentUser(fallback);
-    void requestInMemorySessionForUser(activePortal, fallback);
+    setPortalUsers((prev) => ({ ...prev, [activePortalRef.current]: fallback }));
   };
 
   const logout = async () => {
@@ -1312,9 +1064,18 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     } catch {
       // ignore
     }
-    setPortalSessionToken(activePortal, null);
-    setCurrentUser(null);
+    setFirebaseProfile(null);
+    setIsFirebaseConnectedUser(false);
+    setSyncError(null);
+    // Clear every demo session and the local data mirrors so a shared device
+    // never leaks the previous user's orders/slots to the next person.
+    setPortalUsers({ order: null, kitchen: null, admin: null });
+    setOrders([]);
+    setSlotBookings({});
     setCart({});
+    setReadyBannerOrder(null);
+    previousStatusMapRef.current = {};
+    notifiedReadyOrderIdsRef.current.clear();
   };
 
   const updateOwnProfile = async (fullName: string, studentStaffId: string) => {
@@ -1329,21 +1090,16 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       fullName: cleanName,
       studentStaffId: cleanId,
     };
+    if (isFirebaseConnectedUser && auth.currentUser) {
+      await updateDoc(doc(db, 'users', auth.currentUser.uid), {
+        fullName: cleanName,
+        studentStaffId: cleanId,
+      });
+    }
     setCurrentUser(updated);
     setRegisteredUsers((prev) =>
       prev.map((u) => (u.uid === currentUser.uid ? updated : u))
     );
-
-    if (isFirebaseConnectedUser && auth.currentUser && currentUser.uid === auth.currentUser.uid) {
-      try {
-        await updateDoc(doc(db, 'users', auth.currentUser.uid), {
-          fullName: cleanName,
-          studentStaffId: cleanId,
-        });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `users/${auth.currentUser.uid}`);
-      }
-    }
   };
 
   const updateSettings = async (partial: Partial<CanteenSettings>) => {
@@ -1353,25 +1109,20 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       ...settings,
       ...partial,
     };
+    // Firestore rejects `undefined` values, and the rules allow only known keys,
+    // so drop empty/undefined fields before the write.
+    const payload: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(nextSettings)) {
+      if (value === undefined || value === null) continue;
+      payload[key] = value;
+    }
+
+    if (isFirebaseConnectedUser && auth.currentUser) {
+      // Connected mode: the shared doc is the source of truth. If the write is
+      // rejected the UI must NOT pretend the setting changed.
+      await setDoc(doc(db, 'settings', 'global'), payload);
+    }
     setSettings(nextSettings);
-
-    try {
-      await fetch('/api/sync/menu-settings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ settings: nextSettings }),
-      });
-    } catch {
-      // ignore offline
-    }
-
-    if (canFirebaseUserActAsStaff()) {
-      try {
-        await setDoc(doc(db, 'settings', 'global'), nextSettings);
-      } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, 'settings/global');
-      }
-    }
   };
 
   const saveMenuItem = async (item: Omit<MenuItem, 'id'> & { id?: string }) => {
@@ -1389,155 +1140,76 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       available: Boolean(item.available),
     };
 
-    const nextMenu = menu.some((m) => m.id === itemId)
-      ? menu.map((m) => (m.id === itemId ? cleanItem : m))
-      : [cleanItem, ...menu];
-    setMenu(nextMenu);
-
-    try {
-      await fetch('/api/sync/menu-settings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ menu: nextMenu }),
-      });
-    } catch {
-      // ignore offline
+    if (isFirebaseConnectedUser && auth.currentUser) {
+      // Only the fields the security rules accept (dietaryBadge is derived from
+      // the name/description and is never persisted).
+      const { id: _id, dietaryBadge: _badge, createdAt: _c, updatedAt: _u, ...payload } = cleanItem;
+      await setDoc(doc(db, 'menu', itemId), { ...payload, updatedAt: Date.now() });
     }
-
-    if (canFirebaseUserActAsAdmin()) {
-      try {
-        const { id: _id, ...payload } = cleanItem;
-        await setDoc(doc(db, 'menu', itemId), payload);
-      } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `menu/${itemId}`);
-      }
-    }
+    setMenu((prev) => {
+      const exists = prev.some((m) => m.id === itemId);
+      return exists ? prev.map((m) => (m.id === itemId ? cleanItem : m)) : [cleanItem, ...prev];
+    });
   };
 
   const updateMenuItemPhoto = async (itemId: string, photoUrl: string) => {
+    // Firestore rules only allow admins to change menu photos — align the
+    // client so other roles never produce a local-only divergence.
+    if (currentUser?.role !== 'admin') return;
     const trimmed = photoUrl.trim();
     const defaultItem = SEED_SOUTH_INDIAN_MENU.find((m) => m.id === itemId);
     const resolvedPhoto = trimmed || defaultItem?.photo || SEED_SOUTH_INDIAN_MENU[0].photo;
 
-    const nextMenu = menu.map((m) =>
-      m.id === itemId ? { ...m, photo: resolvedPhoto } : m
+    if (isFirebaseConnectedUser && auth.currentUser) {
+      await updateDoc(doc(db, 'menu', itemId), { photo: resolvedPhoto });
+    }
+    setMenu((prev) =>
+      prev.map((m) => (m.id === itemId ? { ...m, photo: resolvedPhoto } : m))
     );
-    setMenu(nextMenu);
-
-    try {
-      await fetch('/api/sync/menu-settings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ menu: nextMenu }),
-      });
-    } catch {
-      // ignore offline
-    }
-
-    if (
-      canFirebaseUserActAsStaff() &&
-      (currentUser?.role === 'admin' || currentUser?.role === 'kitchen')
-    ) {
-      try {
-        await updateDoc(doc(db, 'menu', itemId), { photo: resolvedPhoto });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `menu/${itemId}`);
-      }
-    }
   };
 
   const deleteMenuItem = async (id: string) => {
     if (currentUser?.role !== 'admin') return;
-    const nextMenu = menu.filter((m) => m.id !== id);
-    setMenu(nextMenu);
-
-    try {
-      await fetch('/api/sync/menu-settings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ menu: nextMenu }),
-      });
-    } catch {
-      // ignore offline
+    if (isFirebaseConnectedUser && auth.currentUser) {
+      await deleteDoc(doc(db, 'menu', id));
     }
-
-    if (canFirebaseUserActAsAdmin()) {
-      try {
-        await deleteDoc(doc(db, 'menu', id));
-      } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, `menu/${id}`);
-      }
-    }
+    setMenu((prev) => prev.filter((m) => m.id !== id));
   };
 
   const toggleMenuItemAvailability = async (id: string, available: boolean) => {
     if (currentUser?.role !== 'admin' && currentUser?.role !== 'kitchen') return;
-    const nextMenu = menu.map((m) => {
-      if (m.id !== id) return m;
-      const currentCount = resolveMenuItemInventoryCount(m);
-      const nextCount = available
-        ? currentCount > 0
-          ? currentCount
-          : Math.max(10, DEFAULT_MENU_INVENTORY_COUNTS[id] || 12)
-        : 0;
-      return { ...m, available, inventoryCount: nextCount };
-    });
-    setMenu(nextMenu);
 
-    try {
-      await fetch('/api/sync/menu-settings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ menu: nextMenu }),
-      });
-    } catch {
-      // ignore offline
+    // Write the shared doc FIRST: if stock could not be updated, the kitchen
+    // must not be told the item is sold out (and must not refund orders).
+    if (isFirebaseConnectedUser && auth.currentUser) {
+      await updateDoc(doc(db, 'menu', id), { available });
     }
+    setMenu((prev) => prev.map((m) => (m.id === id ? { ...m, available } : m)));
 
-    if (canFirebaseUserActAsStaff()) {
-      try {
-        await updateDoc(doc(db, 'menu', id), { available });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `menu/${id}`);
+    // If an item runs out (!available), automatically refund any 'placed' orders containing this item!
+    if (!available) {
+      const affectedOrders = orders.filter(
+        (o) => o.status === 'placed' && o.items.some((i) => i.itemId === id)
+      );
+      for (const ord of affectedOrders) {
+        await rejectKitchenOrderWithRefund(
+          ord.id,
+          'Item ran out of stock — automatic Cashfree refund triggered'
+        );
       }
     }
-  };
 
-  const updateMenuItemInventory = async (id: string, nextCount: number) => {
-    if (currentUser?.role !== 'admin' && currentUser?.role !== 'kitchen') return;
-    const clamped = Math.max(0, Math.min(200, Math.floor(Number(nextCount) || 0)));
-    const nextAvailable = clamped > 0;
-
-    const nextMenu = menu.map((m) =>
-      m.id === id ? { ...m, inventoryCount: clamped, available: nextAvailable } : m
-    );
-    setMenu(nextMenu);
-
-    try {
-      await fetch('/api/sync/menu-settings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ menu: nextMenu }),
-      });
-    } catch {
-      // ignore offline
-    }
-
-    if (canFirebaseUserActAsStaff()) {
-      try {
-        await updateDoc(doc(db, 'menu', id), { available: nextAvailable });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `menu/${id}`);
-      }
-    }
   };
 
   const setItemQuantity = (itemId: string, qty: number) => {
     const targetItem = menu.find((m) => m.id === itemId);
     if (!targetItem || !targetItem.available) return;
-    const maxAllowed = getMaxOrderableQuantity(targetItem);
-    if (maxAllowed <= 0) return;
-    const clamped = Math.min(maxAllowed, Math.max(0, Math.floor(qty)));
+    // Never allow more than the kitchen actually has in stock.
+    const maxOrderable = getMaxOrderableQuantity(targetItem);
+    const clamped = Math.min(maxOrderable, Math.max(0, Math.floor(qty)));
+    if (clamped <= 0 && Math.floor(qty) > 0) {
+      return; // item is out of stock — leave the cart untouched
+    }
     setCart((prev) => {
       const next = { ...prev };
       if (clamped <= 0) {
@@ -1558,18 +1230,90 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     for (const snapItem of order.items) {
       const liveItem = menu.find((m) => m.id === snapItem.itemId);
-      const maxAllowed = liveItem ? getMaxOrderableQuantity(liveItem) : 0;
-      if (!liveItem || !liveItem.available || maxAllowed <= 0) {
+      if (!liveItem || !liveItem.available) {
         skippedNames.push(snapItem.name);
         continue;
       }
       const existingQty = nextCart[liveItem.id] || 0;
-      nextCart[liveItem.id] = Math.min(maxAllowed, existingQty + snapItem.quantity);
+      nextCart[liveItem.id] = Math.min(9, existingQty + snapItem.quantity);
       addedCount += 1;
     }
 
     setCart(nextCart);
     return { addedCount, skippedNames };
+  };
+
+  /**
+   * Creates a Cashfree order and opens the payment window. Only used when the
+   * admin switched TEST_MODE off. Returns the gateway payment id when the money
+   * is actually captured; throws when the shopper cancels or the gateway fails —
+   * in which case NO order is created and the cart is left intact.
+   */
+  const authorizeCashfreePayment = async (params: {
+    orderId: string;
+    amount: number;
+    customerEmail: string;
+    customerName: string;
+    customerPhone?: string;
+  }): Promise<{ paymentId: string; gatewayMode: 'cashfree_api' | 'sandbox_test_ledger' }> => {
+    const createRes = await fetch('/api/cashfree/create-order', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        orderId: params.orderId,
+        amount: params.amount,
+        customerEmail: params.customerEmail,
+        customerName: params.customerName,
+        customerPhone: params.customerPhone,
+        returnUrl:
+          typeof window !== 'undefined'
+            ? `${window.location.origin}/orders?paid=1&orderId=${encodeURIComponent(params.orderId)}`
+            : undefined,
+      }),
+    });
+    const created = await createRes.json().catch(() => ({}));
+    if (!createRes.ok) {
+      throw new Error(
+        typeof created.error === 'string' && created.error
+          ? created.error
+          : 'Could not start the payment. Please retry in a moment.'
+      );
+    }
+
+    // Local sandbox (no Cashfree keys configured): simulate a successful payment
+    // so the ordering → kitchen → refund flow can still be tested end to end.
+    if (created.gatewayMode === 'sandbox_test_ledger' || !created.paymentSessionId) {
+      return { paymentId: `cf_pay_${Date.now().toString().slice(-8)}`, gatewayMode: 'sandbox_test_ledger' };
+    }
+
+    const { openCashfreeCheckout } = await import('../utils/cashfreeClient');
+    const outcome = await openCashfreeCheckout({
+      paymentSessionId: String(created.paymentSessionId),
+      mode: created.environment === 'production' ? 'production' : 'sandbox',
+    });
+    if (outcome.error) throw new Error(outcome.error);
+    if (outcome.cancelled) {
+      throw new Error('Payment cancelled — you have not been charged and no order was placed.');
+    }
+
+    // Never trust the browser's word: ask our server, which asks Cashfree.
+    const statusRes = await fetch('/api/cashfree/order-status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ orderId: params.orderId }),
+    });
+    const statusData = await statusRes.json().catch(() => ({}));
+    if (!statusRes.ok || statusData.orderStatus !== 'PAID') {
+      throw new Error(
+        typeof statusData.error === 'string' && statusData.error
+          ? statusData.error
+          : 'We could not confirm the payment with Cashfree. No order was placed — if money was debited it is refunded automatically.'
+      );
+    }
+    return {
+      paymentId: String(statusData.paymentId || `cf_pay_${Date.now().toString().slice(-8)}`),
+      gatewayMode: 'cashfree_api',
+    };
   };
 
   const placeOrder = async ({
@@ -1583,6 +1327,11 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }): Promise<CanteenOrder> => {
     if (!currentUser) {
       throw new Error('Please sign in to place an order.');
+    }
+    if (!isFirebaseConnectedUser || !auth.currentUser) {
+      throw new Error(
+        'Demo mode keeps orders on this device only. Sign up or log in with your campus account so the kitchen sees your order instantly on every phone.'
+      );
     }
     if (!settings.isOpen) {
       throw new Error('The canteen is currently closed. Ordering is blocked.');
@@ -1606,8 +1355,10 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
     const resolvedSlotId = targetSlot.slotId;
 
-    // 1. Calculate authoritative Quiet-Slot Discount on the server via /api/calculate-discount (honoring 0 when no slot qualifies)
-    let serverDiscount = targetSlot.discountAmount || 0;
+    // 1. Server-authoritative quiet-slot discount via /api/calculate-discount.
+    // The server's verdict wins — including "0 = no quiet slot" — we only fall
+    // back to the locally computed value when the server is unreachable.
+    let serverDiscount = targetSlot.discountAmount;
     try {
       const discRes = await fetch('/api/calculate-discount', {
         method: 'POST',
@@ -1624,11 +1375,10 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       });
       if (discRes.ok) {
         const discData = await discRes.json();
-        const apiDiscount = Number(discData.discountAmount ?? 0);
-        serverDiscount = Number.isFinite(apiDiscount) && apiDiscount >= 0 ? apiDiscount : 0;
+        serverDiscount = Number(discData.discountAmount || 0);
       }
     } catch {
-      serverDiscount = targetSlot.discountAmount || 0;
+      serverDiscount = targetSlot.discountAmount;
     }
 
     // 2. Read authoritative prices from the menu and snapshot item names & prices
@@ -1636,17 +1386,45 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (snapshot.items.length === 0) {
       throw new Error('Your cart has no available items.');
     }
+    if (snapshot.skippedSoldOutNames.length > 0) {
+      throw new Error(
+        `Just sold out: ${snapshot.skippedSoldOutNames.join(', ')}. ${
+          snapshot.items.length > 0
+            ? 'Remove it to continue with the rest of your cart.'
+            : 'Please pick something else.'
+        }`
+      );
+    }
 
     const dateStr = getTodayDateStr();
     const nowMs = Date.now();
-    const randomSuffix = Math.floor(Math.random() * 900 + 100);
-    const orderId = `ord_${nowMs}_${randomSuffix}`;
+    const orderId = `ord_${nowMs}`;
     const paymentId = `cf_pay_${nowMs.toString().slice(-6)}`;
+
+    // 0. Money first, after the slot is resolved so an already-full slot is
+    // never charged. With live Cashfree (TEST_MODE off) the payment must be
+    // captured BEFORE the order document exists: a cancelled or failed payment
+    // throws here, so the kitchen never sees an unpaid order.
+    let settledPaymentId = paymentId;
+    let paymentWasCaptured = false;
+    const needsGatewayPayment = !settings.testMode;
+    if (needsGatewayPayment) {
+      settledPaymentId = (await authorizeCashfreePayment({
+        orderId,
+        amount: snapshot.totalAmount,
+        customerEmail: currentUser.email,
+        customerName: currentUser.fullName,
+      })).paymentId;
+      paymentWasCaptured = true;
+    }
+
 
     let assignedToken = 101;
 
-    // 3. Execute atomic transaction for slot booking & daily token number (#101, #102...)
-    if (isFirebaseConnectedUser && auth.currentUser) {
+    // 3. Atomic transaction: slot booking + daily token (#101, #102…) + order
+    // creation in ONE commit. This is the only path that writes orders, and the
+    // shared Firestore listeners push it to every other signed-in device.
+    try {
       await runTransaction(db, async (tx) => {
         const slotRef = doc(db, 'slots', resolvedSlotId);
         const counterRef = doc(db, 'counters', dateStr);
@@ -1659,30 +1437,51 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
         const currentBooked = slotSnap.exists()
           ? Number(slotSnap.data().bookedCount || 0)
-          : targetSlot.bookedCount;
+          : 0;
 
-        if (currentBooked >= settings.ordersPerSlot) {
+        const slotCapacity = Math.max(
+          1,
+          Number(
+            settings.ordersPerSlot ||
+              (slotSnap.exists() ? slotSnap.data().capacity : 0)
+          )
+        );
+        if (currentBooked >= slotCapacity) {
           throw new Error('Slot just filled up! Another student took the last place.');
         }
 
+        // Daily counter restarts at 101 every day (rules enforce first create
+        // == 101 and each update == previous + 1).
         const lastToken = counterSnap.exists()
           ? Number(counterSnap.data().lastToken || 100)
-          : Math.max(100, ...orders.map((o) => o.tokenNumber));
-
+          : 100;
         assignedToken = lastToken + 1;
+        if (assignedToken > 99999) {
+          throw new Error('Daily token limit reached — please contact the canteen counter.');
+        }
 
-        tx.set(slotRef, {
-          slotId: resolvedSlotId,
-          dateStr,
-          timeStr: targetSlot.timeStr,
-          bookedCount: currentBooked + 1,
-          capacity: settings.ordersPerSlot,
-        });
+        // Slot seat: create the slot when it does not exist yet, otherwise move
+        // ONE seat so the security rules' ±1 invariant holds.
+        if (slotSnap.exists()) {
+          tx.update(slotRef, { bookedCount: currentBooked + 1, updatedAt: nowMs });
+        } else {
+          tx.set(slotRef, {
+            slotId: resolvedSlotId,
+            dateStr,
+            timeStr: targetSlot.timeStr,
+            bookedCount: 1,
+            capacity: slotCapacity,
+            updatedAt: nowMs,
+          });
+        }
 
-        tx.set(counterRef, {
-          dateStr,
-          lastToken: assignedToken,
-        });
+        // Daily counter: first order of the day creates token 101, later ones
+        // increment by exactly one (rules enforce both).
+        if (counterSnap.exists()) {
+          tx.update(counterRef, { lastToken: assignedToken, updatedAt: nowMs });
+        } else {
+          tx.set(counterRef, { dateStr, lastToken: assignedToken, updatedAt: nowMs });
+        }
 
         const newOrderDoc: Omit<CanteenOrder, 'id'> = {
           userId: auth.currentUser!.uid,
@@ -1701,7 +1500,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
           totalAmount: snapshot.totalAmount,
           status: 'placed',
           paymentMode: settings.testMode ? 'test' : 'cashfree',
-          paymentId,
+          paymentId: settledPaymentId,
           refundStatus: 'none',
           maxPrepTimeMinutes: snapshot.maxPrepTimeMinutes,
           createdAtMs: nowMs,
@@ -1710,21 +1509,47 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
         tx.set(orderRef, newOrderDoc);
       });
-    } else {
-      const currentBooked = slotBookings[resolvedSlotId] || 0;
-      if (currentBooked >= settings.ordersPerSlot) {
-        throw new Error('Slot just filled up! Another student took the last place.');
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('Slot just filled up')) {
+        throw err;
       }
-      const maxExistingToken = orders.reduce(
-        (max, o) => (o.dateStr === dateStr ? Math.max(max, o.tokenNumber) : max),
-        100
+      // Never fake a local order: if it did not commit to Firestore, the
+      // kitchen would never see it. Surface a clear, honest error instead.
+      console.error('Order transaction failed:', err);
+
+      // Money was already captured but the order could not be saved (lost
+      // connection, slot race). Refund immediately instead of keeping the cash.
+      if (paymentWasCaptured) {
+        const refund = await triggerServerCashfreeRefund(
+          {
+            id: orderId,
+            tokenNumber: 0,
+            userEmail: currentUser.email,
+            totalAmount: snapshot.totalAmount,
+          } as CanteenOrder,
+          'Order could not be saved after payment — automatic refund'
+        );
+        throw new Error(
+          refund.refundStatus === 'processed'
+            ? `Your payment of ₹${snapshot.totalAmount} was refunded (${refund.refundId}) because the order could not be saved. Please try again.`
+            : `Your payment of ₹${snapshot.totalAmount} could not be refunded automatically (${refund.refundReason}). Please show this message at the counter.`
+        );
+      }
+
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'permission-denied') {
+        throw new Error(
+          'The canteen server rejected this order (permission denied). Re-open the app or sign in again, then retry.'
+        );
+      }
+      throw new Error(
+        'Could not save your order to the shared kitchen queue. Please check your connection and try again.'
       );
-      assignedToken = maxExistingToken + 1;
     }
 
-    let createdOrder: CanteenOrder = {
+    const createdOrder: CanteenOrder = {
       id: orderId,
-      userId: isFirebaseConnectedUser && auth.currentUser ? auth.currentUser.uid : currentUser.uid,
+      userId: currentUser.uid,
       userEmail: currentUser.email,
       userName: currentUser.fullName,
       studentStaffId: currentUser.studentStaffId,
@@ -1740,38 +1565,34 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       totalAmount: snapshot.totalAmount,
       status: 'placed',
       paymentMode: settings.testMode ? 'test' : 'cashfree',
-      paymentId,
+      paymentId: settledPaymentId,
       refundStatus: 'none',
       maxPrepTimeMinutes: snapshot.maxPrepTimeMinutes,
       createdAtMs: nowMs,
       updatedAtMs: nowMs,
     };
 
-    // Mark as known on this phone so we don't chime our own newly placed order as a remote arrival
-    knownOrderIdsRef.current.add(orderId);
-
-    // Deduct ordered quantities from live menu stock and sync across all phones
-    const nextMenuAfterOrder = deductOrderItemsFromMenuInventory(menu, snapshot.items);
-    setMenu(nextMenuAfterOrder);
-
-    // 4. Broadcast order and updated menu stock to all phones via /api/sync/order (also assigns authoritative campus-wide token # and records Cashfree payment)
-    try {
-      const syncRes = await fetch('/api/sync/order', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ order: createdOrder, menu: nextMenuAfterOrder }),
-      });
-      if (syncRes.ok) {
-        const syncData = await syncRes.json();
-        if (syncData.order) {
-          createdOrder = syncData.order as CanteenOrder;
+    // Deduct the ordered quantity from live stock (shared menu doc), so the next
+    // student on any phone sees the reduced count. Marketplace-style, optional per
+    // item: items without an inventoryCount keep their default.
+    if (isFirebaseConnectedUser && auth.currentUser) {
+      const stockUpdates = deductOrderItemsFromMenuInventory(menu, snapshot.items).filter(
+        (updatedItem) => {
+          const before = menu.find((m) => m.id === updatedItem.id);
+          return before && before.inventoryCount !== updatedItem.inventoryCount;
         }
-        if (syncData.state) {
-          applyServerSyncPayload(syncData.state);
+      );
+      for (const updatedItem of stockUpdates) {
+        try {
+          await updateDoc(doc(db, 'menu', updatedItem.id), {
+            inventoryCount: updatedItem.inventoryCount,
+            available: updatedItem.available,
+          });
+        } catch (err) {
+          // Stock bookkeeping must never block a paid order; the kitchen can correct it.
+          console.error(`Could not deduct stock for ${updatedItem.name}:`, err);
         }
       }
-    } catch {
-      // Fallback if offline
     }
 
     // Update slot booking count & orders state
@@ -1779,9 +1600,10 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       ...prev,
       [resolvedSlotId]: (prev[resolvedSlotId] || 0) + 1,
     }));
-    setOrders((prev) => mergeSyncedOrders(prev, [createdOrder], clearedAtMsRef.current));
+    setOrders((prev) => [createdOrder, ...prev]);
     previousStatusMapRef.current[orderId] = 'placed';
     setCart({});
+
 
     return createdOrder;
   };
@@ -1789,27 +1611,11 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const triggerServerCashfreeRefund = async (
     order: CanteenOrder,
     reason: string
-  ): Promise<{
-    refundStatus: 'processed' | 'failed';
-    refundId?: string;
-    refundReason: string;
-  }> => {
+  ): Promise<{ refundStatus: 'processed' | 'failed'; refundId: string; refundReason: string }> => {
     try {
-      const activeToken =
-        sessionToken ||
-        (currentUser ? await requestInMemorySessionForUser(activePortal, currentUser) : null);
-
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'SaptienCanteenClient',
-      };
-      if (activeToken) {
-        headers.Authorization = `Bearer ${activeToken}`;
-      }
-
       const res = await fetch('/api/cashfree/refund', {
         method: 'POST',
-        headers,
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           orderId: order.id,
           paymentId: order.paymentId,
@@ -1827,78 +1633,134 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
           refundReason: reason,
         };
       }
+      const detail =
+        typeof data.error === 'string' && data.error
+          ? data.error
+          : `refund service returned HTTP ${res.status}`;
+      console.error('Refund failed:', detail);
       return {
         refundStatus: 'failed',
-        refundId: data.refundId ? String(data.refundId) : undefined,
-        refundReason: data.error ? `${reason} (Refund gateway error: ${data.error})` : `${reason} (Refund gateway error)`,
+        refundId: '',
+        refundReason: `${reason} — refund failed (${detail}). Ask the canteen counter to retry.`,
       };
-    } catch (err: unknown) {
+    } catch (err) {
+      console.error('Refund request failed:', err);
       return {
         refundStatus: 'failed',
-        refundReason: `${reason} (Refund request failed: ${err instanceof Error ? err.message : 'network error'})`,
+        refundId: '',
+        refundReason: `${reason} — refund service unreachable. Ask the canteen counter to retry.`,
       };
     }
   };
 
-  const cancelCustomerOrder = async (orderId: string) => {
+  const cancelCustomerOrder = async (
+    orderId: string
+  ): Promise<{ refundStatus: 'processed' | 'failed'; refundId: string; refundReason: string } | null> => {
     const target = orders.find((o) => o.id === orderId);
-    if (!target) return;
+    if (!target) return null;
     if (target.status !== 'placed') {
       throw new Error('Orders can only be cancelled before Preparing starts.');
     }
 
+    // Demo (non-Firebase) sessions only own local state.
+    if (!isFirebaseConnectedUser || !auth.currentUser) {
+      const nowMs = Date.now();
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.id === orderId
+            ? {
+                ...o,
+                status: 'cancelled' as OrderStatus,
+                refundStatus: 'processed' as const,
+                refundId: `local_${nowMs}`,
+                refundReason: 'Customer cancelled (demo mode)',
+                updatedAtMs: nowMs,
+              }
+            : o
+        )
+      );
+      setSlotBookings((prev) => ({
+        ...prev,
+        [target.slotId]: Math.max(0, (prev[target.slotId] || 1) - 1),
+      }));
+      return { refundStatus: 'processed', refundId: `local_${nowMs}`, refundReason: 'Cancelled (demo mode)' };
+    }
+
+    // 1. Authoritative pre-check: never refund an order the kitchen already took.
+    const orderRef = doc(db, 'orders', orderId);
+    const preSnap = await getDoc(orderRef);
+    if (!preSnap.exists()) {
+      throw new Error('This order no longer exists.');
+    }
+    if ((preSnap.data() as CanteenOrder).status !== 'placed') {
+      throw new Error('This order has already started preparing and can no longer be cancelled.');
+    }
+
+    // 2. Refund first so the single order write can carry the REAL refund result.
     const refundInfo = await triggerServerCashfreeRefund(
       target,
       'Customer cancelled before Preparing'
     );
 
+    // 3. One atomic write: cancel the order AND release the slot seat so every
+    // device sees the cancellation and the freed capacity together.
     const nowMs = Date.now();
-    const updatedOrder: CanteenOrder = {
-      ...target,
-      status: 'cancelled',
-      refundStatus: refundInfo.refundStatus,
-      refundId: refundInfo.refundId,
-      refundReason: refundInfo.refundReason,
-      updatedAtMs: nowMs,
-    };
+    try {
+      await runTransaction(db, async (tx) => {
+        const slotRef = doc(db, 'slots', target.slotId);
+        const [orderSnap, slotSnap] = await Promise.all([tx.get(orderRef), tx.get(slotRef)]);
+        if (!orderSnap.exists()) {
+          throw new Error('This order no longer exists.');
+        }
+        if ((orderSnap.data() as CanteenOrder).status !== 'placed') {
+          throw new Error(
+            refundInfo.refundStatus === 'processed'
+              ? `Your refund (${refundInfo.refundId}) was issued, but the kitchen had already started preparing this order — please show the refund ID at the counter.`
+              : 'This order has already started preparing and can no longer be cancelled.'
+          );
+        }
+        tx.update(orderRef, {
+          status: 'cancelled',
+          refundStatus: refundInfo.refundStatus,
+          refundReason: refundInfo.refundReason,
+          ...(refundInfo.refundId ? { refundId: refundInfo.refundId } : {}),
+          updatedAtMs: nowMs,
+        });
+        if (slotSnap.exists()) {
+          const booked = Number(slotSnap.data().bookedCount || 0);
+          tx.update(slotRef, { bookedCount: Math.max(0, booked - 1) });
+        }
+      });
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('refund')) throw err;
+      if (err instanceof Error && err.message.includes('no longer exists')) throw err;
+      if (err instanceof Error && err.message.includes('started preparing')) throw err;
+      console.error('Cancel order transaction failed:', err);
+      throw new Error(
+        'Could not cancel the order — check your connection and try again, or ask the canteen counter.'
+      );
+    }
 
+    // 4. Local mirror (listeners will confirm the same state).
     setOrders((prev) =>
-      prev.map((o) => (o.id === orderId ? updatedOrder : o))
+      prev.map((o) =>
+        o.id === orderId
+          ? {
+              ...o,
+              status: 'cancelled',
+              refundStatus: refundInfo.refundStatus,
+              ...(refundInfo.refundId ? { refundId: refundInfo.refundId } : {}),
+              refundReason: refundInfo.refundReason,
+              updatedAtMs: nowMs,
+            }
+          : o
+      )
     );
-
-    // Release slot capacity
     setSlotBookings((prev) => ({
       ...prev,
       [target.slotId]: Math.max(0, (prev[target.slotId] || 1) - 1),
     }));
-
-    try {
-      await fetch('/api/sync/order-update', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ orderId, order: updatedOrder }),
-      });
-    } catch {
-      // ignore offline
-    }
-
-    if (
-      isFirebaseConnectedUser &&
-      auth.currentUser &&
-      (target.userId === auth.currentUser.uid || canFirebaseUserActAsStaff())
-    ) {
-      try {
-        await updateDoc(doc(db, 'orders', orderId), {
-          status: 'cancelled',
-          refundStatus: refundInfo.refundStatus,
-          refundId: refundInfo.refundId,
-          refundReason: refundInfo.refundReason,
-          updatedAtMs: nowMs,
-        });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `orders/${orderId}`);
-      }
-    }
+    return refundInfo;
   };
 
   const advanceKitchenOrderStatus = async (orderId: string, nextStatus: OrderStatus) => {
@@ -1915,19 +1777,30 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       updatedAtMs: nowMs,
     };
 
+    // Shared queue first: only show the new status locally once Firestore has
+    // accepted it, otherwise the kitchen screen would lie about the order.
+    if (isFirebaseConnectedUser && auth.currentUser) {
+      try {
+        await updateDoc(doc(db, 'orders', orderId), {
+          status: nextStatus,
+          ...(readyAtMs ? { readyAtMs } : {}),
+          updatedAtMs: nowMs,
+        });
+      } catch (err) {
+        console.error(`Could not move order ${orderId} to ${nextStatus}:`, err);
+        throw new Error(
+          'The shared kitchen queue did not accept that update. Check the connection and try again.'
+        );
+      }
+    }
+
+    // Only announce "ready" once the write really landed.
     if (
       nextStatus === 'ready' &&
       !notifiedReadyOrderIdsRef.current.has(target.id)
     ) {
       notifiedReadyOrderIdsRef.current.add(target.id);
       setReadyBannerOrder(updatedOrder);
-      if (
-        shouldPromptOrderFeedbackOnReady(target.status, updatedOrder) &&
-        !promptedFeedbackOrderIdsRef.current.has(target.id)
-      ) {
-        promptedFeedbackOrderIdsRef.current.add(target.id);
-        setFeedbackPromptOrder(updatedOrder);
-      }
       if (pushAlertsEnabled) {
         void sendOrderReadyBrowserPushNotification(updatedOrder);
       } else {
@@ -1940,134 +1813,138 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setOrders((prev) =>
       prev.map((o) => (o.id === orderId ? updatedOrder : o))
     );
-
-    try {
-      await fetch('/api/sync/order-update', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ orderId, order: updatedOrder }),
-      });
-    } catch {
-      // ignore offline
-    }
-
-    if (canFirebaseUserActAsStaff()) {
-      try {
-        await updateDoc(doc(db, 'orders', orderId), {
-          status: nextStatus,
-          ...(readyAtMs ? { readyAtMs } : {}),
-          updatedAtMs: nowMs,
-        });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `orders/${orderId}`);
-      }
-    }
   };
 
   const rejectKitchenOrderWithRefund = async (orderId: string, reason: string) => {
     if (currentUser?.role !== 'kitchen' && currentUser?.role !== 'admin') return;
     const target = orders.find((o) => o.id === orderId);
     if (!target) return;
+    const isTerminal = ['collected', 'cancelled', 'rejected', 'no_show'].includes(target.status);
+    if (isTerminal) {
+      throw new Error('This order is already in a terminal state — no refund is needed.');
+    }
 
     const refundInfo = await triggerServerCashfreeRefund(target, reason);
     const nowMs = Date.now();
-    const updatedOrder: CanteenOrder = {
-      ...target,
-      status: 'rejected',
-      refundStatus: refundInfo.refundStatus,
-      refundId: refundInfo.refundId,
-      refundReason: refundInfo.refundReason,
-      updatedAtMs: nowMs,
-    };
+
+    if (isFirebaseConnectedUser && auth.currentUser) {
+      // One atomic write: reject the order AND release its slot seat so the
+      // freed capacity shows up on every device at once.
+      try {
+        await runTransaction(db, async (tx) => {
+          const orderRef = doc(db, 'orders', orderId);
+          const slotRef = doc(db, 'slots', target.slotId);
+          const [orderSnap, slotSnap] = await Promise.all([tx.get(orderRef), tx.get(slotRef)]);
+          if (orderSnap.exists()) {
+            const existingStatus = (orderSnap.data() as CanteenOrder).status;
+            if (!['collected', 'cancelled', 'rejected', 'no_show'].includes(existingStatus)) {
+              tx.update(orderRef, {
+                status: 'rejected',
+                refundStatus: refundInfo.refundStatus,
+                refundReason: refundInfo.refundReason,
+                ...(refundInfo.refundId ? { refundId: refundInfo.refundId } : {}),
+                updatedAtMs: nowMs,
+              });
+            }
+          }
+          if (slotSnap.exists()) {
+            const booked = Number(slotSnap.data().bookedCount || 0);
+            tx.update(slotRef, { bookedCount: Math.max(0, booked - 1) });
+          }
+        });
+      } catch (err) {
+        console.error('Reject order transaction failed:', err);
+        throw new Error(
+          `Could not reject the order${refundInfo.refundStatus === 'processed' ? ` — your refund (${refundInfo.refundId}) WAS issued, so please note it down` : ''}. Check your connection and try again.`
+        );
+      }
+    }
 
     setOrders((prev) =>
-      prev.map((o) => (o.id === orderId ? updatedOrder : o))
+      prev.map((o) =>
+        o.id === orderId
+          ? {
+              ...o,
+              status: 'rejected',
+              refundStatus: refundInfo.refundStatus,
+              ...(refundInfo.refundId ? { refundId: refundInfo.refundId } : {}),
+              refundReason: refundInfo.refundReason,
+              updatedAtMs: nowMs,
+            }
+          : o
+      )
     );
 
     setSlotBookings((prev) => ({
       ...prev,
       [target.slotId]: Math.max(0, (prev[target.slotId] || 1) - 1),
     }));
-
-    try {
-      await fetch('/api/sync/order-update', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ orderId, order: updatedOrder }),
-      });
-    } catch {
-      // ignore offline
-    }
-
-    if (canFirebaseUserActAsStaff()) {
-      try {
-        await updateDoc(doc(db, 'orders', orderId), {
-          status: 'rejected',
-          refundStatus: refundInfo.refundStatus,
-          refundId: refundInfo.refundId,
-          refundReason: refundInfo.refundReason,
-          updatedAtMs: nowMs,
-        });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `orders/${orderId}`);
-      }
-    }
+    return refundInfo;
   };
 
   const simulateOrderAgedReadyForNoShow = async (orderId: string) => {
     if (currentUser?.role !== 'kitchen' && currentUser?.role !== 'admin') return;
-    const target = orders.find((o) => o.id === orderId);
-    if (!target) return;
     const nowMs = Date.now();
     const expiredReadyAt = nowMs - (settings.noShowMinutes + 1) * 60 * 1000;
-    const updatedOrder: CanteenOrder = {
-      ...target,
-      status: 'no_show',
-      readyAtMs: expiredReadyAt,
-      refundStatus: 'none',
-      refundReason: `No-show after ${settings.noShowMinutes} mins in Ready state (no refund)`,
-      updatedAtMs: nowMs,
-    };
+    const reason = `No-show after ${settings.noShowMinutes} mins in Ready state (no refund)`;
+
+    if (isFirebaseConnectedUser && auth.currentUser) {
+      try {
+        await updateDoc(doc(db, 'orders', orderId), {
+          status: 'no_show',
+          readyAtMs: expiredReadyAt,
+          refundStatus: 'none',
+          refundReason: reason,
+          updatedAtMs: nowMs,
+        });
+      } catch (err) {
+        console.error('Mark no-show failed:', err);
+        throw new Error(
+          'Could not mark this order as no-show — it may already be completed. Refresh and try again.'
+        );
+      }
+    }
 
     setOrders((prev) =>
-      prev.map((o) => (o.id === orderId ? updatedOrder : o))
+      prev.map((o) =>
+        o.id === orderId
+          ? {
+              ...o,
+              status: 'no_show',
+              readyAtMs: expiredReadyAt,
+              refundStatus: 'none',
+              refundReason: reason,
+              updatedAtMs: nowMs,
+            }
+          : o
+      )
     );
-
-    try {
-      await fetch('/api/sync/order-update', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ orderId, order: updatedOrder }),
-      });
-    } catch {
-      // ignore offline
-    }
   };
 
   const stepActiveOrderDemoStage = (orderId: string) => {
+    // Demo-only helper: real status transitions must go through the kitchen
+    // actions (advanceKitchenOrderStatus) so they persist for every device.
+    if (isFirebaseConnectedUser) return;
     const nowMs = Date.now();
-    let syncedNextOrder: CanteenOrder | null = null;
     setOrders((prev) =>
       prev.map((o) => {
         if (o.id !== orderId) return o;
         const elapsedSec = (nowMs - o.createdAtMs) / 1000;
         if (o.status === 'placed' && elapsedSec < 90) {
           // Move from "About to be accepted" -> "Order accepted"
-          syncedNextOrder = {
+          return {
             ...o,
             createdAtMs: nowMs - 180 * 1000,
             updatedAtMs: nowMs,
           };
-          return syncedNextOrder;
         }
         if (o.status === 'placed') {
           // Move from "Order accepted" -> "Preparing"
-          syncedNextOrder = {
+          return {
             ...o,
             status: 'preparing',
-            updatedAtMs: nowMs,
+            updatedAtMs: nowMs - 120 * 1000,
           };
-          return syncedNextOrder;
         }
         if (o.status === 'preparing') {
           // Move from "Preparing" -> "Prepared (Ready)"
@@ -2087,33 +1964,19 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
           }
           previousStatusMapRef.current[o.id] = 'ready';
           setReadyBannerOrder(readyOrd);
-          if (!promptedFeedbackOrderIdsRef.current.has(o.id) && !readyOrd.feedbackRating) {
-            promptedFeedbackOrderIdsRef.current.add(o.id);
-            setFeedbackPromptOrder(readyOrd);
-          }
-          syncedNextOrder = readyOrd;
           return readyOrd;
         }
         if (o.status === 'ready') {
           // Move from "Prepared" -> "Collected"
-          syncedNextOrder = {
+          return {
             ...o,
             status: 'collected',
             updatedAtMs: nowMs,
           };
-          return syncedNextOrder;
         }
         return o;
       })
     );
-
-    if (syncedNextOrder) {
-      void fetch('/api/sync/order-update', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ orderId, order: syncedNextOrder }),
-      }).catch(() => {});
-    }
   };
 
   const updateUserRoleByEmail = async (
@@ -2128,14 +1991,38 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return { ok: false, message: 'Please enter a user email address.' };
     }
 
+    // Firestore is authoritative when connected: promote the REAL users/{uid}
+    // doc first so the person's live profile listener picks up the new role.
+    if (isFirebaseConnectedUser && auth.currentUser) {
+      try {
+        const q = query(collection(db, 'users'), where('email', '==', cleanEmail));
+        const snap = await getDocs(q);
+        if (snap.empty) {
+          return {
+            ok: false,
+            message: `No live Saptien account found for ${cleanEmail}. Ask them to sign up once on the Ordering website, then run this again.`,
+          };
+        }
+        for (const docSnap of snap.docs) {
+          await updateDoc(doc(db, 'users', docSnap.id), { role: newRole });
+        }
+      } catch (err) {
+        console.error('Role update failed:', err);
+        return {
+          ok: false,
+          message: `Could not update ${cleanEmail} in Firestore — check your admin access and connection.`,
+        };
+      }
+    }
+
     const existing = registeredUsers.find((u) => u.email.toLowerCase() === cleanEmail);
     if (existing) {
       const updatedUser: UserProfile = { ...existing, role: newRole };
       setRegisteredUsers((prev) =>
         prev.map((u) => (u.email.toLowerCase() === cleanEmail ? updatedUser : u))
       );
-      if (currentUser.email.toLowerCase() === cleanEmail) {
-        setCurrentUser(updatedUser);
+      if (firebaseProfileRef.current?.email.toLowerCase() === cleanEmail) {
+        setFirebaseProfile((prev) => (prev ? { ...prev, role: newRole } : prev));
       }
     } else {
       const createdUser: UserProfile = {
@@ -2148,18 +2035,6 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       setRegisteredUsers((prev) => [...prev, createdUser]);
     }
 
-    if (canFirebaseUserActAsAdmin()) {
-      try {
-        const q = query(collection(db, 'users'), where('email', '==', cleanEmail));
-        const snap = await getDocs(q);
-        for (const docSnap of snap.docs) {
-          await updateDoc(doc(db, 'users', docSnap.id), { role: newRole });
-        }
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, 'users');
-      }
-    }
-
     return {
       ok: true,
       message: `Updated ${cleanEmail} to role "${newRole.toUpperCase()}".`,
@@ -2170,7 +2045,6 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     fullName: string;
     email: string;
     staffId: string;
-    password: string;
     role: 'kitchen' | 'admin';
   }): Promise<{ ok: boolean; message: string }> => {
     if (currentUser?.role !== 'admin') {
@@ -2179,12 +2053,17 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const cleanName = params.fullName.trim();
     const cleanEmail = params.email.trim().toLowerCase();
     const cleanStaffId = params.staffId.trim().toUpperCase();
-    const cleanPassword = params.password.trim();
 
-    if (!cleanName || !cleanEmail || !cleanStaffId || !cleanPassword) {
+    if (!cleanName || !cleanEmail || !cleanStaffId) {
       return {
         ok: false,
-        message: 'Full name, email, unique Staff/Admin ID, and password are all required.',
+        message: 'Full name, email, and unique Staff/Admin ID are all required.',
+      };
+    }
+    if (!cleanEmail.includes('@')) {
+      return {
+        ok: false,
+        message: 'Please enter the staff member’s email address — they sign in with it.',
       };
     }
 
@@ -2200,32 +2079,42 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       };
     }
 
-    try {
-      const activeToken =
-        sessionToken ||
-        (currentUser ? await requestInMemorySessionForUser(activePortal, currentUser) : null);
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'SaptienCanteenClient',
-      };
-      if (activeToken) {
-        headers.Authorization = `Bearer ${activeToken}`;
+    // Connected mode: real accounts live in Firebase Auth (created by the staff
+    // member themselves at sign-up). Admin only PROMOTES an existing account by
+    // email — passwords are never created or stored by the admin console.
+    if (isFirebaseConnectedUser && auth.currentUser) {
+      try {
+        const snap = await getDocs(
+          query(collection(db, 'users'), where('email', '==', cleanEmail))
+        );
+        if (snap.empty) {
+          return {
+            ok: false,
+            message: `No Saptien account exists for ${cleanEmail} yet. Ask them to sign up once on the Ordering website, then add them here — they keep their own password.`,
+          };
+        }
+        for (const docSnap of snap.docs) {
+          await updateDoc(doc(db, 'users', docSnap.id), { role: params.role });
+        }
+        const promoted = snap.docs[0].data() as Omit<UserProfile, 'uid'>;
+        setRegisteredUsers((prev) => [
+          ...prev.filter((u) => u.email.toLowerCase() !== cleanEmail),
+          { ...promoted, role: params.role, uid: snap.docs[0].id },
+        ]);
+        return {
+          ok: true,
+          message: `${cleanName} can now sign in on the ${params.role === 'kitchen' ? 'Kitchen' : 'Payment & Admin'} website with ${cleanEmail}.`,
+        };
+      } catch (err) {
+        console.error('addStaffMember failed:', err);
+        return {
+          ok: false,
+          message: 'Could not update the staff role — check your admin access and connection.',
+        };
       }
-      await fetch('/api/auth/register-staff', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          staffId: cleanStaffId,
-          email: cleanEmail,
-          fullName: cleanName,
-          role: params.role,
-          password: cleanPassword,
-        }),
-      });
-    } catch {
-      // ignore offline
     }
 
+    // Demo mode: local directory only, no password stored.
     const newStaffProfile: UserProfile = {
       uid: `staff_${Date.now()}`,
       email: cleanEmail,
@@ -2241,7 +2130,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     return {
       ok: true,
-      message: `Added ${params.role.toUpperCase()} account "${cleanName}" (ID: ${cleanStaffId} · Password hashed with scrypt on server).`,
+      message: `Added ${params.role.toUpperCase()} account "${cleanName}" (${cleanStaffId}) to this device's demo directory. Cross-device sign-in requires a real account.`,
     };
   };
 
@@ -2262,6 +2151,27 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       };
     }
 
+    // Connected mode: revoke staff access by demoting the REAL account to
+    // customer (Firebase Auth accounts cannot be deleted from the client).
+    if (isFirebaseConnectedUser && auth.currentUser) {
+      try {
+        const snap = await getDocs(
+          query(collection(db, 'users'), where('email', '==', target.email))
+        );
+        if (!snap.empty) {
+          for (const docSnap of snap.docs) {
+            await updateDoc(doc(db, 'users', docSnap.id), { role: 'customer' });
+          }
+        }
+      } catch (err) {
+        console.error('removeStaffMember failed:', err);
+        return {
+          ok: false,
+          message: `Could not revoke ${target.email} — check your admin access and connection.`,
+        };
+      }
+    }
+
     setRegisteredUsers((prev) => prev.filter((u) => u.uid !== uid));
     setPortalUsers((prev) => ({
       order: prev.order?.uid === uid ? null : prev.order,
@@ -2271,10 +2181,15 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     return {
       ok: true,
-      message: `Removed ${target.role.toUpperCase()} account "${target.fullName}" (ID: ${target.studentStaffId}).`,
+      message: `Removed staff access for ${target.fullName} (${target.email}). They keep their sign-in but are now a Customer.`,
     };
   };
 
+  /**
+   * Ratings/feedback are written straight to the order document (rules allow the
+   * owner to add feedback keys once the order is ready or collected), so the
+   * kitchen and admin screens see the same review on every device.
+   */
   const openOrderFeedbackModal = (order: CanteenOrder) => {
     setFeedbackPromptOrder(order);
   };
@@ -2287,71 +2202,91 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     orderId: string,
     payload: { rating: number; tags: string[]; comment: string }
   ) => {
-    const validation = validateOrderFeedbackInput(
-      payload.rating,
-      payload.tags,
-      payload.comment
-    );
+    const validation = validateOrderFeedbackInput(payload.rating, payload.tags, payload.comment);
     if (!validation.valid) {
       throw new Error(validation.error || 'Invalid feedback rating.');
     }
 
     const nowMs = Date.now();
-    let updatedTarget: CanteenOrder | null = null;
+    const feedback = {
+      feedbackRating: validation.sanitizedRating,
+      feedbackTags: validation.sanitizedTags,
+      feedbackComment: validation.sanitizedComment,
+      feedbackSubmittedAtMs: nowMs,
+      updatedAtMs: nowMs,
+    };
 
-    setOrders((prev) =>
-      prev.map((o) => {
-        if (o.id !== orderId) return o;
-        updatedTarget = {
-          ...o,
-          feedbackRating: validation.sanitizedRating,
-          feedbackTags: validation.sanitizedTags,
-          feedbackComment: validation.sanitizedComment,
-          feedbackSubmittedAtMs: nowMs,
-          updatedAtMs: nowMs,
-        };
-        return updatedTarget;
-      })
-    );
-
-    if (readyBannerOrder?.id === orderId && updatedTarget) {
-      setReadyBannerOrder(updatedTarget);
+    if (isFirebaseConnectedUser && auth.currentUser) {
+      // Shared doc first: a rejected write must not look like a saved review.
+      await updateDoc(doc(db, 'orders', orderId), feedback);
+    } else {
+      throw new Error('Ratings need a signed-in account so they are saved for the canteen.');
     }
-    setFeedbackPromptOrder(null);
 
-    if (updatedTarget) {
-      try {
-        await fetch('/api/sync/order-update', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ orderId, order: updatedTarget }),
-        });
-      } catch {
-        // ignore offline
+    setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, ...feedback } : o)));
+    setFeedbackPromptOrder(null);
+  };
+
+  /**
+   * Manual refresh of the live feed. Firestore listeners already stream changes;
+   * this forces a fresh server read (useful on flaky campus wifi) and drives the
+   * skeleton states the customer/kitchen screens expect.
+   */
+  const syncOrdersNow = async (options?: { showSkeleton?: boolean }) => {
+    if (options?.showSkeleton) setOrdersSyncing(true);
+    try {
+      if (isFirebaseConnectedUser && auth.currentUser) {
+        const isStaff = currentUser?.role === 'admin' || currentUser?.role === 'kitchen';
+        const fresh = isStaff
+          ? await getDocs(collection(db, 'orders'))
+          : await getDocs(query(collection(db, 'orders'), where('userId', '==', auth.currentUser.uid)));
+        const list: CanteenOrder[] = [];
+        fresh.forEach((d) => list.push({ id: d.id, ...(d.data() as Omit<CanteenOrder, 'id'>) }));
+        setOrders(list);
+        setSyncError(null);
+      }
+    } catch (err) {
+      console.error('Manual order sync failed:', err);
+      setSyncError(describeSyncError(err));
+    } finally {
+      if (options?.showSkeleton) {
+        // Keep the shimmer visible long enough to be perceivable, not jarring.
+        window.setTimeout(() => setOrdersSyncing(false), 320);
       }
     }
   };
 
-  const clearAllOrders = async () => {
-    clearedAtMsRef.current = Date.now();
+  const clearAllOrders = async (): Promise<{ ok: boolean; message: string }> => {
+    if (isFirebaseConnectedUser && auth.currentUser) {
+      if (currentUser?.role !== 'admin') {
+        return {
+          ok: false,
+          message: 'Only admins can reset the shared queue on every device.',
+        };
+      }
+      try {
+        const [orderSnap, slotSnap] = await Promise.all([
+          getDocs(collection(db, 'orders')),
+          getDocs(collection(db, 'slots')),
+        ]);
+        await Promise.all([
+          ...orderSnap.docs.map((d) => deleteDoc(d.ref)),
+          ...slotSnap.docs.map((d) => deleteDoc(d.ref)),
+        ]);
+      } catch (err) {
+        console.error('clearAllOrders failed:', err);
+        return {
+          ok: false,
+          message: 'Could not clear the shared queue — check your connection and try again.',
+        };
+      }
+    }
     setOrders([]);
     setSlotBookings({});
     setReadyBannerOrder(null);
-    setFeedbackPromptOrder(null);
-    setLatestIncomingOrder(null);
     previousStatusMapRef.current = {};
     notifiedReadyOrderIdsRef.current.clear();
-    promptedFeedbackOrderIdsRef.current.clear();
-    knownOrderIdsRef.current.clear();
-
-    try {
-      await fetch('/api/sync/clear-orders', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-      });
-    } catch {
-      // ignore offline
-    }
+    return { ok: true, message: 'Cleared all orders — queue reset to 0 orders on every device.' };
   };
 
   const sendTestOrderReadyPush = async () => {
@@ -2396,21 +2331,22 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         updatedAtMs: Date.now(),
       };
 
-    const readySample: CanteenOrder = {
-      ...sampleOrder,
-      status: 'ready',
-      readyAtMs: sampleOrder.readyAtMs || Date.now(),
-      updatedAtMs: Date.now(),
-    };
-    setOrders((prev) =>
-      prev.some((o) => o.id === readySample.id)
-        ? prev.map((o) => (o.id === readySample.id ? readySample : o))
-        : [readySample, ...prev]
-    );
-    setReadyBannerOrder(readySample);
-    setFeedbackPromptOrder(readySample);
-    await sendOrderReadyBrowserPushNotification(readySample);
+    setReadyBannerOrder({ ...sampleOrder, status: 'ready' });
+    await sendOrderReadyBrowserPushNotification(sampleOrder);
   };
+
+  const syncStatus: 'live' | 'error' | 'demo' | 'signed-out' = firebaseProfile
+    ? syncError
+      ? 'error'
+      : 'live'
+    : currentUser
+      ? 'demo'
+      : 'signed-out';
+  const syncMessage: string | null = firebaseProfile
+    ? syncError
+    : currentUser
+      ? 'Demo mode — orders stay on this device and are not sent to the kitchen website.'
+      : null;
 
   return (
     <CanteenContext.Provider
@@ -2421,9 +2357,16 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         activePortal,
         navigateToPortal,
         currentUser,
-        sessionToken,
-        staffAuthStatus,
-        claimStaffPasscode,
+        firebaseProfile,
+        syncStatus,
+        syncMessage,
+        ordersLoading,
+        ordersSyncing,
+        syncOrdersNow,
+        feedbackPromptOrder,
+        openOrderFeedbackModal,
+        closeOrderFeedbackModal,
+        submitOrderFeedback,
         authLoading,
         authError,
         clearAuthError,
@@ -2431,6 +2374,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         signupWithEmail,
         loginWithGoogle,
         quickDemoLogin,
+        requestPasswordReset,
         logout,
         updateOwnProfile,
         menu,
@@ -2441,7 +2385,6 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         updateMenuItemPhoto,
         deleteMenuItem,
         toggleMenuItemAvailability,
-        updateMenuItemInventory,
         slots,
         rushMeter,
         slotBookings,
@@ -2453,18 +2396,8 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         placeOrder,
         orders,
         myOrders,
-        ordersLoading,
-        ordersSyncing,
         readyBannerOrder,
         dismissReadyBanner: () => setReadyBannerOrder(null),
-        feedbackPromptOrder,
-        openOrderFeedbackModal,
-        closeOrderFeedbackModal,
-        submitOrderFeedback,
-        latestIncomingOrder,
-        dismissIncomingOrder: () => setLatestIncomingOrder(null),
-        lastSyncedAtMs,
-        syncOrdersNow,
         pushPermission,
         pushAlertsEnabled,
         enableBrowserPushNotifications,

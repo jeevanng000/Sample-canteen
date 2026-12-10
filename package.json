@@ -1,7 +1,7 @@
 {
-  "name": "react-example",
+  "name": "saptien-canteen",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",
@@ -9,9 +9,11 @@
     "start": "tsx server.ts",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
+    "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit",
-    "lint:rules": "eslint .",
-    "test": "tsx --test src/utils/canteenLogic.test.ts firestore.rules.test.ts"
+    "lint:rules": "eslint firestore.rules",
+    "test": "tsx --test src/utils/canteenLogic.test.ts firestore.rules.test.ts",
+    "verify": "npm run typecheck && npm run test && npm run lint:rules"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

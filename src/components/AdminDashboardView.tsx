@@ -22,8 +22,6 @@ import {
   buildCustomerDirectoryDetails,
   buildPortalShareUrl,
   computeCategorySalesBreakdown,
-  DEFAULT_ADMIN_CREDENTIALS,
-  DEFAULT_KITCHEN_CREDENTIALS,
   formatTime12Hour,
   type MenuItem,
   type ReconciliationRow,
@@ -35,12 +33,11 @@ type AdminTab = 'analytics' | 'menu' | 'settings' | 'roles' | 'reconciliation';
 const PUBLIC_ORIGIN =
   typeof window !== 'undefined' && window.location?.origin
     ? window.location.origin
-    : 'http://localhost:3000';
+    : 'https://ais-dev-fhyiowbxmdbhjsxaduccsa-763214530749.asia-northeast1.run.app';
 
 export const AdminDashboardView: React.FC = () => {
   const {
     currentUser,
-    sessionToken,
     navigateToPortal,
     menu,
     settings,
@@ -81,7 +78,6 @@ export const AdminDashboardView: React.FC = () => {
   const [staffFullName, setStaffFullName] = useState('');
   const [staffEmail, setStaffEmail] = useState('');
   const [staffUniqueId, setStaffUniqueId] = useState('');
-  const [staffPassword, setStaffPassword] = useState('');
   const [staffRole, setStaffRole] = useState<'kitchen' | 'admin'>('kitchen');
   const [customerSearch, setCustomerSearch] = useState('');
 
@@ -96,6 +92,35 @@ export const AdminDashboardView: React.FC = () => {
   } | null>(null);
   const [reconcileLoading, setReconcileLoading] = useState(false);
   const [simulateDiscrepancies, setSimulateDiscrepancies] = useState(false);
+  const [clearOrdersMessage, setClearOrdersMessage] = useState<string | null>(null);
+  const [settingsMessage, setSettingsMessage] = useState<string | null>(null);
+  const [menuSaving, setMenuSaving] = useState(false);
+
+  /**
+   * Every setting/menu write goes through here so a rejected Firestore write is
+   * reported instead of silently leaving the admin screen out of sync with the
+   * shared canteen data.
+   */
+  const runSettingsUpdate = async (label: string, update: () => Promise<void>) => {
+    setSettingsMessage(null);
+    try {
+      await update();
+      setSettingsMessage(`${label} saved for every device.`);
+    } catch (err) {
+      setSettingsMessage(
+        `${label} was NOT saved: ${
+          err instanceof Error ? err.message : 'check your connection and admin access.'
+        }`
+      );
+    }
+  };
+  // Live Cashfree readiness from the API server (does not expose secrets).
+  const [gatewayHealth, setGatewayHealth] = useState<{
+    configured: boolean;
+    environment: string;
+    apiTokenRequired: boolean;
+  } | null>(null);
+  const [gatewayHealthError, setGatewayHealthError] = useState<string | null>(null);
   const [reconcileFilter, setReconcileFilter] = useState<'all' | 'matched' | 'mismatch'>('all');
   const [reconcileSearch, setReconcileSearch] = useState('');
   const [selectedDayIdx, setSelectedDayIdx] = useState<number>(LAST_7_DAYS_SALES_SEED.length - 1);
@@ -115,22 +140,32 @@ export const AdminDashboardView: React.FC = () => {
     );
   }
 
+  // Probe the payment API once so the admin can see whether live Cashfree is
+  // actually armed (keys present) or still running the local test ledger.
+  useEffect(() => {
+    let active = true;
+    fetch('/api/health')
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
+      .then((data) => {
+        if (active && data?.cashfree) setGatewayHealth(data.cashfree);
+      })
+      .catch(() => {
+        if (active) setGatewayHealthError('Payment API server unreachable in this preview.');
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   // Run server-side Cashfree reconciliation when tab opens or orders change
   useEffect(() => {
     let active = true;
     async function runReconciliation() {
       setReconcileLoading(true);
       try {
-        const headers: Record<string, string> = {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'SaptienCanteenClient',
-        };
-        if (sessionToken) {
-          headers.Authorization = `Bearer ${sessionToken}`;
-        }
         const res = await fetch('/api/cashfree/reconcile', {
           method: 'POST',
-          headers,
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             dbOrders: orders,
             includeSimulatedDiscrepancies: simulateDiscrepancies,
@@ -151,7 +186,7 @@ export const AdminDashboardView: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [orders, simulateDiscrepancies, activeTab, sessionToken]);
+  }, [orders, simulateDiscrepancies, activeTab]);
 
   // Analytics Computations
   const analyticsData = useMemo(() => {
@@ -214,6 +249,7 @@ export const AdminDashboardView: React.FC = () => {
   }, [reconciliationRows, reconcileFilter, reconcileSearch]);
 
   const startEditMenuItem = (item: MenuItem) => {
+    setMenuBanner(null);
     setEditingItemId(item.id);
     setItemName(item.name);
     setItemPrice(String(item.price));
@@ -224,6 +260,12 @@ export const AdminDashboardView: React.FC = () => {
     setItemAvailable(item.available);
     setItemDesc(item.description);
     setActiveTab('menu');
+    // Let the tab render before scrolling the editor into view.
+    window.setTimeout(() => {
+      document
+        .getElementById('admin-menu-form')
+        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 50);
   };
 
   const resetMenuForm = () => {
@@ -240,18 +282,31 @@ export const AdminDashboardView: React.FC = () => {
 
   const handleSaveMenuForm = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!itemName.trim()) return;
-    await saveMenuItem({
-      id: editingItemId || undefined,
-      name: itemName,
-      price: Number(itemPrice) || 40,
-      category: itemCategory,
-      photo: itemPhoto.trim() || SEED_SOUTH_INDIAN_MENU[0].photo,
-      isVeg: itemIsVeg,
-      description: itemDesc || 'Freshly prepared in the campus canteen.',
-      prepTimeMinutes: Number(itemPrepTime) || 8,
-      available: itemAvailable,
-    });
+    if (!itemName.trim() || menuSaving) return;
+    setMenuBanner(null);
+    setMenuSaving(true);
+    try {
+      await saveMenuItem({
+        id: editingItemId || undefined,
+        name: itemName,
+        price: Number(itemPrice) || 40,
+        category: itemCategory,
+        photo: itemPhoto.trim() || SEED_SOUTH_INDIAN_MENU[0].photo,
+        isVeg: itemIsVeg,
+        description: itemDesc || 'Freshly prepared in the campus canteen.',
+        prepTimeMinutes: Number(itemPrepTime) || 8,
+        available: itemAvailable,
+      });
+    } catch (err) {
+      setMenuBanner(
+        `Could not save "${itemName}": ${
+          err instanceof Error ? err.message : 'check your connection and admin access.'
+        }`
+      );
+      setMenuSaving(false);
+      return;
+    }
+    setMenuSaving(false);
     setMenuBanner(
       editingItemId
         ? `Updated "${itemName}" in the menu.`
@@ -273,7 +328,6 @@ export const AdminDashboardView: React.FC = () => {
       fullName: staffFullName,
       email: staffEmail,
       staffId: staffUniqueId,
-      password: staffPassword,
       role: staffRole,
     });
     setRoleMessage(res.message);
@@ -281,7 +335,6 @@ export const AdminDashboardView: React.FC = () => {
       setStaffFullName('');
       setStaffEmail('');
       setStaffUniqueId('');
-      setStaffPassword('');
     }
   };
 
@@ -323,7 +376,11 @@ export const AdminDashboardView: React.FC = () => {
         <div className="flex flex-wrap items-center gap-3">
           <button
             type="button"
-            onClick={() => updateSettings({ isOpen: !settings.isOpen })}
+            onClick={() =>
+              runSettingsUpdate('Canteen open/closed', () =>
+                updateSettings({ isOpen: !settings.isOpen })
+              )
+            }
             className={`min-h-[44px] rounded-xl px-4 py-2 text-xs font-bold transition cursor-pointer whitespace-nowrap ${
               settings.isOpen
                 ? 'bg-emerald-700 text-white hover:bg-emerald-600'
@@ -631,13 +688,21 @@ export const AdminDashboardView: React.FC = () => {
             {menuBanner && (
               <div
                 role="status"
-                className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs font-semibold text-emerald-900"
+                className={`mt-3 rounded-xl border p-3 text-xs font-semibold ${
+                  menuBanner.startsWith('Could not')
+                    ? 'border-red-200 bg-red-50 text-red-900'
+                    : 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                }`}
               >
                 {menuBanner}
               </div>
             )}
 
-            <form onSubmit={handleSaveMenuForm} className="mt-4 space-y-3.5">
+            <form
+              id="admin-menu-form"
+              onSubmit={handleSaveMenuForm}
+              className="mt-4 scroll-mt-24 space-y-3.5"
+            >
               <div>
                 <label htmlFor="item-name" className="block text-xs font-semibold text-slate-700">
                   Dish Name
@@ -705,28 +770,28 @@ export const AdminDashboardView: React.FC = () => {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700">
-                    Dietary Type
-                  </label>
-                  <div className="mt-1 grid grid-cols-2 gap-2">
+                  <span className="block text-xs font-semibold text-slate-700">Dietary Type</span>
+                  <div className="mt-1 grid grid-cols-2 gap-2" role="group" aria-label="Dietary type">
                     <button
                       type="button"
+                      aria-pressed={itemIsVeg}
                       onClick={() => setItemIsVeg(true)}
                       className={`min-h-[44px] rounded-xl border text-xs font-semibold cursor-pointer ${
                         itemIsVeg
                           ? 'border-emerald-700 bg-emerald-700 text-white'
-                          : 'border-slate-200 text-slate-700'
+                          : 'border-slate-200 text-slate-700 hover:bg-slate-50'
                       }`}
                     >
                       Veg
                     </button>
                     <button
                       type="button"
+                      aria-pressed={!itemIsVeg}
                       onClick={() => setItemIsVeg(false)}
                       className={`min-h-[44px] rounded-xl border text-xs font-semibold cursor-pointer ${
                         !itemIsVeg
                           ? 'border-red-700 bg-red-700 text-white'
-                          : 'border-slate-200 text-slate-700'
+                          : 'border-slate-200 text-slate-700 hover:bg-slate-50'
                       }`}
                     >
                       Non-Veg
@@ -751,7 +816,7 @@ export const AdminDashboardView: React.FC = () => {
 
               <div className="flex items-center justify-between rounded-xl bg-slate-50 px-3.5 py-2.5">
                 <span className="text-xs font-semibold text-slate-700">
-                  Available for Ordering
+                  Available for Ordering (students can add it to the cart)
                 </span>
                 <input
                   type="checkbox"
@@ -765,10 +830,17 @@ export const AdminDashboardView: React.FC = () => {
               <div className="flex items-center gap-2 pt-2">
                 <button
                   type="submit"
-                  className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-bold text-white hover:bg-slate-800 cursor-pointer"
+                  disabled={menuSaving}
+                  className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
                 >
                   <Plus className="h-4 w-4" />
-                  <span>{editingItemId ? 'Update Dish' : 'Add Dish to Menu'}</span>
+                  <span>
+                    {menuSaving
+                      ? 'Saving…'
+                      : editingItemId
+                        ? 'Update Dish'
+                        : 'Add Dish to Menu'}
+                  </span>
                 </button>
                 {editingItemId && (
                   <button
@@ -821,7 +893,12 @@ export const AdminDashboardView: React.FC = () => {
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => toggleMenuItemAvailability(item.id, !item.available)}
+                      onClick={() =>
+                        runSettingsUpdate(
+                          `"${item.name}" stock`,
+                          () => toggleMenuItemAvailability(item.id, !item.available)
+                        )
+                      }
                       className={`min-h-[38px] rounded-xl px-3 py-1.5 font-semibold cursor-pointer ${
                         item.available
                           ? 'bg-emerald-100 text-emerald-900'
@@ -840,7 +917,11 @@ export const AdminDashboardView: React.FC = () => {
                     </button>
                     <button
                       type="button"
-                      onClick={() => deleteMenuItem(item.id)}
+                      onClick={() =>
+                        runSettingsUpdate(`Removing "${item.name}"`, () =>
+                          deleteMenuItem(item.id)
+                        )
+                      }
                       aria-label={`Delete ${item.name}`}
                       className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-xl border border-red-200 text-red-600 hover:bg-red-50 cursor-pointer"
                     >
@@ -945,12 +1026,46 @@ export const AdminDashboardView: React.FC = () => {
             <div className="flex flex-col justify-end">
               <button
                 type="button"
-                onClick={() => updateSettings({ testMode: !settings.testMode })}
+                onClick={() =>
+                  runSettingsUpdate('Payments test mode', () =>
+                    updateSettings({ testMode: !settings.testMode })
+                  )
+                }
                 className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-slate-50 px-4 py-2 text-xs font-bold text-slate-900 hover:bg-slate-100 cursor-pointer"
               >
                 TEST_MODE Flag: {settings.testMode ? 'ON (Test Pay)' : 'OFF (Live Cashfree)'}
               </button>
             </div>
+          </div>
+
+          {/* Live payment gateway readiness — shows whether the Cashfree keys in
+              the server .env are actually being used. */}
+          <div className="mt-4 rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-bold text-slate-900">Payment gateway</span>
+              {gatewayHealthError ? (
+                <span className="rounded-full bg-amber-100 px-2 py-0.5 font-semibold text-amber-800">
+                  {gatewayHealthError}
+                </span>
+              ) : !gatewayHealth ? (
+                <span className="rounded-full bg-slate-200 px-2 py-0.5 font-semibold text-slate-600">
+                  Checking…
+                </span>
+              ) : gatewayHealth.configured ? (
+                <span className="rounded-full bg-emerald-100 px-2 py-0.5 font-semibold text-emerald-800">
+                  Cashfree connected · {gatewayHealth.environment}
+                </span>
+              ) : (
+                <span className="rounded-full bg-slate-200 px-2 py-0.5 font-semibold text-slate-700">
+                  Local test ledger (no Cashfree keys)
+                </span>
+              )}
+            </div>
+            <p className="mt-1.5 leading-relaxed text-slate-600">
+              {gatewayHealth?.configured
+                ? 'Payments and refunds go through Cashfree. Set CASHFREE_ENV=PRODUCTION and TEST_MODE OFF only when you are ready to take real money.'
+                : 'Add CASHFREE_APP_ID and CASHFREE_SECRET_KEY to the server .env (Developers → API keys in the Cashfree dashboard), then restart the server. Until then payments are simulated locally so you can still test ordering, kitchen sync and refunds.'}
+            </p>
           </div>
 
           {/* Customizable Per-Hour (60m) or Per-30-Min (30m) Order Cap for Canteen Owner */}
@@ -977,7 +1092,11 @@ export const AdminDashboardView: React.FC = () => {
                 <div className="mt-1.5 grid grid-cols-2 gap-2">
                   <button
                     type="button"
-                    onClick={() => updateSettings({ rateLimitWindowMinutes: 60 })}
+                    onClick={() =>
+                      runSettingsUpdate('Rate limit window', () =>
+                        updateSettings({ rateLimitWindowMinutes: 60 })
+                      )
+                    }
                     className={`min-h-[42px] rounded-xl border px-3 py-2 text-xs font-bold transition-all cursor-pointer ${
                       (settings.rateLimitWindowMinutes ?? 60) === 60
                         ? 'border-slate-900 bg-slate-900 text-amber-300 shadow-sm'
@@ -988,7 +1107,11 @@ export const AdminDashboardView: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => updateSettings({ rateLimitWindowMinutes: 30 })}
+                    onClick={() =>
+                      runSettingsUpdate('Rate limit window', () =>
+                        updateSettings({ rateLimitWindowMinutes: 30 })
+                      )
+                    }
                     className={`min-h-[42px] rounded-xl border px-3 py-2 text-xs font-bold transition-all cursor-pointer ${
                       settings.rateLimitWindowMinutes === 30
                         ? 'border-slate-900 bg-slate-900 text-amber-300 shadow-sm'
@@ -1011,9 +1134,11 @@ export const AdminDashboardView: React.FC = () => {
                   max={500}
                   value={settings.maxOrdersPerWindow ?? 30}
                   onChange={(e) =>
-                    updateSettings({
-                      maxOrdersPerWindow: Math.max(1, Math.min(500, Number(e.target.value) || 30)),
-                    })
+                    runSettingsUpdate('Order cap', () =>
+                      updateSettings({
+                        maxOrdersPerWindow: Math.max(1, Math.min(500, Number(e.target.value) || 30)),
+                      })
+                    )
                   }
                   className="mt-1.5 min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 font-mono text-sm font-bold text-slate-900"
                 />
@@ -1032,10 +1157,12 @@ export const AdminDashboardView: React.FC = () => {
                     key={preset.label}
                     type="button"
                     onClick={() =>
-                      updateSettings({
-                        rateLimitWindowMinutes: preset.win,
-                        maxOrdersPerWindow: preset.max,
-                      })
+                      runSettingsUpdate(`Rate preset ${preset.label}`, () =>
+                        updateSettings({
+                          rateLimitWindowMinutes: preset.win,
+                          maxOrdersPerWindow: preset.max,
+                        })
+                      )
                     }
                     className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-mono text-[11px] font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
                   >
@@ -1045,15 +1172,39 @@ export const AdminDashboardView: React.FC = () => {
               </div>
 
               {orders.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => void clearAllOrders()}
-                  className="rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-bold text-red-700 hover:bg-red-50 cursor-pointer"
-                >
-                  Clear All Kitchen Orders (0)
-                </button>
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      runSettingsUpdate('Clearing all orders', async () => {
+                        const res = await clearAllOrders();
+                        setClearOrdersMessage(res.message);
+                        if (!res.ok) throw new Error(res.message);
+                      })
+                    }
+                    className="rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-bold text-red-700 hover:bg-red-50 cursor-pointer"
+                  >
+                    Clear All Kitchen Orders ({orders.length})
+                  </button>
+                  {clearOrdersMessage && (
+                    <span className="text-xs font-medium text-slate-600">{clearOrdersMessage}</span>
+                  )}
+                </div>
               )}
             </div>
+
+            {settingsMessage && (
+              <p
+                role="status"
+                className={`mt-3 rounded-xl px-3 py-2 text-[11px] font-semibold ${
+                  settingsMessage.includes('NOT saved')
+                    ? 'bg-red-50 text-red-800'
+                    : 'bg-emerald-50 text-emerald-800'
+                }`}
+              >
+                {settingsMessage}
+              </p>
+            )}
           </div>
         </section>
       )}
@@ -1066,10 +1217,10 @@ export const AdminDashboardView: React.FC = () => {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="font-display text-base font-bold text-slate-900">
-                  3 Separate Website Links &amp; Unique Staff Credentials
+                  3 Separate Website Links &amp; Staff Access
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Share each dedicated URL with the corresponding campus group. Kitchen and Admin portals require unique ID + Password login.
+                  Share each dedicated URL with the corresponding campus group. Kitchen and Admin portals sign in with the member's campus email + password (promote staff under the Roles tab).
                 </p>
               </div>
             </div>
@@ -1113,13 +1264,11 @@ export const AdminDashboardView: React.FC = () => {
                   <p className="mt-1.5 break-all font-mono text-xs font-semibold text-slate-900">
                     {buildPortalShareUrl(PUBLIC_ORIGIN, 'kitchen')}
                   </p>
-                  <div className="mt-2 space-y-0.5 font-mono text-[11px] text-slate-700">
+                  <div className="mt-2 space-y-0.5 text-[11px] text-slate-700">
                     <p>
-                      Unique Kitchen ID: <strong>{DEFAULT_KITCHEN_CREDENTIALS.uniqueId}</strong>
+                      Sign in with <strong className="font-mono">staff email + password</strong>
                     </p>
-                    <p>
-                      Kitchen Auth: <strong>Server-Hashed (scrypt / .env)</strong>
-                    </p>
+                    <p className="text-slate-500">Promote staff from the Roles tab</p>
                   </div>
                 </div>
                 <button
@@ -1144,13 +1293,11 @@ export const AdminDashboardView: React.FC = () => {
                   <p className="mt-1.5 break-all font-mono text-xs font-semibold text-slate-900">
                     {buildPortalShareUrl(PUBLIC_ORIGIN, 'admin')}
                   </p>
-                  <div className="mt-2 space-y-0.5 font-mono text-[11px] text-slate-700">
+                  <div className="mt-2 space-y-0.5 text-[11px] text-slate-700">
                     <p>
-                      Unique Admin ID: <strong>{DEFAULT_ADMIN_CREDENTIALS.uniqueId}</strong>
+                      Sign in with <strong className="font-mono">admin email + password</strong>
                     </p>
-                    <p>
-                      Admin Auth: <strong>Server-Hashed (scrypt / .env)</strong>
-                    </p>
+                    <p className="text-slate-500">Restricted to authorized administrators</p>
                   </div>
                 </div>
                 <button
@@ -1185,7 +1332,8 @@ export const AdminDashboardView: React.FC = () => {
                 </h2>
               </div>
               <p className="mt-1 text-xs text-slate-500">
-                Create a new Kitchen or Admin account with its own unique Staff/Admin ID and password
+                Grant Kitchen or Admin access to an existing Saptien account by email — staff keep
+                their own password (they sign up once on the Ordering website first)
               </p>
 
               <form onSubmit={handleAddStaffSubmit} className="mt-4 space-y-3.5">
@@ -1219,35 +1367,19 @@ export const AdminDashboardView: React.FC = () => {
                   />
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label htmlFor="staff-id" className="block text-xs font-semibold text-slate-700">
-                      Unique Staff / Admin ID
-                    </label>
-                    <input
-                      id="staff-id"
-                      type="text"
-                      required
-                      value={staffUniqueId}
-                      onChange={(e) => setStaffUniqueId(e.target.value)}
-                      placeholder="SAP-KIT-102"
-                      className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-300 px-3.5 py-2 font-mono text-xs text-slate-900"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="staff-pass" className="block text-xs font-semibold text-slate-700">
-                      Unique Password
-                    </label>
-                    <input
-                      id="staff-pass"
-                      type="text"
-                      required
-                      value={staffPassword}
-                      onChange={(e) => setStaffPassword(e.target.value)}
-                      placeholder="KitchenPass@2026"
-                      className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-300 px-3.5 py-2 font-mono text-xs text-slate-900"
-                    />
-                  </div>
+                <div>
+                  <label htmlFor="staff-id" className="block text-xs font-semibold text-slate-700">
+                    Unique Staff / Admin ID
+                  </label>
+                  <input
+                    id="staff-id"
+                    type="text"
+                    required
+                    value={staffUniqueId}
+                    onChange={(e) => setStaffUniqueId(e.target.value)}
+                    placeholder="SAP-KIT-102"
+                    className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-300 px-3.5 py-2 font-mono text-xs text-slate-900"
+                  />
                 </div>
 
                 <div>
@@ -1349,20 +1481,19 @@ export const AdminDashboardView: React.FC = () => {
                               {u.role}
                             </span>
                           </div>
-                          <p className="font-mono text-slate-500">
-                            {u.email} · Auth: Server-Hashed (scrypt)
-                          </p>
+                          <p className="font-mono text-slate-500">{u.email}</p>
                         </div>
 
                         <div className="flex items-center gap-2">
                           <button
                             type="button"
-                            onClick={() =>
-                              updateUserRoleByEmail(
+                            onClick={async () => {
+                              const res = await updateUserRoleByEmail(
                                 u.email,
                                 u.role === 'kitchen' ? 'admin' : 'kitchen'
-                              )
-                            }
+                              );
+                              setRoleMessage(res.message);
+                            }}
                             className="min-h-[36px] rounded-xl border border-slate-200 px-3 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
                           >
                             Switch to {u.role === 'kitchen' ? 'Admin' : 'Kitchen'}

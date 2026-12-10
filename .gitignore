@@ -8,3 +8,4 @@ coverage/
 .saptien-live-state.json
 .env*
 !.env.example
+dev-dist/

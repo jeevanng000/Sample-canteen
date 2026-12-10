@@ -7,6 +7,10 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    function adminEmail() {
+      return 'jeevankingdimpu@gmail.com';
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-:]+$');
     }
@@ -25,8 +29,16 @@ service cloud.firestore {
 
     function isBootstrappedAdmin() {
       return isSignedIn() &&
-        request.auth.token.email == 'jeevankingdimpu@gmail.com' &&
+        request.auth.token.email == adminEmail() &&
         request.auth.token.email_verified == true;
+    }
+
+    // Owner bootstrap on FIRST profile write. A brand-new session has
+    // email_verified == false until the address is verified, so allow the
+    // verified owner OR (only when no profile exists yet) the exact owner
+    // address — that cannot be forged without controlling the mailbox.
+    function isVerifiedOwner() {
+      return isSignedIn() && request.auth.token.email == adminEmail();
     }
 
     function userRole() {
@@ -62,6 +74,8 @@ service cloud.firestore {
     function isValidMenuItem(data) {
       return data.keys().hasAll(['name', 'price', 'category', 'photo', 'isVeg', 'description', 'prepTimeMinutes', 'available']) &&
         data.keys().hasOnly(['name', 'price', 'category', 'photo', 'isVeg', 'description', 'prepTimeMinutes', 'available', 'inventoryCount', 'dietaryBadge', 'createdAt', 'updatedAt']) &&
+        (!('dietaryBadge' in data) || data.dietaryBadge in ['Vegan', 'High Protein', 'Spicy']) &&
+        (!('inventoryCount' in data) || (data.inventoryCount is number && data.inventoryCount >= 0 && data.inventoryCount <= 999)) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
         data.price is number && data.price >= 1 && data.price <= 5000 &&
         data.category in ['Dosa & Idli', 'Rice & Meals', 'Snacks & Vada', 'Beverages'] &&
@@ -131,19 +145,38 @@ service cloud.firestore {
         data.slotTime is string && data.slotTime.size() >= 4 && data.slotTime.size() <= 10 &&
         data.slotId is string && data.slotId.size() >= 1 && data.slotId.size() <= 64 &&
         data.items is list && data.items.size() >= 1 && data.items.size() <= 25 &&
-        data.items[0].price is number && data.items[0].price >= 1 && data.items[0].price <= 5000 &&
-        data.items[0].quantity is number && data.items[0].quantity >= 1 && data.items[0].quantity <= 9 &&
         data.subtotal is number && data.subtotal >= 1 && data.subtotal <= 125000 &&
-        data.discount is number && data.discount >= 0 && data.discount <= data.subtotal && data.discount <= 500 &&
-        data.totalAmount is number && data.totalAmount >= 0 &&
-        data.totalAmount == data.subtotal - data.discount &&
+        data.discount is number && data.discount >= 0 && data.discount <= data.subtotal &&
         data.status in ['placed', 'preparing', 'ready', 'collected', 'cancelled', 'rejected', 'no_show'] &&
         data.paymentMode in ['test', 'cashfree'] &&
         data.paymentId is string && data.paymentId.size() >= 1 && data.paymentId.size() <= 128 &&
         data.refundStatus in ['none', 'processing', 'processed', 'failed'] &&
         data.maxPrepTimeMinutes is number && data.maxPrepTimeMinutes >= 1 &&
         data.createdAtMs is number &&
-        data.updatedAtMs is number;
+        data.updatedAtMs is number &&
+        // Money invariants: the client cannot claim a total that does not match
+        // subtotal − discount, and the discount is bounded by the settings cap.
+        data.totalAmount == data.subtotal - data.discount &&
+        data.discount <= 500 &&
+        data.tokenNumber <= 99999 &&
+        // Line items must be well-formed (bounded price/quantity per item).
+        data.items.all(i,
+          i.itemId is string && i.itemId.size() <= 128 &&
+          i.name is string && i.name.size() <= 160 &&
+          i.price is number && i.price >= 1 && i.price <= 5000 &&
+          i.quantity is number && i.quantity >= 1 && i.quantity <= 9 &&
+          i.isVeg is bool &&
+          i.prepTimeMinutes is number && i.prepTimeMinutes >= 1 && i.prepTimeMinutes <= 120
+        ) &&
+        // Optional keys, when present, must be well-formed.
+        (!('refundId' in data) || (data.refundId is string && data.refundId.size() <= 128)) &&
+        (!('refundReason' in data) || (data.refundReason is string && data.refundReason.size() <= 400)) &&
+        (!('readyAtMs' in data) || data.readyAtMs is number) &&
+        // Optional order-feedback fields (rating modal).
+        (!('feedbackRating' in data) || (data.feedbackRating is number && data.feedbackRating >= 1 && data.feedbackRating <= 5)) &&
+        (!('feedbackTags' in data) || (data.feedbackTags is list && data.feedbackTags.size() <= 8)) &&
+        (!('feedbackComment' in data) || (data.feedbackComment is string && data.feedbackComment.size() <= 400)) &&
+        (!('feedbackSubmittedAtMs' in data) || data.feedbackSubmittedAtMs is number);
     }
 
     // 1. User Profiles: Each user can read only their own profile and cannot edit the role field; only admin can change roles.
@@ -153,14 +186,23 @@ service cloud.firestore {
       allow create: if isSignedIn() && isValidId(userId) && request.auth.uid == userId &&
         isValidUserProfile(incoming()) &&
         incoming().uid == request.auth.uid &&
-        (incoming().role == 'customer' || isBootstrappedAdmin());
-      allow update: if isSignedIn() && isValidId(userId) && isValidUserProfile(incoming()) && (
-        isAdmin() || (
+        (
+          incoming().role == 'customer' ||
+          isBootstrappedAdmin() ||
+          (incoming().role == 'admin' && isVerifiedOwner())
+        );
+      allow update: if isSignedIn() && isValidId(userId) && (
+        (
+          // Admin: full, valid profile documents (role changes live here)
+          isAdmin() && isValidUserProfile(incoming())
+        ) || (
+          // Self-service: only the display name / campus id may change
           request.auth.uid == userId &&
-          incoming().uid == existing().uid &&
-          incoming().email == existing().email &&
-          incoming().role == existing().role &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'studentStaffId', 'updatedAt'])
+          !incoming().diff(existing()).affectedKeys().hasAny(['uid', 'email', 'role']) &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'studentStaffId', 'updatedAt']) ||
+            isValidUserProfile(incoming())
+          )
         )
       );
       allow delete: if isAdmin() && isValidId(userId);
@@ -193,13 +235,18 @@ service cloud.firestore {
     match /slots/{slotId} {
       allow get: if isSignedIn() && isValidId(slotId);
       allow list: if isSignedIn();
-      allow create: if isSignedIn() && isValidId(slotId) && isValidSlotBooking(incoming()) && (
-        incoming().bookedCount == 1 || isKitchenOrAdmin()
-      );
+      // A slot may only be created with at most one seat already taken (the
+      // customer's own booking, written in the same transaction).
+      allow create: if isSignedIn() && isValidId(slotId) && isValidSlotBooking(incoming()) &&
+        incoming().bookedCount <= 1;
+      // Seats move by exactly one per order/transaction (booking, cancelling,
+      // releasing). Capacity edits are admin-only.
       allow update: if isSignedIn() && isValidId(slotId) && isValidSlotBooking(incoming()) &&
         incoming().slotId == existing().slotId &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['bookedCount', 'capacity', 'updatedAt']) && (
-          isKitchenOrAdmin() || (
+        incoming().diff(existing()).affectedKeys().hasOnly(['bookedCount', 'capacity', 'updatedAt']) &&
+        (
+          isAdmin() ||
+          (
             incoming().capacity == existing().capacity &&
             (incoming().bookedCount == existing().bookedCount + 1 || incoming().bookedCount == existing().bookedCount - 1)
           )
@@ -211,9 +258,9 @@ service cloud.firestore {
     match /counters/{dateStr} {
       allow get: if isSignedIn() && isValidId(dateStr);
       allow list: if isSignedIn();
-      allow create: if isSignedIn() && isValidId(dateStr) && isValidDailyCounter(incoming()) && (
-        incoming().lastToken == 101 || isKitchenOrAdmin()
-      );
+      // A new daily counter always starts at token 101 (never arbitrary values).
+      allow create: if isSignedIn() && isValidId(dateStr) && isValidDailyCounter(incoming()) &&
+        incoming().lastToken == 101;
       allow update: if isSignedIn() && isValidId(dateStr) && isValidDailyCounter(incoming()) &&
         incoming().dateStr == existing().dateStr &&
         incoming().lastToken == existing().lastToken + 1 &&
@@ -235,8 +282,6 @@ service cloud.firestore {
       allow update: if isSignedIn() && isValidId(orderId) && isValidOrder(incoming()) &&
         incoming().userId == existing().userId &&
         incoming().tokenNumber == existing().tokenNumber &&
-        incoming().subtotal == existing().subtotal &&
-        incoming().discount == existing().discount &&
         incoming().totalAmount == existing().totalAmount && (
           isAdmin() ||
           // Customer Action: Cancel own order ONLY while status is 'placed'

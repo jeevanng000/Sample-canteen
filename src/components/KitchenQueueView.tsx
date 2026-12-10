@@ -1,7 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
-  AlertTriangle,
   Bell,
   CheckCircle2,
   ChefHat,
@@ -11,7 +10,6 @@ import {
   Plus,
   Printer,
   Receipt,
-  RefreshCw,
   Search,
   ShoppingBag,
   SlidersHorizontal,
@@ -22,17 +20,13 @@ import {
 import { useCanteen } from '../services/canteenContext';
 import {
   calculateStartCookingUrgency,
-  evaluateMenuItemInventory,
   formatTime12Hour,
   generateGstTaxBill,
-  LOW_INVENTORY_THRESHOLD,
   parseTimeToMinutes,
-  shouldShowOrdersSkeleton,
   type CanteenOrder,
   type RateLimitWindowMinutes,
 } from '../utils/canteenLogic';
 import { PhysicalGstBillModal } from './PhysicalGstBillModal';
-import { KitchenInventorySkeleton, KitchenQueueSkeleton } from './MacGlassSkeletons';
 
 type UrgencyFilter = 'all' | 'red' | 'amber' | 'green' | 'ready';
 
@@ -41,21 +35,14 @@ export const KitchenQueueView: React.FC = () => {
     currentUser,
     navigateToPortal,
     orders,
-    ordersLoading,
-    ordersSyncing,
     menu,
-    menuLoading,
     settings,
     orderRateLimit,
-    latestIncomingOrder,
-    dismissIncomingOrder,
-    syncOrdersNow,
     updateSettings,
     advanceKitchenOrderStatus,
     rejectKitchenOrderWithRefund,
     simulateOrderAgedReadyForNoShow,
     toggleMenuItemAvailability,
-    updateMenuItemInventory,
     clearAllOrders,
   } = useCanteen();
 
@@ -144,7 +131,12 @@ export const KitchenQueueView: React.FC = () => {
   }, [orders]);
 
   const handleAcceptAndPrintBill = async (order: CanteenOrder) => {
-    await advanceKitchenOrderStatus(order.id, 'preparing');
+    try {
+      await advanceKitchenOrderStatus(order.id, 'preparing');
+    } catch (err) {
+      setFeedbackBanner(err instanceof Error ? err.message : 'Could not accept the order.');
+      return;
+    }
     const bill = generateGstTaxBill({ ...order, status: 'preparing' });
     setPrintedBillOrderId(order.id);
     setFeedbackBanner(
@@ -152,47 +144,56 @@ export const KitchenQueueView: React.FC = () => {
     );
   };
 
-  const handleReject = async (orderId: string, tokenNumber: number) => {
-    await rejectKitchenOrderWithRefund(
-      orderId,
-      'Rejected by kitchen — automatic Cashfree refund issued'
-    );
-    setFeedbackBanner(
-      `Order #${tokenNumber} rejected. Server-side Cashfree refund processed automatically.`
-    );
+  // Status buttons must report failures (e.g. the shared queue rejected the
+  // write) instead of silently doing nothing on the kitchen screen.
+  const handleAdvanceStatus = async (
+    orderId: string,
+    tokenNumber: number,
+    nextStatus: CanteenOrder['status']
+  ) => {
+    try {
+      await advanceKitchenOrderStatus(orderId, nextStatus);
+      if (nextStatus === 'ready') {
+        setFeedbackBanner(`Order #${tokenNumber} marked READY — the student was notified.`);
+      } else if (nextStatus === 'collected') {
+        setFeedbackBanner(`Token #${tokenNumber} verified and handed over.`);
+      }
+    } catch (err) {
+      setFeedbackBanner(err instanceof Error ? err.message : 'Could not update the order.');
+    }
   };
 
-  const menuInventoryById = useMemo(() => {
-    const map: Record<string, ReturnType<typeof evaluateMenuItemInventory>> = {};
-    for (const item of menu) {
-      map[item.id] = evaluateMenuItemInventory(item, LOW_INVENTORY_THRESHOLD);
+  const handleReject = async (orderId: string, tokenNumber: number) => {
+    try {
+      const refund = await rejectKitchenOrderWithRefund(
+        orderId,
+        'Rejected by kitchen — automatic Cashfree refund issued'
+      );
+      if (refund?.refundStatus === 'processed') {
+        setFeedbackBanner(
+          `Order #${tokenNumber} rejected. Refund ${refund.refundId} processed automatically.`
+        );
+      } else if (refund) {
+        setFeedbackBanner(
+          `Order #${tokenNumber} rejected — the refund FAILED (${refund.refundReason}). Please retry it from the counter.`
+        );
+      }
+    } catch (err) {
+      setFeedbackBanner(err instanceof Error ? err.message : 'Could not reject the order.');
     }
-    return map;
-  }, [menu]);
-
-  const lowInventoryItems = useMemo(() => {
-    return menu.filter((item) => menuInventoryById[item.id]?.isBelowThreshold);
-  }, [menu, menuInventoryById]);
+  };
 
   const handleStockToggle = async (itemId: string, itemName: string, nextAvailable: boolean) => {
-    await toggleMenuItemAvailability(itemId, nextAvailable);
-    setFeedbackBanner(
-      nextAvailable
-        ? `${itemName} marked back in stock.`
-        : `${itemName} marked Sold Out. Any unstarted 'placed' orders with this item were automatically refunded via Cashfree.`
-    );
-  };
-
-  const handleInventoryChange = async (itemId: string, itemName: string, nextCount: number) => {
-    const clamped = Math.max(0, Math.min(200, Math.floor(nextCount)));
-    await updateMenuItemInventory(itemId, clamped);
-    if (clamped === 0) {
+    try {
+      await toggleMenuItemAvailability(itemId, nextAvailable);
       setFeedbackBanner(
-        `${itemName} inventory set to 0 units (Out of Stock <${LOW_INVENTORY_THRESHOLD}). Unstarted 'placed' orders with this item are automatically refunded.`
+        nextAvailable
+          ? `${itemName} marked back in stock.`
+          : `${itemName} marked Sold Out. Any unstarted 'placed' orders with this item were automatically refunded via Cashfree.`
       );
-    } else if (clamped < LOW_INVENTORY_THRESHOLD) {
+    } catch (err) {
       setFeedbackBanner(
-        `Low Inventory Warning: ${itemName} now has ${clamped} ${clamped === 1 ? 'unit' : 'units'} left (below ${LOW_INVENTORY_THRESHOLD} units).`
+        err instanceof Error ? err.message : `Could not update ${itemName} stock.`
       );
     }
   };
@@ -221,74 +222,26 @@ export const KitchenQueueView: React.FC = () => {
 
   return (
     <div className="space-y-6 pb-24">
-      {latestIncomingOrder && (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-amber-400 bg-amber-950 px-5 py-3.5 text-white shadow-lg"
-        >
-          <div className="flex items-center gap-3">
-            <span className="status-preparing-dot-pulse inline-block h-3 w-3 rounded-full bg-amber-400" />
-            <div className="text-xs">
-              <p className="font-bold text-amber-300">
-                New Order Received from Student Phone · Token #{latestIncomingOrder.tokenNumber}
-              </p>
-              <p className="text-amber-100">
-                {latestIncomingOrder.userName} ({latestIncomingOrder.studentStaffId}) ·{' '}
-                {latestIncomingOrder.items.map((i) => `${i.quantity}× ${i.name}`).join(', ')} · ₹
-                {latestIncomingOrder.totalAmount}
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={dismissIncomingOrder}
-            className="min-h-[36px] rounded-xl bg-white/15 px-3 py-1.5 text-xs font-bold text-white hover:bg-white/25 cursor-pointer"
-          >
-            Got It
-          </button>
-        </div>
-      )}
-
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-2">
             <ChefHat className="h-6 w-6 text-amber-600" />
             <h1 className="font-display text-2xl font-bold text-slate-900">
               Live Kitchen Preparation Queue
             </h1>
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase text-emerald-800">
-              <span className="status-preparing-dot-pulse h-2 w-2 rounded-full bg-emerald-500" />
-              Cross-Phone Sync Live
-            </span>
           </div>
           <p className="mt-0.5 text-xs text-slate-500">
-            Zero pre-seeded orders · Real-time orders from all classroom phones appear here automatically
+            Zero pre-seeded orders · Only real student orders appear here sorted by Ready-by pickup slot
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            data-testid="sync-kitchen-orders-btn"
-            disabled={ordersSyncing}
-            onClick={async () => {
-              await syncOrdersNow({ showSkeleton: true });
-              setFeedbackBanner('Synced live orders across all classroom phones.');
-            }}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-          >
-            <RefreshCw
-              className={`h-3.5 w-3.5 text-amber-600 ${ordersSyncing ? 'animate-spin' : ''}`}
-            />
-            <span>{ordersSyncing ? 'Syncing...' : 'Sync Phones'}</span>
-          </button>
-
-          {orders.length > 0 && (
+          {orders.length > 0 && currentUser?.role === 'admin' && (
             <button
               type="button"
               onClick={async () => {
-                await clearAllOrders();
-                setFeedbackBanner('Cleared all orders — Kitchen queue reset to 0 orders.');
+                const res = await clearAllOrders();
+                setFeedbackBanner(res.message);
               }}
               className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
@@ -514,103 +467,94 @@ export const KitchenQueueView: React.FC = () => {
       )}
 
       {/* Live Kitchen Station Load Visualization & Interactive Urgency Filters */}
-      {shouldShowOrdersSkeleton({
-        ordersLoading,
-        ordersSyncing,
-        search: typeof window !== 'undefined' ? window.location.search : '',
-        hash: typeof window !== 'undefined' ? window.location.hash : '',
-      }) ? (
-        <KitchenQueueSkeleton showUrgencyHeader={filterTab === 'active'} />
-      ) : (
-        <>
-          {filterTab === 'active' && (
-            <div className="mac-glass-card rounded-3xl p-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h2 className="font-display text-sm font-bold text-slate-900">
-                    Real-Time Station Urgency Distribution
-                  </h2>
-                  <p className="text-xs text-slate-500">
-                    Click any urgency bucket below to isolate tickets or search by token / dish
-                  </p>
-                </div>
-                <div className="relative w-full sm:w-64">
-                  <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-                  <input
-                    type="search"
-                    aria-label="Filter kitchen queue by token or dish"
-                    value={queueSearch}
-                    onChange={(e) => setQueueSearch(e.target.value)}
-                    placeholder="Search Token # or Dish..."
-                    className="min-h-[38px] w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-3 py-1.5 text-xs text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
-                  />
-                </div>
-              </div>
+      {filterTab === 'active' && (
+        <div className="mac-glass-card rounded-3xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="font-display text-sm font-bold text-slate-900">
+                Real-Time Station Urgency Distribution
+              </h2>
+              <p className="text-xs text-slate-500">
+                Click any urgency bucket below to isolate tickets or search by token / dish
+              </p>
+            </div>
+            <div className="relative w-full sm:w-64">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <input
+                type="search"
+                aria-label="Filter kitchen queue by token or dish"
+                value={queueSearch}
+                onChange={(e) => setQueueSearch(e.target.value)}
+                placeholder="Search Token # or Dish..."
+                className="min-h-[38px] w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-3 py-1.5 text-xs text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
+              />
+            </div>
+          </div>
 
-              {/* Stacked Proportion Bar */}
-              {urgencyBreakdown.total > 0 && (
-                <div className="h-3 w-full overflow-hidden rounded-full bg-slate-100 flex">
-                  {urgencyBreakdown.red > 0 && (
-                    <div
-                      style={{ width: `${(urgencyBreakdown.red / urgencyBreakdown.total) * 100}%` }}
-                      className="bg-red-600 transition-all duration-300"
-                      title={`Urgent: ${urgencyBreakdown.red}`}
-                    />
-                  )}
-                  {urgencyBreakdown.amber > 0 && (
-                    <div
-                      style={{ width: `${(urgencyBreakdown.amber / urgencyBreakdown.total) * 100}%` }}
-                      className="bg-amber-500 transition-all duration-300"
-                      title={`Approaching: ${urgencyBreakdown.amber}`}
-                    />
-                  )}
-                  {urgencyBreakdown.green > 0 && (
-                    <div
-                      style={{ width: `${(urgencyBreakdown.green / urgencyBreakdown.total) * 100}%` }}
-                      className="bg-emerald-500 transition-all duration-300"
-                      title={`On Schedule: ${urgencyBreakdown.green}`}
-                    />
-                  )}
-                  {urgencyBreakdown.ready > 0 && (
-                    <div
-                      style={{ width: `${(urgencyBreakdown.ready / urgencyBreakdown.total) * 100}%` }}
-                      className="bg-sky-600 transition-all duration-300"
-                      title={`Ready at Counter: ${urgencyBreakdown.ready}`}
-                    />
-                  )}
-                </div>
+          {/* Stacked Proportion Bar */}
+          {urgencyBreakdown.total > 0 && (
+            <div className="h-3 w-full overflow-hidden rounded-full bg-slate-100 flex">
+              {urgencyBreakdown.red > 0 && (
+                <div
+                  style={{ width: `${(urgencyBreakdown.red / urgencyBreakdown.total) * 100}%` }}
+                  className="bg-red-600 transition-all duration-300"
+                  title={`Urgent: ${urgencyBreakdown.red}`}
+                />
               )}
-
-              {/* Interactive Urgency Filter Pills */}
-              <div className="flex flex-wrap items-center gap-2">
-                {(
-                  [
-                    { id: 'all', label: `All Active (${urgencyBreakdown.total})` },
-                    { id: 'red', label: `Red · Cook Now (${urgencyBreakdown.red})` },
-                    { id: 'amber', label: `Amber · ≤5m (${urgencyBreakdown.amber})` },
-                    { id: 'green', label: `Green · >5m (${urgencyBreakdown.green})` },
-                    { id: 'ready', label: `Ready at Counter (${urgencyBreakdown.ready})` },
-                  ] as const
-                ).map((pill) => {
-                  const active = urgencyFilter === pill.id;
-                  return (
-                    <button
-                      key={pill.id}
-                      type="button"
-                      onClick={() => setUrgencyFilter(pill.id)}
-                      className={`min-h-[38px] rounded-xl border px-3.5 py-1.5 text-xs font-semibold cursor-pointer whitespace-nowrap ${
-                        active ? 'mac-pill-active' : 'mac-pill-inactive'
-                      }`}
-                    >
-                      {pill.label}
-                    </button>
-                  );
-                })}
-              </div>
+              {urgencyBreakdown.amber > 0 && (
+                <div
+                  style={{ width: `${(urgencyBreakdown.amber / urgencyBreakdown.total) * 100}%` }}
+                  className="bg-amber-500 transition-all duration-300"
+                  title={`Approaching: ${urgencyBreakdown.amber}`}
+                />
+              )}
+              {urgencyBreakdown.green > 0 && (
+                <div
+                  style={{ width: `${(urgencyBreakdown.green / urgencyBreakdown.total) * 100}%` }}
+                  className="bg-emerald-500 transition-all duration-300"
+                  title={`On Schedule: ${urgencyBreakdown.green}`}
+                />
+              )}
+              {urgencyBreakdown.ready > 0 && (
+                <div
+                  style={{ width: `${(urgencyBreakdown.ready / urgencyBreakdown.total) * 100}%` }}
+                  className="bg-sky-600 transition-all duration-300"
+                  title={`Ready at Counter: ${urgencyBreakdown.ready}`}
+                />
+              )}
             </div>
           )}
 
-          {filterTab === 'active' ? (
+          {/* Interactive Urgency Filter Pills */}
+          <div className="flex flex-wrap items-center gap-2">
+            {(
+              [
+                { id: 'all', label: `All Active (${urgencyBreakdown.total})` },
+                { id: 'red', label: `Red · Cook Now (${urgencyBreakdown.red})` },
+                { id: 'amber', label: `Amber · ≤5m (${urgencyBreakdown.amber})` },
+                { id: 'green', label: `Green · >5m (${urgencyBreakdown.green})` },
+                { id: 'ready', label: `Ready at Counter (${urgencyBreakdown.ready})` },
+              ] as const
+            ).map((pill) => {
+              const active = urgencyFilter === pill.id;
+              return (
+                <button
+                  key={pill.id}
+                  type="button"
+                  onClick={() => setUrgencyFilter(pill.id)}
+                  className={`min-h-[38px] rounded-xl border px-3.5 py-1.5 text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                    active ? 'mac-pill-active' : 'mac-pill-inactive'
+                  }`}
+                >
+                  {pill.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {filterTab === 'active' ? (
         displayedActiveOrders.length === 0 ? (
           <div className="mac-glass-card rounded-3xl p-12 text-center">
             <PackageCheck className="mx-auto h-10 w-10 text-emerald-600" />
@@ -740,40 +684,22 @@ export const KitchenQueueView: React.FC = () => {
 
                     {/* Items to Prepare */}
                     <div className="mt-3.5 space-y-2 rounded-2xl bg-white p-3.5">
-                      {order.items.map((item) => {
-                        const inv = menuInventoryById[item.itemId];
-                        return (
-                          <div
-                            key={item.itemId}
-                            className="flex flex-wrap items-center justify-between gap-2 text-sm font-semibold text-slate-900"
-                          >
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span>
-                                <strong className="font-mono text-amber-700 tabular-nums">
-                                  {item.quantity}×
-                                </strong>{' '}
-                                {item.name}
-                              </span>
-                              {inv?.isBelowThreshold && (
-                                <span
-                                  data-testid={`ticket-low-inventory-badge-${item.itemId}`}
-                                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 font-mono text-[11px] font-bold ${
-                                    inv.isOutOfStock
-                                      ? 'border-red-300 bg-red-100 text-red-900'
-                                      : 'border-amber-300 bg-amber-100 text-amber-900'
-                                  }`}
-                                >
-                                  <AlertTriangle className="h-3 w-3 shrink-0" />
-                                  <span>{inv.warningLabel}</span>
-                                </span>
-                              )}
-                            </div>
-                            <span className="font-mono text-xs text-slate-500 tabular-nums">
-                              {item.prepTimeMinutes}m prep
-                            </span>
-                          </div>
-                        );
-                      })}
+                      {order.items.map((item) => (
+                        <div
+                          key={item.itemId}
+                          className="flex items-center justify-between text-sm font-semibold text-slate-900"
+                        >
+                          <span>
+                            <strong className="font-mono text-amber-700 tabular-nums">
+                              {item.quantity}×
+                            </strong>{' '}
+                            {item.name}
+                          </span>
+                          <span className="font-mono text-xs text-slate-500 tabular-nums">
+                            {item.prepTimeMinutes}m prep
+                          </span>
+                        </div>
+                      ))}
                     </div>
                   </div>
 
@@ -805,7 +731,7 @@ export const KitchenQueueView: React.FC = () => {
                         <div className="grid grid-cols-2 gap-2">
                           <button
                             type="button"
-                            onClick={() => advanceKitchenOrderStatus(order.id, 'ready')}
+                            onClick={() => handleAdvanceStatus(order.id, order.tokenNumber, 'ready')}
                             className="flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl bg-emerald-700 px-4 py-2.5 text-xs font-bold text-white hover:bg-emerald-600 cursor-pointer"
                           >
                             <Bell className="h-4 w-4" />
@@ -836,7 +762,7 @@ export const KitchenQueueView: React.FC = () => {
                         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                           <button
                             type="button"
-                            onClick={() => advanceKitchenOrderStatus(order.id, 'collected')}
+                            onClick={() => handleAdvanceStatus(order.id, order.tokenNumber, 'collected')}
                             className="flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-bold text-white hover:bg-slate-800 cursor-pointer"
                           >
                             <CheckCircle2 className="h-4 w-4 text-emerald-400" />
@@ -844,7 +770,13 @@ export const KitchenQueueView: React.FC = () => {
                           </button>
                           <button
                             type="button"
-                            onClick={() => simulateOrderAgedReadyForNoShow(order.id)}
+                            onClick={() => {
+                              simulateOrderAgedReadyForNoShow(order.id).catch((err) =>
+                                setFeedbackBanner(
+                                  err instanceof Error ? err.message : 'Could not mark no-show.'
+                                )
+                              );
+                            }}
                             className="flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
                           >
                             <Clock className="h-4 w-4 text-amber-600" />
@@ -913,152 +845,37 @@ export const KitchenQueueView: React.FC = () => {
             </div>
           ))}
         </div>
-          )}
-        </>
       )}
 
-      {/* Quick Kitchen Stock Switchboard & Live Inventory Count (< 5 Units Warning Badge) */}
-      <section
-        aria-label="Quick Kitchen Stock Switchboard"
-        className="mac-glass-card rounded-3xl p-5"
-      >
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="font-display text-base font-bold text-slate-900">
-                Quick Kitchen Stock Switchboard &amp; Live Inventory
-              </h2>
-              {lowInventoryItems.length > 0 && (
-                <span
-                  data-testid="kitchen-low-inventory-summary-badge"
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-100 px-2.5 py-1 font-mono text-xs font-bold text-amber-950"
-                >
-                  <AlertTriangle className="h-3.5 w-3.5 text-amber-700" />
-                  <span>
-                    {lowInventoryItems.length}{' '}
-                    {lowInventoryItems.length === 1 ? 'item' : 'items'} &lt; {LOW_INVENTORY_THRESHOLD} units
-                  </span>
-                </span>
-              )}
+      {/* Quick Kitchen Stock Toggle Bar (Auto-Refunds unstarted orders if an item runs out) */}
+      <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-xs">
+        <h2 className="font-display text-base font-bold text-slate-900">
+          Quick Kitchen Stock Switchboard
+        </h2>
+        <p className="mt-0.5 text-xs text-slate-500">
+          Marking an item Sold Out immediately prevents new orders and triggers automatic server-side Cashfree refunds on any unstarted &apos;placed&apos; orders containing that item.
+        </p>
+        <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+          {menu.map((item) => (
+            <div
+              key={item.id}
+              className="flex items-center justify-between gap-2 rounded-2xl border border-slate-200 px-3.5 py-2.5 text-xs"
+            >
+              <span className="truncate font-semibold text-slate-800">{item.name}</span>
+              <button
+                type="button"
+                onClick={() => handleStockToggle(item.id, item.name, !item.available)}
+                className={`min-h-[38px] rounded-xl px-3 py-1.5 font-semibold transition cursor-pointer whitespace-nowrap ${
+                  item.available
+                    ? 'bg-emerald-100 text-emerald-900 hover:bg-emerald-200'
+                    : 'bg-red-100 text-red-900 hover:bg-red-200'
+                }`}
+              >
+                {item.available ? 'In Stock' : 'Sold Out'}
+              </button>
             </div>
-            <p className="mt-0.5 text-xs text-slate-500">
-              Items below {LOW_INVENTORY_THRESHOLD} units automatically display a visual low-stock warning badge. Marking an item Sold Out (0 units) prevents new orders and triggers automatic Cashfree refunds on unstarted &apos;placed&apos; orders.
-            </p>
-          </div>
+          ))}
         </div>
-
-        {menuLoading ||
-        shouldShowOrdersSkeleton({
-          ordersLoading,
-          ordersSyncing,
-          search: typeof window !== 'undefined' ? window.location.search : '',
-          hash: typeof window !== 'undefined' ? window.location.hash : '',
-        }) ? (
-          <KitchenInventorySkeleton />
-        ) : (
-          <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {menu.map((item) => {
-              const inv = menuInventoryById[item.id] ?? evaluateMenuItemInventory(item, LOW_INVENTORY_THRESHOLD);
-              return (
-                <div
-                  key={item.id}
-                  data-testid={`kitchen-inventory-card-${item.id}`}
-                  className={`flex flex-col justify-between gap-2.5 rounded-2xl border p-3.5 text-xs transition ${
-                    inv.isOutOfStock
-                      ? 'border-red-300 bg-red-50/50'
-                      : inv.isLowStockWarning
-                        ? 'border-amber-300 bg-amber-50/50'
-                        : 'border-slate-200 bg-white'
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="truncate font-semibold text-slate-900">{item.name}</p>
-                      <p className="mt-0.5 font-mono text-[11px] text-slate-500 tabular-nums">
-                        Inventory:{' '}
-                        <strong
-                          className={
-                            inv.isOutOfStock
-                              ? 'text-red-700'
-                              : inv.isLowStockWarning
-                                ? 'text-amber-800'
-                                : 'text-slate-800'
-                          }
-                        >
-                          {inv.inventoryCount} {inv.inventoryCount === 1 ? 'unit' : 'units'}
-                        </strong>
-                      </p>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => handleStockToggle(item.id, item.name, !item.available)}
-                      className={`min-h-[34px] shrink-0 rounded-xl px-2.5 py-1 font-semibold transition cursor-pointer whitespace-nowrap ${
-                        item.available
-                          ? 'bg-emerald-100 text-emerald-900 hover:bg-emerald-200'
-                          : 'bg-red-100 text-red-900 hover:bg-red-200'
-                      }`}
-                    >
-                      {item.available ? 'In Stock' : 'Sold Out'}
-                    </button>
-                  </div>
-
-                  {/* Visual Warning Badge when inventory count falls below 5 units */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/70 pt-2">
-                    {inv.isBelowThreshold ? (
-                      <span
-                        role="status"
-                        data-testid={`low-inventory-badge-${item.id}`}
-                        data-low-inventory="true"
-                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-[11px] font-bold ${
-                          inv.isOutOfStock
-                            ? 'border-red-300 bg-red-100 text-red-900'
-                            : 'border-amber-300 bg-amber-100 text-amber-950'
-                        }`}
-                      >
-                        <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-700" />
-                        <span>{inv.warningLabel}</span>
-                      </span>
-                    ) : (
-                      <span className="font-mono text-[11px] font-medium text-emerald-700">
-                        Stock healthy (≥{LOW_INVENTORY_THRESHOLD} units)
-                      </span>
-                    )}
-
-                    <div
-                      role="group"
-                      aria-label={`Adjust inventory units for ${item.name}`}
-                      className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white p-0.5"
-                    >
-                      <button
-                        type="button"
-                        aria-label={`Decrease inventory for ${item.name}`}
-                        onClick={() => handleInventoryChange(item.id, item.name, inv.inventoryCount - 1)}
-                        className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-700 hover:bg-slate-100 cursor-pointer"
-                      >
-                        <Minus className="h-3 w-3" />
-                      </button>
-                      <span
-                        data-testid={`inventory-count-${item.id}`}
-                        className="min-w-[28px] text-center font-mono text-xs font-bold text-slate-900 tabular-nums"
-                      >
-                        {inv.inventoryCount}
-                      </span>
-                      <button
-                        type="button"
-                        aria-label={`Increase inventory for ${item.name}`}
-                        onClick={() => handleInventoryChange(item.id, item.name, inv.inventoryCount + 1)}
-                        className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-700 hover:bg-slate-100 cursor-pointer"
-                      >
-                        <Plus className="h-3 w-3" />
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
       </section>
 
       {/* Physical 80mm Thermal GST Bill & Counter Token Modal */}

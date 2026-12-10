@@ -211,6 +211,75 @@ test('firestore.rules and DRAFT_firestore.rules are identical and enforce money-
     rules.includes('incoming().bookedCount == existing().bookedCount + 1 || incoming().bookedCount == existing().bookedCount - 1'),
     'Must enforce monotonic +1 / -1 slot booking counter updates for non-admins'
   );
+
+  // 6. Order money invariants: total must equal subtotal − discount, bounded discount
+  assert.ok(
+    rules.includes('data.totalAmount == data.subtotal - data.discount'),
+    'Order total must equal subtotal minus discount'
+  );
+  assert.ok(rules.includes('data.discount <= 500'), 'Discount must be capped');
+
+  // 7. Order line items are bounded (no negative/absurd prices or quantities)
+  assert.ok(
+    rules.includes('data.items.all(i,') &&
+      rules.includes('i.price >= 1 && i.price <= 5000') &&
+      rules.includes('i.quantity >= 1 && i.quantity <= 9'),
+    'Order items must be shape-validated with bounded price and quantity'
+  );
+
+  // 8. Token numbers are bounded, counters start at 101 and may only increment by one
+  assert.ok(rules.includes('data.tokenNumber <= 99999'), 'Token numbers must be bounded');
+  assert.ok(rules.includes('incoming().lastToken == 101'), 'New daily counters must start at 101');
+  assert.ok(
+    rules.includes('incoming().lastToken == existing().lastToken + 1'),
+    'Daily counter may only increment by exactly one'
+  );
+
+  // 9. Slot seat movement is atomic (±1) and capacity changes are admin-only
+  assert.ok(
+    rules.includes("affectedKeys().hasOnly(['bookedCount', 'capacity', 'updatedAt'])") &&
+      rules.includes('incoming().bookedCount == existing().bookedCount + 1') &&
+      rules.includes('incoming().bookedCount == existing().bookedCount - 1'),
+    'Slot bookings must move by exactly one seat per transaction'
+  );
+  assert.ok(
+    rules.includes('incoming().bookedCount <= 1'),
+    'Slot documents may not be created with pre-filled bookings'
+  );
+
+  // 10. Refund metadata is optional but bounded when present
+  assert.ok(
+    rules.includes("!('refundId' in data) || (data.refundId is string && data.refundId.size() <= 128)"),
+    'refundId must be bounded when present'
+  );
+});
+
+test('firestore.rules covers the subtle write paths used by the app', () => {
+  const rules = fs.readFileSync(rulesPath, 'utf8');
+
+  // Self-service profile edits send ONE field, so a full-document check cannot gate them.
+  assert.ok(
+    rules.includes("!incoming().diff(existing()).affectedKeys().hasAny(['uid', 'email', 'role'])"),
+    'Users may not change uid/email/role on their own profile'
+  );
+
+  // Owner bootstrap must not depend on email_verified during the very first signup.
+  assert.ok(
+    rules.includes('isVerifiedOwner()') && rules.includes('incoming().role == \'admin\' && isVerifiedOwner()'),
+    'Only the owner address can bootstrap an admin profile'
+  );
+
+  // Menu documents may carry the optional dietary badge key.
+  assert.ok(
+    rules.includes("data.dietaryBadge in ['Vegan', 'High Protein', 'Spicy']"),
+    'Optional dietary badge must be validated when present'
+  );
+
+  // Capacity changes are admin-only; a seat still moves by exactly one.
+  assert.ok(
+    rules.includes('incoming().capacity == existing().capacity'),
+    'Non-admin slot updates may not change capacity'
+  );
 });
 
 test('Dirty Dozen behavioral verification rejects all 12 adversarial payloads and accepts valid student transactions', () => {
