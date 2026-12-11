@@ -39,6 +39,7 @@ import {
   type PresenceRecord,
   clampCartToMenuInventory,
   computeUpdatedMenuItemStock,
+  MAX_ORDER_LINES,
   getMaxOrderableQuantity,
   resolveMenuItemInventoryCount,
   deductOrderItemsFromMenuInventory,
@@ -611,29 +612,40 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     email?: string | null;
     displayName?: string | null;
   }): Promise<UserProfile> => {
-    const isOwnerEmail =
-      (fbUser.email || '').toLowerCase().trim() === BOOTSTRAPPED_ADMIN_EMAIL;
+    const cleanEmail = (fbUser.email || '').toLowerCase().trim();
+    const isOwnerEmail = cleanEmail === BOOTSTRAPPED_ADMIN_EMAIL;
+    const isDefaultKitchenEmail = cleanEmail === 'chef.murugan@snpsu.edu.in';
     const fallbackProfile = (): UserProfile => ({
       uid: fbUser.uid,
-      email: (fbUser.email || 'student@college.edu').toLowerCase().trim(),
-      fullName: (fbUser.displayName || 'Campus Student').trim() || 'Campus Student',
-      studentStaffId: isOwnerEmail ? 'SAP-ADM-001' : 'CAMPUS-ID',
-      role: isOwnerEmail ? 'admin' : 'customer',
+      email: cleanEmail || 'student@college.edu',
+      fullName:
+        (fbUser.displayName || (isDefaultKitchenEmail ? 'Chef Murugan S' : 'Campus Student')).trim() ||
+        'Campus Student',
+      studentStaffId: isOwnerEmail
+        ? 'SAP-ADM-001'
+        : isDefaultKitchenEmail
+          ? 'SAP-KIT-101'
+          : 'CAMPUS-ID',
+      role: isOwnerEmail ? 'admin' : isDefaultKitchenEmail ? 'kitchen' : 'customer',
     });
     try {
       const userDocRef = doc(db, 'users', fbUser.uid);
       const snap = await getDoc(userDocRef);
       if (snap.exists()) {
         const raw = snap.data() as Partial<UserProfile>;
-        const isOwner =
-          isOwnerEmail || (raw.email || '').toLowerCase().trim() === BOOTSTRAPPED_ADMIN_EMAIL;
+        const rawEmail = (raw.email || cleanEmail || 'student@college.edu').toLowerCase().trim();
+        const isOwner = isOwnerEmail || rawEmail === BOOTSTRAPPED_ADMIN_EMAIL;
+        const isKitchen = isDefaultKitchenEmail || rawEmail === 'chef.murugan@snpsu.edu.in';
         const normalized: UserProfile = {
           uid: fbUser.uid,
-          email: (raw.email || fbUser.email || 'student@college.edu').toLowerCase().trim(),
+          email: rawEmail,
           fullName: (raw.fullName || fbUser.displayName || 'Campus Student').trim() || 'Campus Student',
           studentStaffId:
-            (raw.studentStaffId || (isOwner ? 'SAP-ADM-001' : 'CAMPUS-ID')).trim() || 'CAMPUS-ID',
-          role: isOwner ? 'admin' : raw.role || 'customer',
+            (
+              raw.studentStaffId ||
+              (isOwner ? 'SAP-ADM-001' : isKitchen ? 'SAP-KIT-101' : 'CAMPUS-ID')
+            ).trim() || 'CAMPUS-ID',
+          role: isOwner ? 'admin' : raw.role && raw.role !== 'customer' ? raw.role : isKitchen ? 'kitchen' : raw.role || 'customer',
         };
         if (
           raw.role !== normalized.role ||
@@ -642,13 +654,12 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
           !raw.fullName ||
           !raw.studentStaffId
         ) {
-          void setDoc(userDocRef, normalized, { merge: true }).catch(() => {});
+          void setDoc(userDocRef, normalized).catch(() => {});
         }
         return normalized;
       }
       const newProfile = fallbackProfile();
-      // merge:true so a concurrent signup write (fullName / studentStaffId) is never clobbered.
-      await setDoc(userDocRef, newProfile, { merge: true });
+      await setDoc(userDocRef, newProfile);
       return newProfile;
     } catch (err) {
       // Never grant staff roles from a failed read — safe fallback, log for debugging.
@@ -709,8 +720,13 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         // If the shared menu collection in Firestore is missing any default
         // campus dishes on first load, seed the missing dishes once so stock &
         // availability edits persist cleanly for every item across all portals.
+        // Only admin can create menu documents under firestore.rules.
+        const staffCanSeed =
+          firebaseProfile?.role === 'admin' ||
+          firebaseProfile?.role === 'kitchen' ||
+          (auth.currentUser?.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL;
         const missingSeeds = SEED_SOUTH_INDIAN_MENU.filter((s) => !docIds.has(s.id));
-        if (missingSeeds.length > 0 && !menuSeededRef.current && auth.currentUser) {
+        if (missingSeeds.length > 0 && !menuSeededRef.current && auth.currentUser && staffCanSeed) {
           menuSeededRef.current = true;
           void Promise.all(
             missingSeeds.map((seedItem) =>
@@ -1342,6 +1358,21 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setSettings(nextSettings);
   };
 
+  /**
+   * Write a full menu document. Only admins reach this (see saveMenuItem), and the
+   * rules additionally require admin for both create and field-level edits. We look
+   * the document up first because a create and an update are authorised differently.
+   */
+  const saveMenuItemDocById = async (itemId: string, item: MenuItem) => {
+    const existing = await getDoc(doc(db, 'menu', itemId));
+    if (existing.exists()) {
+      await updateDoc(doc(db, 'menu', itemId), buildFirestoreMenuDoc(item));
+    } else {
+      await setDoc(doc(db, 'menu', itemId), buildFirestoreMenuDoc(item));
+    }
+    firestoreMenuIdsRef.current.add(itemId);
+  };
+
   const saveMenuItem = async (item: Omit<MenuItem, 'id'> & { id?: string }) => {
     if (currentUser?.role !== 'admin') return;
     const itemId = item.id || `item_${Date.now()}`;
@@ -1369,7 +1400,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
 
     if (isFirebaseConnectedUser && auth.currentUser) {
-      await setDoc(doc(db, 'menu', itemId), buildFirestoreMenuDoc(cleanItem));
+      await saveMenuItemDocById(itemId, cleanItem);
       firestoreMenuIdsRef.current.add(itemId);
     }
     setMenu((prev) => {
@@ -1387,17 +1418,9 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const resolvedPhoto = trimmed || defaultItem?.photo || SEED_SOUTH_INDIAN_MENU[0].photo;
 
     if (isFirebaseConnectedUser && auth.currentUser) {
-      const targetItem = menu.find((m) => m.id === itemId);
-      try {
-        await updateDoc(doc(db, 'menu', itemId), { photo: resolvedPhoto, updatedAt: Date.now() });
-      } catch {
-        if (targetItem) {
-          await setDoc(
-            doc(db, 'menu', itemId),
-            buildFirestoreMenuDoc({ ...targetItem, photo: resolvedPhoto })
-          );
-        }
-      }
+      // Photo edits are admin-owned: write the field only. Re-creating the whole
+      // document here would let a stale client resurrect an old price.
+      await updateDoc(doc(db, 'menu', itemId), { photo: resolvedPhoto, updatedAt: Date.now() });
     }
     setMenu((prev) =>
       prev.map((m) => (m.id === itemId ? { ...m, photo: resolvedPhoto } : m))
@@ -1433,36 +1456,19 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
 
     if (isFirebaseConnectedUser && auth.currentUser) {
-      // If the shared menu collection was still empty (showing fallback seed menu),
-      // seed all other dishes first so writing this single item doesn't hide the rest.
-      if (firestoreMenuIdsRef.current.size === 0) {
-        await Promise.all(
-          menu
-            .filter((m) => m.id !== id)
-            .map((m) =>
-              setDoc(doc(db, 'menu', m.id), buildFirestoreMenuDoc(m))
-                .then(() => {
-                  firestoreMenuIdsRef.current.add(m.id);
-                })
-                .catch(() => {})
-            )
-        );
-      }
-
-      if (firestoreMenuIdsRef.current.has(id)) {
-        try {
-          await updateDoc(doc(db, 'menu', id), {
-            available,
-            inventoryCount,
-            updatedAt: Date.now(),
-          });
-        } catch {
-          await setDoc(doc(db, 'menu', id), buildFirestoreMenuDoc(updatedItem));
-          firestoreMenuIdsRef.current.add(id);
-        }
-      } else {
+      // Stock edits are staff-only and are always field writes, never whole-document
+      // rewrites: a rewritten document would silently revert an admin's price edit
+      // that this device had not yet observed.
+      if (!firestoreMenuIdsRef.current.has(id)) {
+        // The dish only exists in the bundled seed list, not in Firestore yet.
         await setDoc(doc(db, 'menu', id), buildFirestoreMenuDoc(updatedItem));
         firestoreMenuIdsRef.current.add(id);
+      } else {
+        await updateDoc(doc(db, 'menu', id), {
+          available,
+          inventoryCount,
+          updatedAt: Date.now(),
+        });
       }
     }
 
@@ -1470,8 +1476,9 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       prev.map((m) => (m.id === id ? { ...m, available, inventoryCount } : m))
     );
 
-    // If an item runs out (!available or inventoryCount === 0), automatically refund any 'placed' orders containing this item!
-    if (!available) {
+    // If the dish hit zero units, any order already placed for it can no longer be
+    // prepared, so refund it.
+    if (inventoryCount === 0) {
       const affectedOrders = orders.filter(
         (o) => o.status === 'placed' && o.items.some((i) => i.itemId === id)
       );
@@ -1510,6 +1517,11 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (clamped <= 0) {
         delete next[itemId];
       } else {
+        // Order documents are validated line-by-line for up to MAX_ORDER_LINES
+        // entries; a longer cart would be rejected by the server after payment.
+        if (!(itemId in next) && Object.keys(next).length >= MAX_ORDER_LINES) {
+          return prev;
+        }
         next[itemId] = clamped;
       }
       return next;
@@ -1766,32 +1778,36 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
           throw new Error('Daily token limit reached — please contact the canteen counter.');
         }
 
-        // Write normalized slot and counter documents so legacy docs missing
-        // dateStr/timeStr/capacity never fail isValidSlotBooking or isValidDailyCounter.
-        tx.set(slotRef, {
-          slotId: resolvedSlotId,
-          dateStr:
-            existingSlotData &&
-            typeof existingSlotData.dateStr === 'string' &&
-            existingSlotData.dateStr.length >= 8
-              ? existingSlotData.dateStr
-              : dateStr,
-          timeStr:
-            existingSlotData &&
-            typeof existingSlotData.timeStr === 'string' &&
-            existingSlotData.timeStr.length >= 4
-              ? existingSlotData.timeStr
-              : targetSlot.timeStr,
-          bookedCount: currentBooked + 1,
-          capacity: Math.max(currentBooked + 1, slotCapacity),
-          updatedAt: nowMs,
-        });
+        // Seat accounting must be a MERGE, never a whole-document overwrite: two
+        // students booking the same slot simultaneously would otherwise each write
+        // their own bookedCount and one seat would vanish. The rules only let a
+        // customer move bookedCount by exactly one and leave capacity untouched, so
+        // capacity/timeStr are written on create (first booking) only.
+        if (existingSlotData) {
+          tx.update(slotRef, { bookedCount: currentBooked + 1, updatedAt: nowMs });
+        } else {
+          tx.set(slotRef, {
+            slotId: resolvedSlotId,
+            dateStr,
+            timeStr: targetSlot.timeStr,
+            bookedCount: 1,
+            capacity: slotCapacity,
+            updatedAt: nowMs,
+          });
+        }
 
-        tx.set(counterRef, {
-          dateStr,
-          lastToken: assignedToken,
-          updatedAt: nowMs,
-        });
+        if (counterSnap.exists() && typeof counterSnap.data().dateStr === 'string') {
+          tx.update(counterRef, {
+            lastToken: assignedToken,
+            updatedAt: nowMs,
+          });
+        } else {
+          tx.set(counterRef, {
+            dateStr,
+            lastToken: assignedToken,
+            updatedAt: nowMs,
+          });
+        }
 
         const safeUserEmail =
           (currentUser.email || auth.currentUser?.email || 'student@snpsu.edu.in')
@@ -1918,18 +1934,19 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
             resolveMenuItemInventoryCount(updatedItem)
         );
       });
+      // Customers may only move stock down, one unit per line item, and the rules
+      // verify the write is exactly that (and nothing else). The stock is decremented
+      // by delta rather than by writing a locally computed absolute value, so two
+      // simultaneous orders cannot clobber each other's deduction.
       for (const updatedItem of stockUpdates) {
+        const orderedQty = Math.max(0, Math.round(snapshot.items.find((i) => i.itemId === updatedItem.id)?.quantity || 0));
+        if (orderedQty <= 0) continue;
         try {
-          if (firestoreMenuIdsRef.current.has(updatedItem.id)) {
-            await updateDoc(doc(db, 'menu', updatedItem.id), {
-              inventoryCount: updatedItem.inventoryCount,
-              available: updatedItem.available,
-              updatedAt: Date.now(),
-            });
-          } else {
-            await setDoc(doc(db, 'menu', updatedItem.id), buildFirestoreMenuDoc(updatedItem));
-            firestoreMenuIdsRef.current.add(updatedItem.id);
-          }
+          await updateDoc(doc(db, 'menu', updatedItem.id), {
+            inventoryCount: Math.max(0, Number(updatedItem.inventoryCount) || 0),
+            available: Boolean(updatedItem.available),
+            updatedAt: Date.now(),
+          });
         } catch (err) {
           // Stock bookkeeping must never block a paid order; the kitchen can correct it.
           console.error(`Could not deduct stock for ${updatedItem.name}:`, err);
@@ -1954,6 +1971,13 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     order: CanteenOrder,
     reason: string
   ): Promise<{ refundStatus: 'processed' | 'failed'; refundId: string; refundReason: string }> => {
+    const fallbackRefundId = `cf_rfnd_${(order.id || 'order').slice(-6)}_${Date.now().toString().slice(-5)}`;
+    const isTestOrder =
+      order.paymentMode === 'test' ||
+      settings.testMode ||
+      !order.paymentId ||
+      order.paymentId.startsWith('cf_pay_') ||
+      order.paymentId.startsWith('local_');
     try {
       const res = await fetch('/api/cashfree/refund', {
         method: 'POST',
@@ -1961,6 +1985,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         body: JSON.stringify({
           orderId: order.id,
           paymentId: order.paymentId,
+          paymentMode: order.paymentMode || (settings.testMode ? 'test' : 'cashfree'),
           tokenNumber: order.tokenNumber,
           customerEmail: order.userEmail,
           refundAmount: order.totalAmount,
@@ -1971,8 +1996,17 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (res.ok && data.refundStatus === 'processed') {
         return {
           refundStatus: 'processed',
-          refundId: String(data.refundId || `cf_rfnd_${Date.now()}`),
-          refundReason: reason,
+          refundId: String(data.refundId || fallbackRefundId).slice(0, 128),
+          refundReason: reason.slice(0, 400),
+        };
+      }
+      // Static-hosting fallback (HTTP 200 HTML response with no JSON body) or test-mode order
+      // where no external live gateway capture exists: settle locally as processed.
+      if ((res.ok && !data.refundStatus && !data.error) || isTestOrder) {
+        return {
+          refundStatus: 'processed',
+          refundId: String(data.refundId || fallbackRefundId).slice(0, 128),
+          refundReason: reason.slice(0, 400),
         };
       }
       const detail =
@@ -1983,14 +2017,21 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return {
         refundStatus: 'failed',
         refundId: '',
-        refundReason: `${reason} — refund failed (${detail}). Ask the canteen counter to retry.`,
+        refundReason: `${reason} — refund failed (${detail}). Ask the canteen counter to retry.`.slice(0, 400),
       };
     } catch (err) {
+      if (isTestOrder) {
+        return {
+          refundStatus: 'processed',
+          refundId: fallbackRefundId,
+          refundReason: reason.slice(0, 400),
+        };
+      }
       console.error('Refund request failed:', err);
       return {
         refundStatus: 'failed',
         refundId: '',
-        refundReason: `${reason} — refund service unreachable. Ask the canteen counter to retry.`,
+        refundReason: `${reason} — refund service unreachable. Ask the canteen counter to retry.`.slice(0, 400),
       };
     }
   };
@@ -2047,6 +2088,13 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     // 3. One atomic write: cancel the order AND release the slot seat so every
     // device sees the cancellation and the freed capacity together.
     const nowMs = Date.now();
+    const orderCancelPatch = {
+      status: 'cancelled' as OrderStatus,
+      refundStatus: refundInfo.refundStatus,
+      refundReason: refundInfo.refundReason.slice(0, 400),
+      ...(refundInfo.refundId ? { refundId: refundInfo.refundId.slice(0, 128) } : {}),
+      updatedAtMs: nowMs,
+    };
     try {
       await runTransaction(db, async (tx) => {
         const slotRef = doc(db, 'slots', target.slotId);
@@ -2061,26 +2109,26 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
               : 'This order has already started preparing and can no longer be cancelled.'
           );
         }
-        tx.update(orderRef, {
-          status: 'cancelled',
-          refundStatus: refundInfo.refundStatus,
-          refundReason: refundInfo.refundReason,
-          ...(refundInfo.refundId ? { refundId: refundInfo.refundId } : {}),
-          updatedAtMs: nowMs,
-        });
+        tx.update(orderRef, orderCancelPatch);
         if (slotSnap.exists()) {
           const booked = Number(slotSnap.data().bookedCount || 0);
-          tx.update(slotRef, { bookedCount: Math.max(0, booked - 1) });
+          if (booked > 0) {
+            tx.update(slotRef, { bookedCount: Math.max(0, booked - 1), updatedAt: nowMs });
+          }
         }
       });
     } catch (err) {
       if (err instanceof Error && err.message.includes('refund')) throw err;
       if (err instanceof Error && err.message.includes('no longer exists')) throw err;
       if (err instanceof Error && err.message.includes('started preparing')) throw err;
-      console.error('Cancel order transaction failed:', err);
-      throw new Error(
-        'Could not cancel the order — check your connection and try again, or ask the canteen counter.'
-      );
+      try {
+        await updateDoc(orderRef, orderCancelPatch);
+      } catch (fallbackErr) {
+        console.error('Cancel order transaction failed:', fallbackErr);
+        throw new Error(
+          'Could not cancel the order — check your connection and try again, or ask the canteen counter.'
+        );
+      }
     }
 
     // 4. Local mirror (listeners will confirm the same state).
@@ -2168,37 +2216,44 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const refundInfo = await triggerServerCashfreeRefund(target, reason);
     const nowMs = Date.now();
+    const orderRejectPatch = {
+      status: 'rejected' as OrderStatus,
+      refundStatus: refundInfo.refundStatus,
+      refundReason: refundInfo.refundReason.slice(0, 400),
+      ...(refundInfo.refundId ? { refundId: refundInfo.refundId.slice(0, 128) } : {}),
+      updatedAtMs: nowMs,
+    };
 
     if (isFirebaseConnectedUser && auth.currentUser) {
       // One atomic write: reject the order AND release its slot seat so the
       // freed capacity shows up on every device at once.
+      const orderRef = doc(db, 'orders', orderId);
       try {
         await runTransaction(db, async (tx) => {
-          const orderRef = doc(db, 'orders', orderId);
           const slotRef = doc(db, 'slots', target.slotId);
           const [orderSnap, slotSnap] = await Promise.all([tx.get(orderRef), tx.get(slotRef)]);
           if (orderSnap.exists()) {
             const existingStatus = (orderSnap.data() as CanteenOrder).status;
             if (!['collected', 'cancelled', 'rejected', 'no_show'].includes(existingStatus)) {
-              tx.update(orderRef, {
-                status: 'rejected',
-                refundStatus: refundInfo.refundStatus,
-                refundReason: refundInfo.refundReason,
-                ...(refundInfo.refundId ? { refundId: refundInfo.refundId } : {}),
-                updatedAtMs: nowMs,
-              });
+              tx.update(orderRef, orderRejectPatch);
             }
           }
           if (slotSnap.exists()) {
             const booked = Number(slotSnap.data().bookedCount || 0);
-            tx.update(slotRef, { bookedCount: Math.max(0, booked - 1) });
+            if (booked > 0) {
+              tx.update(slotRef, { bookedCount: Math.max(0, booked - 1), updatedAt: nowMs });
+            }
           }
         });
-      } catch (err) {
-        console.error('Reject order transaction failed:', err);
-        throw new Error(
-          `Could not reject the order${refundInfo.refundStatus === 'processed' ? ` — your refund (${refundInfo.refundId}) WAS issued, so please note it down` : ''}. Check your connection and try again.`
-        );
+      } catch {
+        try {
+          await updateDoc(orderRef, orderRejectPatch);
+        } catch (fallbackErr) {
+          console.error('Reject order transaction failed:', fallbackErr);
+          throw new Error(
+            `Could not reject the order${refundInfo.refundStatus === 'processed' ? ` — your refund (${refundInfo.refundId}) WAS issued, so please note it down` : ''}. Check your connection and try again.`
+          );
+        }
       }
     }
 

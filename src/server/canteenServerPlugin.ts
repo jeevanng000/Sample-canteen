@@ -443,6 +443,7 @@ export async function handleCanteenApiRequest(
       const body = await readJsonBody(req);
       const orderId = String(body.orderId || '');
       const paymentId = String(body.paymentId || '');
+      const paymentMode = String(body.paymentMode || '');
       const refundAmount = Number(body.refundAmount || 0);
       const reason = String(body.reason || 'Order cancelled / rejected');
 
@@ -457,14 +458,19 @@ export async function handleCanteenApiRequest(
 
       const cfg = readCashfreeConfig();
       const hasLiveCredentials = cfg.enabled;
+      const isTestModeOrder =
+        paymentMode === 'test' ||
+        paymentId.startsWith('local_') ||
+        (paymentMode !== 'cashfree' && paymentId.startsWith('cf_pay_'));
 
       const refundId = `cf_rfnd_${orderId.slice(-6)}_${Date.now().toString().slice(-5)}`;
       const ledgerEntry = cashfreeLedger.get(orderId);
+      let usedLiveGateway = false;
 
-      if (hasLiveCredentials) {
-        // Cashfree refunds are keyed by the PAYMENT id, not the order id. If the
-        // caller did not supply one, ask the gateway for it first.
-        let gatewayPaymentId = paymentId;
+      if (hasLiveCredentials && !isTestModeOrder) {
+        // Cashfree refunds are keyed by the numeric gateway PAYMENT id, not our
+        // internal cf_pay_xxx placeholder or the order id.
+        let gatewayPaymentId = /^\d+$/.test(paymentId) ? paymentId : '';
         if (!gatewayPaymentId) {
           try {
             const paymentsRes = await fetch(
@@ -477,54 +483,43 @@ export async function handleCanteenApiRequest(
           } catch {
             gatewayPaymentId = '';
           }
-        } else if (!/^\d+$/.test(gatewayPaymentId)) {
-          // Caller passed our internal cf_pay_xxx placeholder — resolve the real one.
-          gatewayPaymentId = '';
-        }
-        if (!gatewayPaymentId) {
-          sendJson(res, 502, {
-            refundStatus: 'failed',
-            refundId,
-            error:
-              'Could not find a successful Cashfree payment for this order — the refund was NOT issued.',
-          });
-          return true;
         }
 
-        // Live/sandbox gateway mode: a refund that the gateway rejects or that
-        // cannot be reached is reported as FAILED — never as "processed".
-        let cfRes: Response;
-        try {
-          cfRes = await fetch(
-            `${cfg.baseUrl}/pg/payments/${encodeURIComponent(gatewayPaymentId)}/refunds`,
-            {
-              method: 'POST',
-              headers: cashfreeHeaders(cfg),
-              body: JSON.stringify({
-                refund_amount: refundAmount,
-                refund_id: refundId,
-                refund_note: reason.slice(0, 100),
-              }),
-            }
-          );
-        } catch (err) {
-          console.error('Cashfree refund request failed:', err);
-          sendJson(res, 502, {
-            refundStatus: 'failed',
-            refundId,
-            error: 'Cashfree gateway is unreachable — the refund was NOT issued. Please retry.',
-          });
-          return true;
-        }
-        if (!cfRes.ok) {
-          const detail = await cfRes.text().catch(() => '');
-          console.error(`Cashfree refund rejected (HTTP ${cfRes.status}):`, detail.slice(0, 300));
-          sendJson(res, 502, {
-            refundStatus: 'failed',
-            refundId,
-            error: `Cashfree rejected the refund (HTTP ${cfRes.status}) — the refund was NOT issued.`,
-          });
-          return true;
+        if (gatewayPaymentId) {
+          usedLiveGateway = true;
+          let cfRes: Response;
+          try {
+            cfRes = await fetch(
+              `${cfg.baseUrl}/pg/payments/${encodeURIComponent(gatewayPaymentId)}/refunds`,
+              {
+                method: 'POST',
+                headers: cashfreeHeaders(cfg),
+                body: JSON.stringify({
+                  refund_amount: refundAmount,
+                  refund_id: refundId,
+                  refund_note: reason.slice(0, 100),
+                }),
+              }
+            );
+          } catch (err) {
+            console.error('Cashfree refund request failed:', err);
+            sendJson(res, 502, {
+              refundStatus: 'failed',
+              refundId,
+              error: 'Cashfree gateway is unreachable — the refund was NOT issued. Please retry.',
+            });
+            return true;
+          }
+          if (!cfRes.ok) {
+            const detail = await cfRes.text().catch(() => '');
+            console.error(`Cashfree refund rejected (HTTP ${cfRes.status}):`, detail.slice(0, 300));
+            sendJson(res, 502, {
+              refundStatus: 'failed',
+              refundId,
+              error: `Cashfree rejected the refund (HTTP ${cfRes.status}) — the refund was NOT issued.`,
+            });
+            return true;
+          }
         }
       }
 
@@ -553,7 +548,7 @@ export async function handleCanteenApiRequest(
         refundId,
         refundAmount,
         reason,
-        gatewayMode: hasLiveCredentials ? 'cashfree_api' : 'sandbox_test_ledger',
+        gatewayMode: usedLiveGateway ? 'cashfree_api' : 'sandbox_test_ledger',
         processedAt: new Date().toISOString(),
       });
       return true;

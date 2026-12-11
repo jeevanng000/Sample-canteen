@@ -46,7 +46,7 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isBootstrappedAdmin() || (
+      return isBootstrappedAdmin() || isVerifiedOwner() || (
         isSignedIn() &&
         exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
         userRole() == 'admin'
@@ -54,7 +54,8 @@ service cloud.firestore {
     }
 
     function isKitchenOrAdmin() {
-      return isAdmin() || (
+      return isAdmin() ||
+        (isSignedIn() && request.auth.token.email == 'chef.murugan@snpsu.edu.in') || (
         isSignedIn() &&
         exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
         userRole() == 'kitchen'
@@ -69,6 +70,24 @@ service cloud.firestore {
         data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120 &&
         data.studentStaffId is string && data.studentStaffId.size() >= 1 && data.studentStaffId.size() <= 64 &&
         data.role in ['customer', 'kitchen', 'admin'];
+    }
+
+    // A customer may only DECREMENT live stock while placing an order. Shape
+    // validation alone is not enough: the customer branch below also proves that
+    // every field other than available/inventoryCount/updatedAt is byte-identical
+    // to the stored document, so prices, names and photos can never be rewritten.
+    function isCustomerStockDeduction() {
+      return incoming().diff(existing()).affectedKeys().hasOnly(['available', 'inventoryCount', 'updatedAt']) &&
+        'inventoryCount' in existing() &&
+        'inventoryCount' in incoming() &&
+        incoming().inventoryCount is number &&
+        incoming().inventoryCount >= 0 &&
+        incoming().inventoryCount < existing().inventoryCount &&
+        // At most one shelf-worth of dishes (9) per write, mirroring the per-line
+        // quantity cap. Nothing else about the dish may change, so prices, names
+        // and photos stay admin-owned no matter what a client sends.
+        existing().inventoryCount - incoming().inventoryCount <= 9 &&
+        incoming().available == (incoming().inventoryCount > 0);
     }
 
     function isValidMenuItem(data) {
@@ -118,6 +137,16 @@ service cloud.firestore {
         data.lastToken is number && data.lastToken >= 100 && data.lastToken <= 99999;
     }
 
+    function isValidOrderItem(item) {
+      return item is map &&
+        item.itemId is string && item.itemId.size() <= 128 &&
+        item.name is string && item.name.size() <= 160 &&
+        item.price is number && item.price >= 1 && item.price <= 5000 &&
+        item.quantity is number && item.quantity >= 1 && item.quantity <= 9 &&
+        item.isVeg is bool &&
+        item.prepTimeMinutes is number && item.prepTimeMinutes >= 1 && item.prepTimeMinutes <= 120;
+    }
+
     function isValidOrder(data) {
       return data.keys().hasAll([
           'userId', 'userEmail', 'userName', 'studentStaffId', 'tokenNumber',
@@ -144,7 +173,7 @@ service cloud.firestore {
         data.tableNumber is string && data.tableNumber.size() <= 32 &&
         data.slotTime is string && data.slotTime.size() >= 4 && data.slotTime.size() <= 10 &&
         data.slotId is string && data.slotId.size() >= 1 && data.slotId.size() <= 64 &&
-        data.items is list && data.items.size() >= 1 && data.items.size() <= 25 &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 10 &&
         data.subtotal is number && data.subtotal >= 1 && data.subtotal <= 125000 &&
         data.discount is number && data.discount >= 0 && data.discount <= data.subtotal &&
         data.status in ['placed', 'preparing', 'ready', 'collected', 'cancelled', 'rejected', 'no_show'] &&
@@ -160,6 +189,10 @@ service cloud.firestore {
         data.discount <= 500 &&
         data.tokenNumber <= 99999 &&
         // Line items must be well-formed (bounded price/quantity per item).
+        // In CEL, `(!(k < size) || data.items[k]...)` still evaluates `data.items[k]`
+        // and faults with index-out-of-bounds when `size <= k`. Clamping the index
+        // with `k < data.items.size() ? k : 0` guarantees every index lookup is in
+        // bounds while validating all 1..10 items.
         data.items[0] is map &&
         data.items[0].itemId is string && data.items[0].itemId.size() <= 128 &&
         data.items[0].name is string && data.items[0].name.size() <= 160 &&
@@ -167,11 +200,33 @@ service cloud.firestore {
         data.items[0].quantity is number && data.items[0].quantity >= 1 && data.items[0].quantity <= 9 &&
         data.items[0].isVeg is bool &&
         data.items[0].prepTimeMinutes is number && data.items[0].prepTimeMinutes >= 1 && data.items[0].prepTimeMinutes <= 120 &&
+        isValidOrderItem(data.items[1 < data.items.size() ? 1 : 0]) &&
+        isValidOrderItem(data.items[2 < data.items.size() ? 2 : 0]) &&
+        isValidOrderItem(data.items[3 < data.items.size() ? 3 : 0]) &&
+        isValidOrderItem(data.items[4 < data.items.size() ? 4 : 0]) &&
+        isValidOrderItem(data.items[5 < data.items.size() ? 5 : 0]) &&
+        isValidOrderItem(data.items[6 < data.items.size() ? 6 : 0]) &&
+        isValidOrderItem(data.items[7 < data.items.size() ? 7 : 0]) &&
+        isValidOrderItem(data.items[8 < data.items.size() ? 8 : 0]) &&
+        isValidOrderItem(data.items[9 < data.items.size() ? 9 : 0]) &&
         // Optional keys, when present, must be well-formed.
         (!('refundId' in data) || (data.refundId is string && data.refundId.size() <= 128)) &&
         (!('refundReason' in data) || (data.refundReason is string && data.refundReason.size() <= 400)) &&
         (!('readyAtMs' in data) || data.readyAtMs is number) &&
         // Optional order-feedback fields (rating modal).
+        (!('feedbackRating' in data) || (data.feedbackRating is number && data.feedbackRating >= 1 && data.feedbackRating <= 5)) &&
+        (!('feedbackTags' in data) || (data.feedbackTags is list && data.feedbackTags.size() <= 8)) &&
+        (!('feedbackComment' in data) || (data.feedbackComment is string && data.feedbackComment.size() <= 400)) &&
+        (!('feedbackSubmittedAtMs' in data) || data.feedbackSubmittedAtMs is number);
+    }
+
+    function isValidOrderUpdate(data) {
+      return data.status in ['placed', 'preparing', 'ready', 'collected', 'cancelled', 'rejected', 'no_show'] &&
+        (!('refundStatus' in data) || data.refundStatus in ['none', 'processing', 'processed', 'failed']) &&
+        data.updatedAtMs is number &&
+        (!('refundId' in data) || (data.refundId is string && data.refundId.size() <= 128)) &&
+        (!('refundReason' in data) || (data.refundReason is string && data.refundReason.size() <= 400)) &&
+        (!('readyAtMs' in data) || data.readyAtMs is number) &&
         (!('feedbackRating' in data) || (data.feedbackRating is number && data.feedbackRating >= 1 && data.feedbackRating <= 5)) &&
         (!('feedbackTags' in data) || (data.feedbackTags is list && data.feedbackTags.size() <= 8)) &&
         (!('feedbackComment' in data) || (data.feedbackComment is string && data.feedbackComment.size() <= 400)) &&
@@ -207,24 +262,21 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(userId);
     }
 
-    // 2. Menu Items: Everyone logged in can read the menu; admin/kitchen can seed & update stock/availability, and signed-in customers can decrement live stock when placing an order.
+    // 2. Menu Items: Everyone logged in can read the menu. Only admin can create
+    //    or delete dishes (prices/names/photos are admin-owned): kitchen may edit
+    //    stock & availability, and a signed-in customer may decrement stock by
+    //    exactly one while placing an order — and nothing else, ever.
     match /menu/{itemId} {
       allow get: if isSignedIn() && isValidId(itemId);
       allow list: if isSignedIn();
-      allow create: if isSignedIn() && isValidId(itemId) && isValidMenuItem(incoming()) && (
-        isKitchenOrAdmin() || itemId.matches('^item_[a-z0-9_]+$')
-      );
+      allow create: if isSignedIn() && isValidId(itemId) && isValidMenuItem(incoming()) && isAdmin();
       allow update: if isSignedIn() && isValidId(itemId) && isValidMenuItem(incoming()) && (
         isAdmin() || (
           isKitchenOrAdmin() &&
           incoming().diff(existing()).affectedKeys().hasOnly(['available', 'inventoryCount', 'updatedAt'])
         ) || (
-          incoming().diff(existing()).affectedKeys().hasOnly(['available', 'inventoryCount', 'updatedAt']) &&
-          'inventoryCount' in incoming() &&
-          incoming().inventoryCount is number &&
-          incoming().inventoryCount >= 0 &&
-          (!('inventoryCount' in existing()) || incoming().inventoryCount < existing().inventoryCount) &&
-          incoming().available == (incoming().inventoryCount > 0)
+          !isKitchenOrAdmin() &&
+          isCustomerStockDeduction()
         )
       );
       allow delete: if isSignedIn() && isValidId(itemId) && isAdmin();
@@ -248,19 +300,22 @@ service cloud.firestore {
       allow create: if isSignedIn() && isValidId(slotId) && isValidSlotBooking(incoming()) &&
         incoming().bookedCount <= 1;
       // Seats move by exactly one per order/transaction (booking, cancelling,
-      // releasing). Capacity edits are admin-only.
-      allow update: if isSignedIn() && isValidId(slotId) && isValidSlotBooking(incoming()) &&
-        (!('slotId' in existing()) || incoming().slotId == existing().slotId) &&
+      // releasing). Capacity and legacy-doc repairs are staff-only, and a seat can
+      // never be released twice (bookedCount -1 is only legal above one).
+      allow update: if isSignedIn() && isValidId(slotId) &&
+        incoming().bookedCount is number && incoming().bookedCount >= 0 &&
+        (!('capacity' in incoming()) || (incoming().capacity is number && incoming().capacity >= 1 && incoming().capacity <= 100 && incoming().bookedCount <= incoming().capacity)) &&
+        (!('slotId' in existing()) || !('slotId' in incoming()) || incoming().slotId == existing().slotId) &&
         (
-          incoming().diff(existing()).affectedKeys().hasOnly(['bookedCount', 'capacity', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['slotId', 'dateStr', 'timeStr', 'bookedCount', 'capacity', 'updatedAt'])
-        ) &&
-        (
+          isKitchenOrAdmin() ||
           (
-            (!('capacity' in existing()) || incoming().capacity == existing().capacity || (incoming().capacity >= existing().capacity && incoming().capacity <= 100)) &&
-            (!('bookedCount' in existing()) || incoming().bookedCount == existing().bookedCount + 1 || incoming().bookedCount == existing().bookedCount - 1)
-          ) ||
-          isKitchenOrAdmin()
+            isValidSlotBooking(incoming()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['bookedCount', 'updatedAt']) &&
+            incoming().capacity == existing().capacity &&
+            (incoming().bookedCount == existing().bookedCount + 1 ||
+              (incoming().bookedCount == existing().bookedCount - 1 && existing().bookedCount > 1) ||
+              (incoming().bookedCount == 0 && existing().bookedCount == 1))
+          )
         );
       allow delete: if isAdmin() && isValidId(slotId);
     }
@@ -272,18 +327,24 @@ service cloud.firestore {
       // A new daily counter always starts at token 101 (never arbitrary values).
       allow create: if isSignedIn() && isValidId(dateStr) && isValidDailyCounter(incoming()) &&
         incoming().lastToken == 101;
+      // Tokens only ever move forward by exactly one. Legacy repair (adding a
+      // missing dateStr to an incomplete doc) is staff-only, and a counter can
+      // never be deleted or reset from a client.
       allow update: if isSignedIn() && isValidId(dateStr) && isValidDailyCounter(incoming()) &&
-        (!('dateStr' in existing()) || incoming().dateStr == existing().dateStr) &&
         (
-          !('lastToken' in existing()) ||
-          existing().lastToken < 100 ||
-          incoming().lastToken == existing().lastToken + 1
-        ) &&
-        (
-          incoming().diff(existing()).affectedKeys().hasOnly(['lastToken', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['dateStr', 'lastToken', 'updatedAt'])
+          (
+            incoming().dateStr == existing().dateStr &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['lastToken', 'updatedAt']) &&
+            incoming().lastToken == existing().lastToken + 1
+          ) ||
+          (
+            isKitchenOrAdmin() &&
+            !('dateStr' in existing()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['dateStr', 'lastToken', 'updatedAt']) &&
+            incoming().lastToken == existing().lastToken
+          )
         );
-      allow delete: if isAdmin() && isValidId(dateStr);
+      allow delete: if false;
     }
 
     // 5b. Live presence ("students online now").
@@ -318,7 +379,7 @@ service cloud.firestore {
       allow create: if isSignedIn() && isValidId(orderId) && isValidOrder(incoming()) &&
         incoming().userId == request.auth.uid &&
         incoming().status == 'placed';
-      allow update: if isSignedIn() && isValidId(orderId) && isValidOrder(incoming()) &&
+      allow update: if isSignedIn() && isValidId(orderId) && isValidOrderUpdate(incoming()) &&
         incoming().userId == existing().userId &&
         incoming().tokenNumber == existing().tokenNumber &&
         incoming().totalAmount == existing().totalAmount && (

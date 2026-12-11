@@ -1833,6 +1833,13 @@ export function evaluateMenuItemInventory(
 
 export const MAX_ORDERABLE_QTY_PER_ITEM = 9;
 
+/**
+ * Maximum number of distinct dishes in one order. Mirrors `data.items.size() <= 10`
+ * in firestore.rules, where every line item is validated explicitly (the rules
+ * language has no .all() macro). Keep the two in sync.
+ */
+export const MAX_ORDER_LINES = 10;
+
 export function getMaxOrderableQuantity(
   item: Pick<MenuItem, 'id' | 'available' | 'inventoryCount'>
 ): number {
