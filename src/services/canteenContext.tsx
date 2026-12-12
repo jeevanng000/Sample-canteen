@@ -1582,7 +1582,9 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     // Local sandbox (no Cashfree keys configured): simulate a successful payment
     // so the ordering → kitchen → refund flow can still be tested end to end.
     if (created.gatewayMode === 'sandbox_test_ledger' || !created.paymentSessionId) {
-      return { paymentId: `cf_pay_${Date.now().toString().slice(-8)}`, gatewayMode: 'sandbox_test_ledger' };
+      // No Cashfree keys on the server: this is the simulated ledger. It must be
+      // clearly marked as a test payment — a real order may never carry one.
+      return { paymentId: `test_ledger_${Date.now().toString().slice(-8)}`, gatewayMode: 'sandbox_test_ledger' };
     }
 
     const { openCashfreeCheckout } = await import('../utils/cashfreeClient');
@@ -1609,10 +1611,14 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
           : 'We could not confirm the payment with Cashfree. No order was placed — if money was debited it is refunded automatically.'
       );
     }
-    return {
-      paymentId: String(statusData.paymentId || `cf_pay_${Date.now().toString().slice(-8)}`),
-      gatewayMode: 'cashfree_api',
-    };
+    const confirmedPaymentId = String(statusData.paymentId || '').trim();
+    if (!confirmedPaymentId) {
+      // Inventing an id here would let an unpaid order look paid. Refuse instead.
+      throw new Error(
+        'Cashfree confirmed the order but returned no payment id, so the order was not saved. If money was debited, quote this order at the counter — it is refunded automatically.'
+      );
+    }
+    return { paymentId: confirmedPaymentId, gatewayMode: 'cashfree_api' };
   };
 
   const placeOrder = async ({
@@ -1952,7 +1958,9 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           orderId: order.id,
-          paymentId: order.paymentId,
+          // Only a real gateway payment id is meaningful here; the server looks it
+          // up from Cashfree by order id when this is absent.
+          ...(/^\d+$/.test(order.paymentId) ? { paymentId: order.paymentId } : {}),
           tokenNumber: order.tokenNumber,
           customerEmail: order.userEmail,
           refundAmount: order.totalAmount,
@@ -2053,11 +2061,13 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
               : 'This order has already started preparing and can no longer be cancelled.'
           );
         }
+        // Rules only let a customer record a refund as pending/none/failed — the
+        // refund id and the final word come from the server path. We still surface
+        // the gateway outcome to the user below.
         tx.update(orderRef, {
           status: 'cancelled',
-          refundStatus: refundInfo.refundStatus,
+          refundStatus: refundInfo.refundStatus === 'processed' ? 'pending' : 'failed',
           refundReason: refundInfo.refundReason,
-          ...(refundInfo.refundId ? { refundId: refundInfo.refundId } : {}),
           updatedAtMs: nowMs,
         });
         if (slotSnap.exists()) {
@@ -2082,8 +2092,11 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
           ? {
               ...o,
               status: 'cancelled',
-              refundStatus: refundInfo.refundStatus,
-              ...(refundInfo.refundId ? { refundId: refundInfo.refundId } : {}),
+              // Mirror exactly what the rules allowed us to store: pending until
+              // the gateway confirms. The refund id is never client-supplied.
+              refundStatus: (refundInfo.refundStatus === 'processed'
+                ? 'pending'
+                : 'failed') as CanteenOrder['refundStatus'],
               refundReason: refundInfo.refundReason,
               updatedAtMs: nowMs,
             }
@@ -2660,7 +2673,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         totalAmount: 52,
         status: 'ready',
         paymentMode: 'test',
-        paymentId: 'cf_demo',
+        paymentId: `test_demo_${Date.now().toString().slice(-8)}`,
         refundStatus: 'none',
         maxPrepTimeMinutes: 8,
         readyAtMs: Date.now(),

@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Plugin } from 'vite';
 import {
   evaluateQuietSlotDiscounts,
+  validateRefundRequest,
   reconcileOrdersWithCashfree,
   type CanteenOrder,
   type CashfreePaymentRecord,
@@ -227,6 +228,56 @@ async function fetchCashfreeOrderStatus(orderId: string) {
  *    enabling live Cashfree credentials; while unset the API stays open for
  *    local prototype use.
  */
+/**
+ * Read an order from Firestore using the Admin SDK. Only used by the refund path,
+ * which must never trust an amount supplied by the caller.
+ *
+ * The Admin SDK is loaded lazily so the app keeps working when the server has no
+ * service account (local development, AI Studio preview): in that case this
+ * returns null and the refund is refused rather than guessed at.
+ */
+let firestoreAdminModule: Promise<unknown> | null = null;
+
+async function readStoredOrder(orderId: string): Promise<Record<string, unknown> | null> {
+  try {
+    if (!firestoreAdminModule) {
+      // Optional dependency — not required for the app to build or run.
+      firestoreAdminModule = import('firebase-admin/firestore').catch(() => null);
+    }
+    const mod = (await firestoreAdminModule) as
+      | { getFirestore?: () => { collection: (name: string) => { doc: (id: string) => { get: () => Promise<{ exists: boolean; data: () => Record<string, unknown> }> } } } }
+      | null;
+    if (!mod?.getFirestore) return null;
+    const store = mod.getFirestore();
+    const snap = await store.collection('orders').doc(orderId).get();
+    if (!snap.exists) return null;
+    return snap.data();
+  } catch (err) {
+    console.error('Could not read the stored order for refund verification:', err);
+    return null;
+  }
+}
+
+/**
+ * Refunds are money leaving the merchant account, so they get a stricter gate than
+ * the rest of the API: the browser must be same-origin (an attacker's page cannot
+ * forge an Origin header) or present the shared bearer token for server callers.
+ */
+function isTrustedRefundRequest(req: IncomingMessage): boolean {
+  const origin = req.headers.origin;
+  const host = req.headers.host || '';
+  if (origin) {
+    return origin === `https://${host}` || origin === `http://${host}` ||
+      [process.env.APP_URL || '', ...(process.env.ALLOWED_ORIGINS || '').split(',')]
+        .map((v) => v.trim().replace(/\/$/, ''))
+        .filter(Boolean)
+        .includes(origin);
+  }
+  const expectedToken = process.env.CANTEEN_API_TOKEN || '';
+  if (!expectedToken) return false;
+  return (req.headers.authorization || '') === `Bearer ${expectedToken}`;
+}
+
 function isTrustedApiRequest(req: IncomingMessage): boolean {
   const origin = req.headers.origin;
   if (origin) {
@@ -440,20 +491,41 @@ export async function handleCanteenApiRequest(
 
     // 3. Server-only Cashfree Refund API
     if (url === '/api/cashfree/refund' && req.method === 'POST') {
+      if (!isTrustedRefundRequest(req)) {
+        sendJson(res, 403, { error: 'Forbidden: refunds must originate from the Saptien app.' });
+        return true;
+      }
       const body = await readJsonBody(req);
       const orderId = String(body.orderId || '');
       const paymentId = String(body.paymentId || '');
-      const refundAmount = Number(body.refundAmount || 0);
+      const requestedAmount = Number(body.refundAmount || 0);
       const reason = String(body.reason || 'Order cancelled / rejected');
 
       if (!ORDER_ID_PATTERN.test(orderId)) {
         sendJson(res, 400, { error: 'orderId is missing or malformed' });
         return true;
       }
-      if (!Number.isFinite(refundAmount) || refundAmount <= 0) {
-        sendJson(res, 400, { error: 'refundAmount must be greater than 0' });
+
+      // The amount is decided from the stored order, never from the request body.
+      const storedOrder = await readStoredOrder(orderId);
+      const decision = validateRefundRequest({
+        order: storedOrder
+          ? {
+              totalAmount: Number(storedOrder.totalAmount),
+              paymentId: String(storedOrder.paymentId || paymentId || ''),
+              createdAtMs: Number(storedOrder.createdAtMs || 0),
+              status: String(storedOrder.status || ''),
+              refundStatus: storedOrder.refundStatus ? String(storedOrder.refundStatus) : undefined,
+            }
+          : null,
+        requestedAmount,
+        nowMs: Date.now(),
+      });
+      if (!decision.allowed) {
+        sendJson(res, 409, { refundStatus: 'failed', error: decision.reason });
         return true;
       }
+      const refundAmount = decision.amount;
 
       const cfg = readCashfreeConfig();
       const hasLiveCredentials = cfg.enabled;

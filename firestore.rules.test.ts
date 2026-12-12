@@ -127,7 +127,8 @@ function evaluateFirestoreRuleBehavior(
       return false;
     }
     if (operation === 'create') {
-      return bookedCount === 1 || isKitchenOrAdmin;
+      const idMatchesSlot = ctx.id === `${incoming.dateStr}_${incoming.timeStr}`;
+      return idMatchesSlot && (bookedCount === 1 || isKitchenOrAdmin);
     }
     if (operation === 'update') {
       if (isKitchenOrAdmin) return true;
@@ -170,14 +171,24 @@ function evaluateFirestoreRuleBehavior(
           Number(line.quantity) >= 1 &&
           Number(line.quantity) <= 9
       );
+    const lineSum = items.reduce(
+      (sum, l) => sum + Number(l.price) * Number(l.quantity),
+      0
+    );
+    const paymentModeValid =
+      (incoming.paymentMode === 'test' &&
+        String(incoming.paymentId).startsWith('test_')) ||
+      (incoming.paymentMode === 'cashfree' &&
+        String(incoming.paymentId).length >= 6);
     const validMoneyMath =
       allLinesValid &&
-      subtotal >= 1 &&
+      subtotal === lineSum &&
+      totalAmount >= 1 &&
       discount >= 0 &&
-      discount <= subtotal &&
+      discount <= subtotal - 1 &&
       discount <= 500 &&
-      totalAmount >= 0 &&
-      totalAmount === subtotal - discount;
+      totalAmount === subtotal - discount &&
+      paymentModeValid;
 
     if (!validMoneyMath) return false;
 
@@ -198,19 +209,22 @@ function evaluateFirestoreRuleBehavior(
       if (isAdmin) return true;
 
       const changedKeys = Object.keys(incoming).filter((k) => incoming[k] !== existing[k]);
-      // Customer cancel while placed
+      // Customer cancellation: may never claim a refund was processed.
       if (
         ctx.auth.uid === existing.userId &&
         existing.status === 'placed' &&
         incoming.status === 'cancelled' &&
-        changedKeys.every((k) =>
-          ['status', 'refundStatus', 'refundId', 'refundReason', 'updatedAtMs'].includes(k)
-        )
+        changedKeys.length > 0
       ) {
-        return true;
+        return (
+          ['none', 'pending', 'failed'].includes(String(incoming.refundStatus)) &&
+          changedKeys.every((k) =>
+            ['status', 'refundStatus', 'refundReason', 'updatedAtMs'].includes(k)
+          )
+        );
       }
 
-      // Kitchen advance on non-terminal order
+      // Kitchen: advance one legal step, or reject / no-show before collection.
       if (
         isKitchenOrAdmin &&
         !['collected', 'cancelled', 'rejected', 'no_show'].includes(String(existing.status)) &&
@@ -218,7 +232,13 @@ function evaluateFirestoreRuleBehavior(
           ['status', 'readyAtMs', 'refundStatus', 'refundId', 'refundReason', 'updatedAtMs'].includes(k)
         )
       ) {
-        return true;
+        const next = String(incoming.status);
+        const allowedNext: Record<string, string[]> = {
+          placed: ['preparing', 'rejected', 'no_show', 'cancelled'],
+          preparing: ['ready', 'rejected', 'no_show', 'cancelled'],
+          ready: ['collected', 'no_show', 'cancelled'],
+        };
+        return (allowedNext[String(existing.status)] || []).includes(next);
       }
       return false;
     }
@@ -238,8 +258,16 @@ test('firestore.rules and DRAFT_firestore.rules are identical and enforce money-
     'Must enforce order money math totalAmount == subtotal - discount'
   );
   assert.ok(
-    rules.includes('data.discount <= data.subtotal'),
-    'Must prevent discount from exceeding subtotal'
+    rules.includes('data.discount <= data.subtotal - 1'),
+    'Must prevent a discount from making the order free'
+  );
+  assert.ok(
+    rules.includes('data.subtotal == orderLineSum(data.items)'),
+    'Subtotal must equal the sum of the line items'
+  );
+  assert.ok(
+    rules.includes("data.paymentId.matches('^test_.*')"),
+    'Test payments must be labelled as test payments'
   );
   assert.ok(
     rules.includes('incoming().bookedCount == existing().bookedCount + 1 ||') &&
@@ -443,6 +471,8 @@ test('Dirty Dozen behavioral verification rejects all 12 adversarial payloads an
     discount: 3,
     totalAmount: 107,
     status: 'placed',
+    paymentMode: 'test',
+    paymentId: 'test_pay_1',
   };
   assert.equal(
     evaluateFirestoreRuleBehavior('orders', 'create', {
@@ -723,7 +753,7 @@ test('every order line is validated, not just the first', () => {
     totalAmount: 100,
     status: 'placed',
     paymentMode: 'test',
-    paymentId: 'pay_1',
+    paymentId: 'test_pay_1',
     refundStatus: 'none',
     maxPrepTimeMinutes: 10,
     createdAtMs: 1,
@@ -755,7 +785,7 @@ test('every order line is validated, not just the first', () => {
   );
   assert.equal(create([line(55), line(20000)]), false, 'Absurd prices must be rejected anywhere in the order');
   assert.equal(create([line(55), line(45, 10)]), false, 'Quantity must be bounded on every line');
-  assert.equal(create([line(55), line(5)]), true);
+  assert.equal(create([line(55), line(5)]), false, 'Lines that do not add up to the subtotal are rejected');
   assert.equal(
     create(Array.from({ length: 11 }, () => line(5))),
     false,
@@ -774,4 +804,90 @@ test('token counters cannot be reset or deleted by a client', () => {
     }),
     true
   );
+});
+
+test('payments cannot be bypassed by labelling an order "test"', () => {
+  const auth = { uid: 'uid_student', role: 'customer' } as const;
+  const line = { itemId: 'i', name: 'Dosa', price: 55, quantity: 1, isVeg: true, prepTimeMinutes: 5 };
+  const base = {
+    userId: 'uid_student', userEmail: 's@snpsu.edu.in', userName: 'S', studentStaffId: 'C1',
+    tokenNumber: 101, dateStr: '2026-12-10', orderType: 'takeaway', tableNumber: '',
+    slotTime: '12:10', slotId: '2026-12-10_12:10', items: [line],
+    subtotal: 55, discount: 0, totalAmount: 55, status: 'placed',
+    refundStatus: 'none', maxPrepTimeMinutes: 5, createdAtMs: 1, updatedAtMs: 1,
+  };
+  const create = (over: Record<string, unknown>) =>
+    evaluateFirestoreRuleBehavior('orders', 'create', {
+      auth, id: 'ord_1', existing: {}, incoming: { ...base, ...over },
+    });
+
+  // The bypass: skip Cashfree entirely, claim it was a test order.
+  assert.equal(create({ paymentMode: 'test', paymentId: 'made_up' }), false);
+
+  // Test payments must be labelled as such, so a gateway-paid order can never be
+  // confused with one that was never charged.
+  assert.equal(create({ paymentMode: 'test', paymentId: 'test_ledger_123' }), true);
+  assert.equal(create({ paymentMode: 'cashfree', paymentId: 'cf_pay_999' }), true);
+
+  // The subtotal must be the real sum of the lines, and the order can never be free.
+  assert.equal(
+    create({ items: [{ ...line, quantity: 9 }, { ...line, quantity: 1 }], subtotal: 56, totalAmount: 56, paymentMode: 'test', paymentId: 'test_x' }),
+    false,
+    'A ₹550 basket cannot be declared as ₹56'
+  );
+  assert.equal(create({ subtotal: 500, discount: 500, totalAmount: 0, paymentMode: 'test', paymentId: 'test_x' }), false);
+  assert.equal(create({ subtotal: 500, discount: 499, totalAmount: 1, paymentMode: 'test', paymentId: 'test_x', items: [{ ...line, quantity: 9 }, { ...line, quantity: 1 }] }), false);
+  assert.equal(create({ subtotal: 55, discount: 54, totalAmount: 1, paymentMode: 'test', paymentId: 'test_x' }), true);
+});
+
+test('a second slot document cannot be minted for the same time', () => {
+  const slot = { slotId: '2026-12-10_12:10', dateStr: '2026-12-10', timeStr: '12:10', bookedCount: 1, capacity: 4 };
+  const auth = { uid: 'u1', role: 'customer' } as const;
+  const create = (id: string) =>
+    evaluateFirestoreRuleBehavior('slots', 'create', { auth, id, existing: {}, incoming: slot });
+
+  assert.equal(create('2026-12-10_12:10'), true);
+  assert.equal(create('slot_dupe'), false, 'A duplicate id would bypass the seat cap');
+});
+
+test('order status can only move one legal step at a time', () => {
+  const auth = { uid: 'k1', role: 'kitchen' } as const;
+  const line = { itemId: 'i', name: 'D', price: 5, quantity: 1, isVeg: true, prepTimeMinutes: 5 };
+  const base = {
+    userId: 'u', userEmail: 's@snpsu.edu.in', userName: 'S', studentStaffId: 'C1',
+    tokenNumber: 101, dateStr: '2026-12-10', orderType: 'takeaway', tableNumber: '',
+    slotTime: '12:10', slotId: 's1', items: [line], subtotal: 5, discount: 0, totalAmount: 5,
+    paymentMode: 'test', paymentId: 'test_x', refundStatus: 'none',
+    maxPrepTimeMinutes: 5, createdAtMs: 1, updatedAtMs: 1,
+  };
+  const move = (from: string, to: string) =>
+    evaluateFirestoreRuleBehavior('orders', 'update', {
+      auth, id: 'o', existing: { ...base, status: from }, incoming: { ...base, status: to, updatedAtMs: 2 },
+    });
+
+  assert.equal(move('placed', 'collected'), false, 'placed -> collected skips preparation entirely');
+  assert.equal(move('placed', 'preparing'), true);
+  assert.equal(move('ready', 'collected'), true);
+  assert.equal(move('collected', 'placed'), false, 'a finished order cannot be reopened');
+  assert.equal(move('cancelled', 'preparing'), false);
+});
+
+test('a customer can never declare their own refund as issued', () => {
+  const line = { itemId: 'i', name: 'D', price: 5, quantity: 1, isVeg: true, prepTimeMinutes: 5 };
+  const base = {
+    userId: 'uid_student', userEmail: 's@snpsu.edu.in', userName: 'S', studentStaffId: 'C1',
+    tokenNumber: 101, dateStr: '2026-12-10', orderType: 'takeaway', tableNumber: '',
+    slotTime: '12:10', slotId: 's1', items: [line], subtotal: 5, discount: 0, totalAmount: 5,
+    paymentMode: 'cashfree', paymentId: '1234567890', refundStatus: 'none',
+    maxPrepTimeMinutes: 5, createdAtMs: 1, updatedAtMs: 1, status: 'placed',
+  };
+  const cancel = (extra: Record<string, unknown>) =>
+    evaluateFirestoreRuleBehavior('orders', 'update', {
+      auth: { uid: 'uid_student', role: 'customer' },
+      id: 'o', existing: base,
+      incoming: { ...base, status: 'cancelled', refundReason: 'x', updatedAtMs: 2, ...extra },
+    });
+
+  assert.equal(cancel({ refundStatus: 'processed', refundId: 'fake_refund' }), false);
+  assert.equal(cancel({ refundStatus: 'pending' }), true);
 });

@@ -948,3 +948,55 @@ test('computeUpdatedMenuItemStock supports direct quantity typing, -1/+1/+10 adj
   assert.ok(restored.inventoryCount > 0);
 });
 
+
+test('validateRefundRequest refuses to refund more than the order collected', async () => {
+  const { validateRefundRequest, REFUND_WINDOW_MS } = await import('./canteenLogic');
+  const now = 1_700_000_000_000;
+  const order = {
+    totalAmount: 120,
+    paymentId: '1234567890',
+    createdAtMs: now - 60_000,
+    status: 'placed',
+    refundStatus: 'none',
+  };
+
+  // The legitimate case: the amount asked for matches the amount captured.
+  const ok = validateRefundRequest({ order, requestedAmount: 120, nowMs: now });
+  assert.equal(ok.allowed, true);
+  assert.equal(ok.amount, 120);
+
+  // The attack: ask for a huge refund against a small cheap order.
+  assert.equal(
+    validateRefundRequest({ order, requestedAmount: 100000, nowMs: now }).allowed,
+    false
+  );
+  // Asking for less is equally suspicious — the amount is not the caller's choice.
+  assert.equal(validateRefundRequest({ order, requestedAmount: 1, nowMs: now }).allowed, false);
+
+  // Only live, paid, recent orders are refundable.
+  assert.equal(
+    validateRefundRequest({ order: { ...order, status: 'collected' }, requestedAmount: 120, nowMs: now }).allowed,
+    false
+  );
+  assert.equal(
+    validateRefundRequest({ order: { ...order, refundStatus: 'processed' }, requestedAmount: 120, nowMs: now }).allowed,
+    false
+  );
+  assert.equal(
+    validateRefundRequest({
+      order: { ...order, createdAtMs: now - REFUND_WINDOW_MS - 1 },
+      requestedAmount: 120,
+      nowMs: now,
+    }).allowed,
+    false
+  );
+  assert.equal(
+    validateRefundRequest({ order: { ...order, paymentId: '' }, requestedAmount: 120, nowMs: now }).allowed,
+    false
+  );
+  assert.equal(validateRefundRequest({ order: null, requestedAmount: 120, nowMs: now }).allowed, false);
+
+  // The refundable amount always comes from the order, never the request.
+  const decision = validateRefundRequest({ order, requestedAmount: 120, nowMs: now });
+  assert.equal(decision.amount, order.totalAmount);
+});
