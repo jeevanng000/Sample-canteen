@@ -30,12 +30,12 @@ export const PWAInstallButton: React.FC = () => {
 
       {showGuide && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 lg:backdrop-blur-xs"
           role="dialog"
           aria-modal="true"
           aria-labelledby="pwa-install-title"
         >
-          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl">
+          <div className="ios-glass-drawer w-full max-w-md rounded-2xl p-6 shadow-xl">
             <div className="flex items-start justify-between gap-4">
               <div className="flex items-center gap-2.5">
                 <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-100 text-amber-800">
@@ -46,14 +46,14 @@ export const PWAInstallButton: React.FC = () => {
                     Install Saptien PWA
                   </h3>
                   <p className="text-xs text-slate-500">
-                    Fast home-screen launch & live token alerts
+                    Fast home-screen launch &amp; live token alerts
                   </p>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setShowGuide(false)}
-                className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-700 dark:text-slate-400 cursor-pointer"
                 aria-label="Close install guide"
               >
                 <X className="h-5 w-5" />
@@ -79,7 +79,7 @@ export const PWAInstallButton: React.FC = () => {
             <button
               type="button"
               onClick={() => setShowGuide(false)}
-              className="mt-5 flex min-h-[44px] w-full items-center justify-center rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 cursor-pointer"
+              className="mt-5 flex min-h-[44px] w-full items-center justify-center rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 dark:bg-amber-400 dark:text-slate-950 dark:hover:bg-amber-300 cursor-pointer"
             >
               Got it
             </button>

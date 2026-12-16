@@ -29,7 +29,7 @@ interface SimulatedRequestContext {
  * so unit tests verify rule decisions against valid and Dirty Dozen adversarial payloads.
  */
 function evaluateFirestoreRuleBehavior(
-  collection: 'users' | 'menu' | 'settings' | 'slots' | 'counters' | 'orders',
+  collection: 'users' | 'menu' | 'settings' | 'merchant_payout' | 'slots' | 'counters' | 'orders',
   operation: 'get' | 'create' | 'update' | 'delete',
   ctx: SimulatedRequestContext
 ): boolean {
@@ -120,8 +120,46 @@ function evaluateFirestoreRuleBehavior(
   }
 
   if (collection === 'settings') {
-    if (operation === 'update' || operation === 'create') {
-      return isKitchenOrAdmin;
+    const merchantKeys = [
+      'merchantName',
+      'merchantUpiId',
+      'merchantBranch',
+      'merchantGstin',
+      'merchantFssai',
+      'merchantPhone',
+      'liveUpiEnabled',
+      'requireUtrOnLiveUpi',
+      'testMode',
+    ];
+    if (operation === 'create') {
+      if (isAdmin) return true;
+      return isKitchenOrAdmin && !merchantKeys.some((k) => k in incoming);
+    }
+    if (operation === 'update') {
+      if (isAdmin) return true;
+      const changedKeys = Object.keys(incoming).filter((k) => incoming[k] !== existing[k]);
+      return isKitchenOrAdmin && !changedKeys.some((k) => merchantKeys.includes(k));
+    }
+  }
+
+  if (collection === 'merchant_payout') {
+    if (operation === 'get' || operation === 'delete') return isAdmin;
+    if (operation === 'create' || operation === 'update') {
+      const requiredKeys = [
+        'accountHolderName',
+        'bankName',
+        'accountNumberLast4',
+        'accountNumberMasked',
+        'ifscCode',
+        'settlementUpiId',
+        'updatedAtMs',
+      ];
+      return (
+        isAdmin &&
+        requiredKeys.every((k) => k in incoming) &&
+        /^\d{4}$/.test(String(incoming.accountNumberLast4 || '')) &&
+        /^[A-Z]{4}0[A-Z0-9]{6}$/.test(String(incoming.ifscCode || ''))
+      );
     }
   }
 
@@ -214,7 +252,9 @@ function evaluateFirestoreRuleBehavior(
     if (!validMoneyMath) return false;
 
     if (operation === 'create') {
-      return incoming.userId === ctx.auth.uid && incoming.status === 'placed';
+      const pvs = incoming.paymentVerificationStatus;
+      const pvsOk = !pvs || pvs === 'pending_utr' || pvs === 'sandbox' || isKitchenOrAdmin;
+      return incoming.userId === ctx.auth.uid && incoming.status === 'placed' && pvsOk;
     }
 
     if (operation === 'update') {
@@ -252,7 +292,7 @@ function evaluateFirestoreRuleBehavior(
         return true;
       }
 
-      // Kitchen advance one legal step at a time on non-terminal order
+      // Kitchen advance one legal step at a time or verify UPI UTR on non-terminal order
       const prevStatus = String(existing.status);
       const nextStatus = String(incoming.status);
       const legalStep =
@@ -261,13 +301,28 @@ function evaluateFirestoreRuleBehavior(
         (prevStatus === 'preparing' &&
           ['ready', 'rejected', 'no_show', 'cancelled'].includes(nextStatus)) ||
         (prevStatus === 'ready' && ['collected', 'no_show', 'cancelled'].includes(nextStatus));
+      const utrVerifyOnly =
+        prevStatus === nextStatus &&
+        ['pending_utr', 'verified', 'sandbox'].includes(
+          String(incoming.paymentVerificationStatus ?? '')
+        ) &&
+        changedKeys.every((k) => ['paymentVerificationStatus', 'updatedAtMs'].includes(k));
       if (
         isKitchenOrAdmin &&
         !['collected', 'cancelled', 'rejected', 'no_show'].includes(prevStatus) &&
-        legalStep &&
-        changedKeys.every((k) =>
-          ['status', 'readyAtMs', 'refundStatus', 'refundId', 'refundReason', 'updatedAtMs'].includes(k)
-        )
+        ((legalStep &&
+          changedKeys.every((k) =>
+            [
+              'status',
+              'readyAtMs',
+              'refundStatus',
+              'refundId',
+              'refundReason',
+              'paymentVerificationStatus',
+              'updatedAtMs',
+            ].includes(k)
+          )) ||
+          utrVerifyOnly)
       ) {
         return true;
       }
@@ -591,6 +646,58 @@ test('Dirty Dozen behavioral verification rejects all 12 adversarial payloads an
       incoming: validOrderPayload,
     }),
     false
+  );
+
+  // 13. Admin-only merchant_payout isolation & protection against kitchen altering merchant UPI
+  const validPayout = {
+    accountHolderName: 'Jeevan Canteen',
+    bankName: 'HDFC Bank',
+    accountNumberLast4: '4321',
+    accountNumberMasked: '••••••••4321',
+    ifscCode: 'HDFC0001234',
+    settlementUpiId: 'jeevan@hdfcbank',
+    updatedAtMs: 1700000000000,
+  };
+  assert.equal(
+    evaluateFirestoreRuleBehavior('merchant_payout', 'get', {
+      auth: { uid: 'uid_kitchen', role: 'kitchen' },
+      id: 'primary',
+    }),
+    false
+  );
+  assert.equal(
+    evaluateFirestoreRuleBehavior('merchant_payout', 'create', {
+      auth: { uid: 'uid_admin', role: 'admin' },
+      id: 'primary',
+      incoming: validPayout,
+    }),
+    true
+  );
+  assert.equal(
+    evaluateFirestoreRuleBehavior('settings', 'update', {
+      auth: { uid: 'uid_kitchen', role: 'kitchen' },
+      id: 'global',
+      existing: { isOpen: true, merchantUpiId: 'jeevan@okicici' },
+      incoming: { isOpen: true, merchantUpiId: 'attacker@okicici' },
+    }),
+    false
+  );
+  assert.equal(
+    evaluateFirestoreRuleBehavior('orders', 'create', {
+      auth: { uid: 'uid_student', role: 'customer' },
+      id: 'ord_forged_utr',
+      incoming: { ...validOrderPayload, paymentVerificationStatus: 'verified' },
+    }),
+    false
+  );
+  assert.equal(
+    evaluateFirestoreRuleBehavior('orders', 'update', {
+      auth: { uid: 'uid_kitchen', role: 'kitchen' },
+      id: 'ord_live_1',
+      existing: { ...validOrderPayload, paymentVerificationStatus: 'pending_utr', status: 'placed' },
+      incoming: { ...validOrderPayload, paymentVerificationStatus: 'verified', status: 'placed', updatedAtMs: 1700000005000 },
+    }),
+    true
   );
 });
 

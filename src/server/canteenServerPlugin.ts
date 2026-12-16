@@ -18,6 +18,7 @@ import {
   summarizeGatewayLedger,
   validateCardDetails,
   validateUpiId,
+  validateUpiUtr,
   type SaptienPayMethod,
   type SaptienPaySessionPublic,
 } from '../utils/saptienPayLogic.ts';
@@ -358,17 +359,25 @@ export async function handleCanteenApiRequest(
   // SAPTIENPAY STANDALONE PAYMENT GATEWAY APIs (/api/gateway/*)
   // ---------------------------------------------------------------------------
   try {
-    const [cleanPath] = url.split('?');
+    const [cleanPath, rawQuery = ''] = url.split('?');
+    const queryParams = new URLSearchParams(rawQuery);
 
     if (cleanPath === '/api/gateway/ledger' && req.method === 'GET') {
       const sessions = Array.from(saptienPaySessions.values()).sort((a, b) =>
         b.createdAtIso.localeCompare(a.createdAtIso)
       );
+      const qMerchantName = (queryParams.get('merchantName') || '').trim().slice(0, 120);
+      const qMerchantUpi = (queryParams.get('merchantUpiId') || '').trim();
+      const validMerchantUpi =
+        qMerchantUpi && validateUpiId(qMerchantUpi).valid
+          ? validateUpiId(qMerchantUpi).normalized
+          : SAPTIEN_MERCHANT_UPI_ID;
+
       sendJson(res, 200, {
         gateway: {
           name: 'SaptienPay Gateway',
-          merchantName: SAPTIEN_MERCHANT_NAME,
-          merchantUpiId: SAPTIEN_MERCHANT_UPI_ID,
+          merchantName: qMerchantName || SAPTIEN_MERCHANT_NAME,
+          merchantUpiId: validMerchantUpi,
           signatureAlgorithm: 'HMAC-SHA256',
           status: 'ONLINE',
         },
@@ -384,6 +393,9 @@ export async function handleCanteenApiRequest(
       const amount = Math.round(Number(body.amount || 0));
       const customerEmail = String(body.customerEmail || 'student@snpsu.edu.in').slice(0, 160);
       const customerName = String(body.customerName || 'Saptien Student').slice(0, 120);
+      const requestedMerchantName = String(body.merchantName || '').trim().slice(0, 120);
+      const requestedMerchantUpi = String(body.merchantUpiId || '').trim();
+      const isTestMode = body.isTestMode !== false;
 
       if (!ORDER_ID_PATTERN.test(orderId)) {
         sendJson(res, 400, { error: 'orderId is missing or malformed' });
@@ -394,9 +406,27 @@ export async function handleCanteenApiRequest(
         return true;
       }
 
-      // Idempotent lookup: reuse an open PENDING session for the same orderId if unexpired
+      let resolvedMerchantUpi = SAPTIEN_MERCHANT_UPI_ID;
+      if (requestedMerchantUpi) {
+        const upiCheck = validateUpiId(requestedMerchantUpi);
+        if (!upiCheck.valid) {
+          sendJson(res, 400, {
+            error: upiCheck.reason || 'Configured merchant UPI ID is invalid.',
+          });
+          return true;
+        }
+        resolvedMerchantUpi = upiCheck.normalized;
+      }
+      const resolvedMerchantName = requestedMerchantName || SAPTIEN_MERCHANT_NAME;
+
+      // Idempotent lookup: reuse an open PENDING session for the same orderId & merchant VPA
       const existingPending = Array.from(saptienPaySessions.values()).find(
-        (s) => s.orderId === orderId && s.status === 'PENDING' && s.expiresAtMs > Date.now()
+        (s) =>
+          s.orderId === orderId &&
+          s.status === 'PENDING' &&
+          s.expiresAtMs > Date.now() &&
+          s.merchantUpiId === resolvedMerchantUpi &&
+          Boolean(s.isTestMode ?? true) === isTestMode
       );
       if (existingPending) {
         sendJson(res, 200, {
@@ -416,13 +446,14 @@ export async function handleCanteenApiRequest(
         sessionId,
         gatewayOrderId,
         orderId,
-        merchantName: SAPTIEN_MERCHANT_NAME,
-        merchantUpiId: SAPTIEN_MERCHANT_UPI_ID,
+        merchantName: resolvedMerchantName,
+        merchantUpiId: resolvedMerchantUpi,
         amount,
         currency: 'INR',
         customerName,
         customerEmail,
         status: 'PENDING',
+        isTestMode,
         signature,
         createdAtIso: nowIso,
         updatedAtIso: nowIso,
@@ -470,6 +501,12 @@ export async function handleCanteenApiRequest(
 
       const body = await readJsonBody(req);
       const simulateOutcome = body.simulateOutcome === 'decline' ? 'decline' : 'success';
+      if (simulateOutcome === 'decline' && session.isTestMode === false) {
+        sendJson(res, 400, {
+          error: 'Simulated decline is disabled when Live UPI collection mode is active.',
+        });
+        return true;
+      }
       const targetStatus = simulateOutcome === 'decline' ? 'FAILED' : 'PAID';
 
       if (!canTransitionSaptienPayStatus(session.status, targetStatus)) {
@@ -481,6 +518,22 @@ export async function handleCanteenApiRequest(
       }
 
       const method = String(body.method || 'upi_qr') as SaptienPayMethod;
+      const rawUtr = String(body.upiUtr || '').trim();
+      const requireUtr =
+        session.isTestMode === false &&
+        body.requireUtr !== false &&
+        (method === 'upi_qr' || method === 'upi_id');
+      let validatedUtr: string | undefined;
+
+      if (rawUtr || (requireUtr && simulateOutcome === 'success')) {
+        const utrCheck = validateUpiUtr(rawUtr);
+        if (!utrCheck.valid) {
+          sendJson(res, 400, { error: utrCheck.reason || 'Invalid UPI UTR reference.' });
+          return true;
+        }
+        validatedUtr = utrCheck.normalized;
+      }
+
       let instrumentLabel = 'UPI QR Scan';
 
       if (method === 'upi_id') {
@@ -489,9 +542,13 @@ export async function handleCanteenApiRequest(
           sendJson(res, 400, { error: check.reason || 'Invalid UPI ID.' });
           return true;
         }
-        instrumentLabel = `UPI · ${check.normalized}`;
+        instrumentLabel = validatedUtr
+          ? `UPI · ${check.normalized} (UTR ${validatedUtr})`
+          : `UPI · ${check.normalized}`;
       } else if (method === 'upi_qr') {
-        instrumentLabel = 'UPI QR · Verified VPA';
+        instrumentLabel = validatedUtr
+          ? `UPI QR → ${session.merchantUpiId} (UTR ${validatedUtr})`
+          : `UPI QR → ${session.merchantUpiId}`;
       } else if (method === 'card') {
         const cardCheck = validateCardDetails({
           cardNumber: String(body.cardNumber || ''),
@@ -554,6 +611,7 @@ export async function handleCanteenApiRequest(
         paymentId,
         method,
         instrumentLabel,
+        ...(validatedUtr ? { upiUtr: validatedUtr } : {}),
         failureReason: undefined,
         receiptSignature,
         updatedAtIso: nowIso,
@@ -636,6 +694,10 @@ export async function handleCanteenApiRequest(
         paymentId: session.paymentId,
         method: session.method,
         instrumentLabel: session.instrumentLabel,
+        paymentChannelLabel: session.instrumentLabel,
+        upiUtr: session.upiUtr,
+        merchantUpiId: session.merchantUpiId,
+        isTestMode: session.isTestMode,
         receiptSignature: session.receiptSignature,
         amount: session.amount,
       });

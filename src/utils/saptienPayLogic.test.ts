@@ -7,8 +7,13 @@ import {
   formatExpiryInput,
   passesLuhnCheck,
   summarizeGatewayLedger,
+  validateBankAccountNumber,
   validateCardDetails,
+  validateFssaiNumber,
+  validateGstin,
+  validateIfscCode,
   validateUpiId,
+  validateUpiUtr,
   type SaptienPaySessionPublic,
 } from './saptienPayLogic';
 
@@ -95,4 +100,38 @@ test('summarizeGatewayLedger computes captured, refunded, pending, and failed to
   assert.equal(summary.refundedCount, 1);
   assert.equal(summary.pendingCount, 1);
   assert.equal(summary.failedOrCancelledCount, 1);
+});
+
+test('IRL merchant payout validators check IFSC, masked bank account, GSTIN, FSSAI, UTR, and custom VPA deep links', () => {
+  assert.equal(validateIfscCode('sbin0001234').valid, true);
+  assert.equal(validateIfscCode('sbin0001234').normalized, 'SBIN0001234');
+  assert.equal(validateIfscCode('12345').valid, false);
+
+  const acct = validateBankAccountNumber('1234 5678 9012');
+  assert.equal(acct.valid, true);
+  assert.equal(acct.last4, '9012');
+  assert.equal(acct.masked, '••••••••9012');
+  assert.equal(validateBankAccountNumber('1234').valid, false);
+
+  assert.equal(validateGstin('').valid, true);
+  assert.equal(validateGstin('29aabcm2026c1z8').valid, true);
+  assert.equal(validateGstin('29aabcm2026c1z8').normalized, '29AABCM2026C1Z8');
+  assert.equal(validateGstin('BADGSTIN').valid, false);
+
+  assert.equal(validateFssaiNumber('').valid, true);
+  assert.equal(validateFssaiNumber('11226334000891').valid, true);
+  assert.equal(validateFssaiNumber('12345').valid, false);
+
+  assert.equal(validateUpiUtr('435189024612').valid, true);
+  assert.equal(validateUpiUtr('12345').valid, false);
+
+  const customUri = buildUpiDeepLink({
+    orderId: 'ord_live_99',
+    amount: 145,
+    merchantUpiId: 'jeevan.canteen@okicici',
+    merchantName: 'Real Campus Canteen',
+  });
+  assert.ok(customUri.includes('pa=jeevan.canteen%40okicici'));
+  assert.ok(customUri.includes('pn=Real+Campus+Canteen'));
+  assert.ok(customUri.includes('am=145.00'));
 });

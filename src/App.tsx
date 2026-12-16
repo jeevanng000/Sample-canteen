@@ -149,10 +149,10 @@ const PrototypeUnifiedSwitcherBar: React.FC<{
                   <span
                     className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums ${
                       active
-                        ? 'bg-amber-500/20 text-amber-900'
+                        ? 'bg-amber-500/20 text-amber-900 dark:text-amber-200'
                         : placedCount > 0
                           ? 'bg-amber-100 text-amber-900'
-                          : 'bg-slate-200/70 text-slate-700'
+                          : 'bg-slate-200/70 text-slate-700 dark:bg-slate-700 dark:text-slate-200'
                     }`}
                   >
                     {activeKitchenCount}
@@ -220,7 +220,7 @@ export const ThemeModeControl: React.FC<{ compact?: boolean }> = ({ compact = fa
             } ${
               active
                 ? 'mac-pill-active'
-                : 'text-slate-600 hover:bg-white hover:text-slate-900'
+                : 'text-slate-600 hover:bg-white hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white'
             }`}
           >
             <Icon className={compact ? 'h-3.5 w-3.5' : 'h-3.5 w-3.5 sm:h-3 sm:w-3'} />
@@ -274,7 +274,7 @@ export const LayoutRatioControl: React.FC<{ compact?: boolean }> = ({ compact = 
             } ${
               active
                 ? 'mac-pill-active'
-                : 'text-slate-600 hover:bg-white hover:text-slate-900'
+                : 'text-slate-600 hover:bg-white hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white'
             }`}
           >
             {Icon ? (
@@ -394,9 +394,9 @@ export const SyncErrorBanner: React.FC = () => {
   return (
     <div
       role="status"
-      className="mx-auto mb-3 flex max-w-7xl items-start gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950"
+      className="mx-auto mb-3 flex max-w-7xl items-start gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 dark:border-amber-700/60 dark:bg-amber-950/60 dark:text-amber-200"
     >
-      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
       <div className="flex-1">
         <p className="font-bold">Live sync is interrupted on this device</p>
         <p className="mt-0.5 leading-relaxed">
@@ -415,7 +415,7 @@ export const SyncErrorBanner: React.FC = () => {
         type="button"
         onClick={() => setDismissed(true)}
         aria-label="Dismiss sync warning"
-        className="rounded-lg p-1 text-amber-700 hover:bg-amber-100 cursor-pointer"
+        className="rounded-lg p-1 text-amber-700 hover:bg-amber-100 dark:text-amber-300 dark:hover:bg-amber-900/50 cursor-pointer"
       >
         <X className="h-3.5 w-3.5" />
       </button>
@@ -484,7 +484,7 @@ const StudentOrderingWebsite: React.FC<{
             e.preventDefault();
             selectTab('menu');
           }}
-          className={`font-display font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 ${
+          className={`min-w-0 truncate font-display font-bold tracking-tight text-slate-900 whitespace-nowrap ${
             isPhoneLayout ? 'text-base' : 'text-base sm:text-lg'
           }`}
         >
@@ -666,7 +666,7 @@ const StudentOrderingWebsite: React.FC<{
               type="button"
               onClick={() => selectTab('menu')}
               className={`flex min-h-[44px] flex-col items-center justify-center rounded-xl cursor-pointer ${
-                customerTab === 'menu' ? 'mac-pill-active' : 'text-slate-500'
+                customerTab === 'menu' ? 'mac-pill-active' : 'text-slate-600 dark:text-slate-300'
               }`}
             >
               <UtensilsCrossed className="h-4 w-4" />
@@ -677,7 +677,7 @@ const StudentOrderingWebsite: React.FC<{
               type="button"
               onClick={() => selectTab('orders')}
               className={`relative flex min-h-[44px] flex-col items-center justify-center rounded-xl cursor-pointer ${
-                customerTab === 'orders' ? 'mac-pill-active' : 'text-slate-500'
+                customerTab === 'orders' ? 'mac-pill-active' : 'text-slate-600 dark:text-slate-300'
               }`}
             >
               <ClipboardList className="h-4 w-4" />
@@ -690,7 +690,7 @@ const StudentOrderingWebsite: React.FC<{
               type="button"
               onClick={() => selectTab('profile')}
               className={`flex min-h-[44px] flex-col items-center justify-center rounded-xl cursor-pointer ${
-                customerTab === 'profile' ? 'mac-pill-active' : 'text-slate-500'
+                customerTab === 'profile' ? 'mac-pill-active' : 'text-slate-600 dark:text-slate-300'
               }`}
             >
               <User className="h-4 w-4" />
@@ -715,7 +715,7 @@ const KitchenPortalWebsite: React.FC<{ onOpenGuide: () => void }> = ({ onOpenGui
       <header className="mac-glass-bar sticky top-0 z-30 flex h-14 items-center justify-between gap-2 px-3 sm:gap-6 sm:px-6 lg:px-8">
         <a
           href="/?portal=kitchen"
-          className="font-display text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 sm:text-lg"
+          className="min-w-0 truncate font-display text-base font-bold tracking-tight text-slate-900 whitespace-nowrap sm:text-lg"
         >
           Saptien Kitchen <span className="hidden text-xs font-semibold text-amber-600 sm:inline">· SAPTHAGIRI NPS UNIVERSITY</span>
         </a>
@@ -771,7 +771,7 @@ const AdminAndPaymentWebsite: React.FC<{ onOpenGuide: () => void }> = ({ onOpenG
       <header className="mac-glass-bar sticky top-0 z-30 flex h-14 items-center justify-between gap-2 px-3 sm:gap-6 sm:px-6 lg:px-8">
         <a
           href="/?portal=admin"
-          className="font-display text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 sm:text-lg"
+          className="min-w-0 truncate font-display text-base font-bold tracking-tight text-slate-900 whitespace-nowrap sm:text-lg"
         >
           Saptien <span className="hidden sm:inline">Payment &amp; </span>Admin <span className="hidden text-xs font-semibold text-amber-600 sm:inline">· SAPTHAGIRI NPS UNIVERSITY</span>
         </a>
@@ -916,7 +916,7 @@ const MainShell: React.FC = () => {
               <header className="mac-glass-bar sticky top-0 z-30 flex h-14 items-center justify-between gap-2 px-3 sm:gap-6 sm:px-6 lg:px-8">
                 <a
                   href="/?portal=gateway"
-                  className="font-display text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 sm:text-lg"
+                  className="min-w-0 truncate font-display text-base font-bold tracking-tight text-slate-900 whitespace-nowrap sm:text-lg"
                 >
                   SaptienPay{' '}
                   <span className="hidden text-xs font-semibold text-amber-600 sm:inline">

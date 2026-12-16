@@ -21,12 +21,25 @@ export interface SaptienPaySessionPublic {
   paymentId?: string;
   method?: SaptienPayMethod;
   instrumentLabel?: string;
+  upiUtr?: string;
+  isTestMode?: boolean;
   failureReason?: string;
   signature: string;
   receiptSignature?: string;
   createdAtIso: string;
   updatedAtIso: string;
   expiresAtMs: number;
+}
+
+export interface MerchantPayoutAccount {
+  accountHolderName: string;
+  bankName: string;
+  accountNumberLast4: string;
+  accountNumberMasked: string;
+  ifscCode: string;
+  settlementUpiId: string;
+  panLast4?: string;
+  updatedAtMs: number;
 }
 
 export interface CardValidationResult {
@@ -61,8 +74,8 @@ export function buildUpiDeepLink(params: {
   merchantName?: string;
   note?: string;
 }): string {
-  const pa = params.merchantUpiId || SAPTIEN_MERCHANT_UPI_ID;
-  const pn = params.merchantName || SAPTIEN_MERCHANT_NAME;
+  const pa = (params.merchantUpiId || '').trim() || SAPTIEN_MERCHANT_UPI_ID;
+  const pn = (params.merchantName || '').trim() || SAPTIEN_MERCHANT_NAME;
   const am = Math.max(1, Number(params.amount || 0)).toFixed(2);
   const tn = params.note || `Saptien Order ${params.orderId}`;
   const query = new URLSearchParams({
@@ -79,13 +92,107 @@ export function buildUpiDeepLink(params: {
 export function validateUpiId(upiId: string): { valid: boolean; normalized: string; reason?: string } {
   const normalized = upiId.trim().toLowerCase();
   if (!normalized) {
-    return { valid: false, normalized, reason: 'Enter your UPI ID (e.g. name@okaxis).' };
+    return { valid: false, normalized, reason: 'Enter a UPI ID (e.g. yourname@okicici).' };
   }
   if (!/^[a-z0-9._-]{2,64}@[a-z0-9]{2,32}$/.test(normalized)) {
     return {
       valid: false,
       normalized,
-      reason: 'UPI ID must look like username@bankhandle (e.g. ananya@okicici).',
+      reason: 'UPI ID must look like username@bankhandle (e.g. yourname@okicici).',
+    };
+  }
+  return { valid: true, normalized };
+}
+
+export function validateIfscCode(rawIfsc: string): { valid: boolean; normalized: string; reason?: string } {
+  const normalized = rawIfsc.trim().toUpperCase().replace(/\s+/g, '');
+  if (!normalized) {
+    return { valid: false, normalized, reason: 'Enter your 11-character IFSC code (e.g. SBIN0001234).' };
+  }
+  if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(normalized)) {
+    return {
+      valid: false,
+      normalized,
+      reason: 'IFSC must be 11 characters: 4 letters, 0, then 6 alphanumeric characters (e.g. SBIN0001234).',
+    };
+  }
+  return { valid: true, normalized };
+}
+
+export function validateBankAccountNumber(rawAccount: string): {
+  valid: boolean;
+  last4: string;
+  masked: string;
+  digits: string;
+  reason?: string;
+} {
+  const digits = rawAccount.replace(/[\s-]+/g, '');
+  if (!/^\d{9,18}$/.test(digits)) {
+    return {
+      valid: false,
+      last4: '',
+      masked: '',
+      digits,
+      reason: 'Bank account number must be 9 to 18 digits.',
+    };
+  }
+  const last4 = digits.slice(-4);
+  const masked = `${'•'.repeat(Math.max(4, digits.length - 4))}${last4}`;
+  return { valid: true, last4, masked, digits };
+}
+
+export function validateGstin(rawGstin: string): { valid: boolean; normalized: string; reason?: string } {
+  const normalized = rawGstin.trim().toUpperCase().replace(/\s+/g, '');
+  if (!normalized) {
+    return { valid: true, normalized: '' };
+  }
+  if (!/^\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]Z[A-Z0-9]$/.test(normalized)) {
+    return {
+      valid: false,
+      normalized,
+      reason: 'GSTIN must be 15 characters (e.g. 29AABCM2026C1Z8) or leave blank if exempt.',
+    };
+  }
+  return { valid: true, normalized };
+}
+
+export function validateFssaiNumber(rawFssai: string): {
+  valid: boolean;
+  normalized: string;
+  reason?: string;
+} {
+  const normalized = rawFssai.trim().replace(/\s+/g, '');
+  if (!normalized) {
+    return { valid: true, normalized: '' };
+  }
+  if (!/^\d{14}$/.test(normalized)) {
+    return {
+      valid: false,
+      normalized,
+      reason: 'FSSAI license number must be 14 digits (or leave blank if not registered).',
+    };
+  }
+  return { valid: true, normalized };
+}
+
+export function validateUpiUtr(rawUtr: string): {
+  valid: boolean;
+  normalized: string;
+  reason?: string;
+} {
+  const normalized = rawUtr.trim().toUpperCase().replace(/\s+/g, '');
+  if (!normalized) {
+    return {
+      valid: false,
+      normalized: '',
+      reason: 'Enter the 12-digit UPI Transaction ID / UTR shown in your UPI app receipt.',
+    };
+  }
+  if (!/^[A-Z0-9]{12,35}$/.test(normalized)) {
+    return {
+      valid: false,
+      normalized,
+      reason: 'UPI UTR must be 12 to 35 letters/digits (for example 435189024612).',
     };
   }
   return { valid: true, normalized };

@@ -124,7 +124,13 @@ service cloud.firestore {
 
     function isValidSettings(data) {
       return data.keys().hasAll(['isOpen', 'openTime', 'closeTime', 'ordersPerSlot', 'noShowMinutes', 'quietSlotDiscount', 'testMode']) &&
-        data.keys().hasOnly(['isOpen', 'openTime', 'closeTime', 'ordersPerSlot', 'noShowMinutes', 'quietSlotDiscount', 'testMode', 'rateLimitWindowMinutes', 'maxOrdersPerWindow', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'isOpen', 'openTime', 'closeTime', 'ordersPerSlot', 'noShowMinutes',
+          'quietSlotDiscount', 'testMode', 'rateLimitWindowMinutes', 'maxOrdersPerWindow',
+          'merchantName', 'merchantUpiId', 'merchantBranch', 'merchantGstin',
+          'merchantFssai', 'merchantPhone', 'liveUpiEnabled', 'requireUtrOnLiveUpi',
+          'updatedAt'
+        ]) &&
         data.isOpen is bool &&
         data.openTime is string && data.openTime.size() >= 4 && data.openTime.size() <= 10 &&
         data.closeTime is string && data.closeTime.size() >= 4 && data.closeTime.size() <= 10 &&
@@ -133,7 +139,34 @@ service cloud.firestore {
         data.quietSlotDiscount is number && data.quietSlotDiscount >= 0 && data.quietSlotDiscount <= 500 &&
         data.testMode is bool &&
         (!('rateLimitWindowMinutes' in data) || data.rateLimitWindowMinutes in [30, 60]) &&
-        (!('maxOrdersPerWindow' in data) || (data.maxOrdersPerWindow is number && data.maxOrdersPerWindow >= 1 && data.maxOrdersPerWindow <= 500));
+        (!('maxOrdersPerWindow' in data) || (data.maxOrdersPerWindow is number && data.maxOrdersPerWindow >= 1 && data.maxOrdersPerWindow <= 500)) &&
+        (!('merchantName' in data) || (data.merchantName is string && data.merchantName.size() <= 120)) &&
+        (!('merchantUpiId' in data) || (data.merchantUpiId is string && data.merchantUpiId.size() <= 100)) &&
+        (!('merchantBranch' in data) || (data.merchantBranch is string && data.merchantBranch.size() <= 200)) &&
+        (!('merchantGstin' in data) || (data.merchantGstin is string && data.merchantGstin.size() <= 20)) &&
+        (!('merchantFssai' in data) || (data.merchantFssai is string && data.merchantFssai.size() <= 20)) &&
+        (!('merchantPhone' in data) || (data.merchantPhone is string && data.merchantPhone.size() <= 24)) &&
+        (!('liveUpiEnabled' in data) || data.liveUpiEnabled is bool) &&
+        (!('requireUtrOnLiveUpi' in data) || data.requireUtrOnLiveUpi is bool);
+    }
+
+    function isValidMerchantPayout(data) {
+      return data.keys().hasAll([
+          'accountHolderName', 'bankName', 'accountNumberLast4',
+          'accountNumberMasked', 'ifscCode', 'settlementUpiId', 'updatedAtMs'
+        ]) &&
+        data.keys().hasOnly([
+          'accountHolderName', 'bankName', 'accountNumberLast4',
+          'accountNumberMasked', 'ifscCode', 'settlementUpiId', 'panLast4', 'updatedAtMs'
+        ]) &&
+        data.accountHolderName is string && data.accountHolderName.size() >= 2 && data.accountHolderName.size() <= 120 &&
+        data.bankName is string && data.bankName.size() >= 2 && data.bankName.size() <= 120 &&
+        data.accountNumberLast4 is string && data.accountNumberLast4.matches('^\\d{4}$') &&
+        data.accountNumberMasked is string && data.accountNumberMasked.size() >= 8 && data.accountNumberMasked.size() <= 24 &&
+        data.ifscCode is string && data.ifscCode.matches('^[A-Z]{4}0[A-Z0-9]{6}$') &&
+        data.settlementUpiId is string && data.settlementUpiId.size() >= 5 && data.settlementUpiId.size() <= 100 &&
+        (!('panLast4' in data) || (data.panLast4 is string && data.panLast4.size() <= 4)) &&
+        data.updatedAtMs is number;
     }
 
     function isValidSlotBooking(data) {
@@ -209,7 +242,9 @@ service cloud.firestore {
           'userId', 'userEmail', 'userName', 'studentStaffId', 'tokenNumber',
           'dateStr', 'orderType', 'tableNumber', 'slotTime', 'slotId',
           'items', 'subtotal', 'discount', 'totalAmount', 'status',
-          'paymentMode', 'paymentId', 'refundStatus', 'refundId', 'refundReason',
+          'paymentMode', 'paymentId', 'upiUtr', 'paymentVerificationStatus',
+          'paymentChannelLabel', 'merchantUpiId',
+          'refundStatus', 'refundId', 'refundReason',
           'maxPrepTimeMinutes', 'readyAtMs', 'feedbackRating', 'feedbackTags',
           'feedbackComment', 'feedbackSubmittedAtMs', 'createdAtMs', 'updatedAtMs'
         ]) &&
@@ -264,6 +299,11 @@ service cloud.firestore {
         isValidOrderItem(data.items[7 < data.items.size() ? 7 : 0]) &&
         isValidOrderItem(data.items[8 < data.items.size() ? 8 : 0]) &&
         isValidOrderItem(data.items[9 < data.items.size() ? 9 : 0]) &&
+        // Optional IRL UPI / payment verification metadata.
+        (!('upiUtr' in data) || (data.upiUtr is string && data.upiUtr.size() <= 40)) &&
+        (!('paymentVerificationStatus' in data) || data.paymentVerificationStatus in ['pending_utr', 'verified', 'sandbox']) &&
+        (!('paymentChannelLabel' in data) || (data.paymentChannelLabel is string && data.paymentChannelLabel.size() <= 120)) &&
+        (!('merchantUpiId' in data) || (data.merchantUpiId is string && data.merchantUpiId.size() <= 100)) &&
         // Optional keys, when present, must be well-formed.
         (!('refundId' in data) || (data.refundId is string && data.refundId.size() <= 128)) &&
         (!('refundReason' in data) || (data.refundReason is string && data.refundReason.size() <= 400)) &&
@@ -279,6 +319,10 @@ service cloud.firestore {
       return data.status in ['placed', 'preparing', 'ready', 'collected', 'cancelled', 'rejected', 'no_show'] &&
         (!('refundStatus' in data) || data.refundStatus in ['none', 'pending', 'processing', 'processed', 'failed']) &&
         data.updatedAtMs is number &&
+        (!('upiUtr' in data) || (data.upiUtr is string && data.upiUtr.size() <= 40)) &&
+        (!('paymentVerificationStatus' in data) || data.paymentVerificationStatus in ['pending_utr', 'verified', 'sandbox']) &&
+        (!('paymentChannelLabel' in data) || (data.paymentChannelLabel is string && data.paymentChannelLabel.size() <= 120)) &&
+        (!('merchantUpiId' in data) || (data.merchantUpiId is string && data.merchantUpiId.size() <= 100)) &&
         (!('refundId' in data) || (data.refundId is string && data.refundId.size() <= 128)) &&
         (!('refundReason' in data) || (data.refundReason is string && data.refundReason.size() <= 400)) &&
         (!('readyAtMs' in data) || data.readyAtMs is number) &&
@@ -336,12 +380,38 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(itemId) && isAdmin();
     }
 
-    // 3. Canteen Settings: Everyone logged in can read; Kitchen Staff and Admin can configure hours & order rate limits.
+    // 3. Canteen Settings: Everyone logged in can read; Kitchen Staff may configure hours & rate limits;
+    //    only Admin can register or alter merchant UPI/business collection fields or testMode.
     match /settings/{settingId} {
       allow get: if isSignedIn() && isValidId(settingId);
       allow list: if isKitchenOrAdmin();
-      allow create, update: if isSignedIn() && isValidId(settingId) && isValidSettings(incoming()) && isKitchenOrAdmin();
+      allow create: if isSignedIn() && isValidId(settingId) && isValidSettings(incoming()) && (
+        isAdmin() || (
+          isKitchenOrAdmin() &&
+          !incoming().keys().hasAny([
+            'merchantName', 'merchantUpiId', 'merchantBranch', 'merchantGstin',
+            'merchantFssai', 'merchantPhone', 'liveUpiEnabled', 'requireUtrOnLiveUpi', 'testMode'
+          ])
+        )
+      );
+      allow update: if isSignedIn() && isValidId(settingId) && isValidSettings(incoming()) && (
+        isAdmin() || (
+          isKitchenOrAdmin() &&
+          !incoming().diff(existing()).affectedKeys().hasAny([
+            'merchantName', 'merchantUpiId', 'merchantBranch', 'merchantGstin',
+            'merchantFssai', 'merchantPhone', 'liveUpiEnabled', 'requireUtrOnLiveUpi', 'testMode'
+          ])
+        )
+      );
       allow delete: if false;
+    }
+
+    // 3b. Private Merchant Bank & Settlement Account: Strictly Admin-only (never readable by students or kitchen).
+    match /merchant_payout/{accountId} {
+      allow get: if isAdmin() && isValidId(accountId);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(accountId) && isValidMerchantPayout(incoming());
+      allow delete: if isAdmin() && isValidId(accountId);
     }
 
     // 4. Slot Bookings: Used in transaction when booking or cancelling an order.
@@ -452,7 +522,8 @@ service cloud.firestore {
       );
       allow create: if isSignedIn() && isValidId(orderId) && isValidOrder(incoming()) &&
         incoming().userId == request.auth.uid &&
-        incoming().status == 'placed';
+        incoming().status == 'placed' &&
+        (!('paymentVerificationStatus' in incoming()) || incoming().paymentVerificationStatus in ['pending_utr', 'sandbox'] || isKitchenOrAdmin());
       allow update: if isSignedIn() && isValidId(orderId) && isValidOrderUpdate(incoming()) &&
         incoming().userId == existing().userId &&
         incoming().userEmail == existing().userEmail &&
@@ -488,17 +559,25 @@ service cloud.firestore {
             incoming().status == existing().status &&
             incoming().diff(existing()).affectedKeys().hasOnly(['feedbackRating', 'feedbackTags', 'feedbackComment', 'feedbackSubmittedAtMs', 'updatedAtMs'])
           ) ||
-          // Kitchen Action: advance the queue one step at a time, or reject /
-          // no-show an order that has not been collected yet.
+          // Kitchen Action: verify live UPI UTR or advance the queue one step at a time.
           (
             isKitchenOrAdmin() &&
             !(existing().status in ['collected', 'cancelled', 'rejected', 'no_show']) &&
             (
-              (existing().status == 'placed' && incoming().status in ['preparing', 'rejected', 'no_show', 'cancelled']) ||
-              (existing().status == 'preparing' && incoming().status in ['ready', 'rejected', 'no_show', 'cancelled']) ||
-              (existing().status == 'ready' && incoming().status in ['collected', 'no_show', 'cancelled'])
-            ) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'readyAtMs', 'refundStatus', 'refundId', 'refundReason', 'updatedAtMs'])
+              (
+                (
+                  (existing().status == 'placed' && incoming().status in ['preparing', 'rejected', 'no_show', 'cancelled']) ||
+                  (existing().status == 'preparing' && incoming().status in ['ready', 'rejected', 'no_show', 'cancelled']) ||
+                  (existing().status == 'ready' && incoming().status in ['collected', 'no_show', 'cancelled'])
+                ) &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'readyAtMs', 'refundStatus', 'refundId', 'refundReason', 'paymentVerificationStatus', 'updatedAtMs'])
+              ) ||
+              (
+                incoming().status == existing().status &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['paymentVerificationStatus', 'updatedAtMs']) &&
+                incoming().paymentVerificationStatus in ['pending_utr', 'verified', 'sandbox']
+              )
+            )
           )
         );
       allow delete: if isAdmin() && isValidId(orderId);

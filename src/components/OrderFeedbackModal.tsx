@@ -119,18 +119,18 @@ export const OrderFeedbackModal: React.FC<OrderFeedbackModalProps> = ({
       aria-label={`Rate Order Experience for Token #${activeOrder.tokenNumber}`}
       data-testid="order-feedback-modal"
       onClick={handleAnimatedClose}
-      className={`fixed inset-0 z-50 flex items-end justify-center bg-slate-950/50 p-0 backdrop-blur-md sm:items-center sm:p-4 ${
+      className={`fixed inset-0 z-50 flex items-end justify-center bg-slate-950/65 p-0 lg:backdrop-blur-xs sm:items-center sm:p-4 ${
         isClosing ? 'animate-terms-backdrop-out' : 'animate-terms-backdrop-in'
       }`}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`ios-glass-drawer flex max-h-[90vh] w-full flex-col overflow-hidden rounded-t-3xl sm:max-w-lg sm:rounded-3xl ${
+        className={`ios-glass-drawer flex max-h-[90dvh] w-full flex-col overflow-hidden rounded-t-3xl sm:max-w-lg sm:rounded-3xl ${
           isClosing ? 'animate-terms-popup-out' : 'animate-terms-popup-in'
         }`}
       >
         {/* Top Mobile Drag Indicator */}
-        <div className="mx-auto mt-2.5 h-1.5 w-11 shrink-0 rounded-full bg-slate-300/80 sm:hidden" />
+        <div className="mx-auto mt-2.5 h-1.5 w-11 shrink-0 rounded-full bg-slate-300/80 dark:bg-slate-600 sm:hidden" />
 
         {/* Modal Header */}
         <div className="flex items-start justify-between gap-4 border-b border-slate-200/80 px-5 py-4 sm:px-6">
@@ -157,7 +157,7 @@ export const OrderFeedbackModal: React.FC<OrderFeedbackModalProps> = ({
             type="button"
             onClick={handleAnimatedClose}
             aria-label="Close order feedback modal"
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-600 hover:bg-slate-200 cursor-pointer"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
           >
             <X className="h-5 w-5" />
           </button>
@@ -168,7 +168,7 @@ export const OrderFeedbackModal: React.FC<OrderFeedbackModalProps> = ({
           {/* Order Snapshot Summary Card */}
           <div className="mac-glass-card flex items-center justify-between gap-3 rounded-2xl p-3.5">
             <div className="flex items-center gap-3 min-w-0">
-              <div className="flex h-11 w-14 shrink-0 items-center justify-center rounded-xl bg-slate-900 font-mono text-base font-bold text-amber-400 tabular-nums">
+              <div className="flex h-11 w-14 shrink-0 items-center justify-center rounded-xl bg-slate-900 font-mono text-base font-bold text-amber-400 tabular-nums dark:border dark:border-amber-400/35 dark:bg-slate-950">
                 #{activeOrder.tokenNumber}
               </div>
               <div className="min-w-0">
@@ -185,7 +185,7 @@ export const OrderFeedbackModal: React.FC<OrderFeedbackModalProps> = ({
           </div>
 
           {/* 1-5 Star Rating Picker */}
-          <div className="rounded-2xl border border-slate-200/80 bg-white/80 p-4 text-center">
+          <div className="rounded-2xl border border-slate-200/80 bg-white/80 p-4 text-center dark:border-slate-700/80 dark:bg-slate-800/60">
             <p className="text-xs font-bold text-slate-600">
               Tap a star to rate your overall experience
             </p>
@@ -213,13 +213,15 @@ export const OrderFeedbackModal: React.FC<OrderFeedbackModalProps> = ({
                     }}
                     className={`flex h-12 w-12 items-center justify-center rounded-2xl border transition cursor-pointer ${
                       filled
-                        ? 'border-amber-400 bg-amber-50 text-amber-500 shadow-xs'
-                        : 'border-slate-200 bg-white text-slate-300 hover:border-slate-300'
+                        ? 'border-amber-400 bg-amber-50 text-amber-500 shadow-xs dark:border-amber-400/70 dark:bg-amber-950/55 dark:text-amber-300'
+                        : 'border-slate-200 bg-white text-slate-300 hover:border-slate-300 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-500 dark:hover:border-slate-500'
                     }`}
                   >
                     <Star
                       className={`h-6 w-6 transition-transform ${
-                        filled ? 'fill-amber-400 text-amber-500 scale-105' : 'text-slate-300'
+                        filled
+                          ? 'fill-amber-400 text-amber-500 scale-105 dark:text-amber-400'
+                          : 'text-slate-300 dark:text-slate-500'
                       }`}
                     />
                   </button>
@@ -240,7 +242,7 @@ export const OrderFeedbackModal: React.FC<OrderFeedbackModalProps> = ({
               <span className="text-xs font-bold text-slate-700">
                 What stood out? (Select any)
               </span>
-              <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+              <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                 {selectedTags.length} selected
               </span>
             </div>
@@ -283,7 +285,7 @@ export const OrderFeedbackModal: React.FC<OrderFeedbackModalProps> = ({
               >
                 Additional Notes for Saptien Kitchen (Optional)
               </label>
-              <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+              <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                 {comment.length}/280
               </span>
             </div>

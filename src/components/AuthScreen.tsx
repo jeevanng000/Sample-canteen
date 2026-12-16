@@ -152,7 +152,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
                   className={`inline-flex min-h-[28px] items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer whitespace-nowrap ${
                     active
                       ? 'mac-pill-active'
-                      : 'text-slate-600 hover:bg-white/70 hover:text-slate-900'
+                      : 'text-slate-600 hover:bg-white/70 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white'
                   }`}
                 >
                   <Icon className="h-3 w-3" />
@@ -187,7 +187,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
                 {portalMeta.subtext}
               </p>
 
-              <div className="mt-7 space-y-2.5 rounded-2xl border border-white/70 bg-white/50 p-4 text-xs text-slate-600">
+              <div className="mt-7 space-y-2.5 rounded-2xl border border-white/70 bg-white/50 p-4 text-xs text-slate-600 dark:border-slate-700/80 dark:bg-slate-800/65">
                 <div className="flex items-center justify-between">
                   <span>Website Isolation</span>
                   <span className="font-mono font-semibold text-amber-700">
@@ -275,7 +275,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
                       className={`min-h-[40px] rounded-lg px-4 py-1.5 text-xs font-semibold cursor-pointer whitespace-nowrap ${
                         mode === 'login'
                           ? 'mac-pill-active'
-                          : 'text-slate-600 hover:text-slate-900'
+                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
                       }`}
                     >
                       Log In
@@ -290,7 +290,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
                       className={`min-h-[40px] rounded-lg px-4 py-1.5 text-xs font-semibold cursor-pointer whitespace-nowrap ${
                         mode === 'signup'
                           ? 'mac-pill-active'
-                          : 'text-slate-600 hover:text-slate-900'
+                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
                       }`}
                     >
                       Sign Up
@@ -442,7 +442,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
                     >
                       Forgot password?
                     </button>
-                    <span className="text-[11px] text-slate-400">
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
                       Resets go to your email
                     </span>
                   </div>
@@ -478,7 +478,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
               </div>
             </div>
 
-            <p className="mt-6 text-center text-xs text-slate-400">
+            <p className="mt-6 text-center text-xs text-slate-500 dark:text-slate-400">
               Each website enforces strict role-based access control.
             </p>
           </div>

@@ -68,8 +68,8 @@ export const LiveOrderBottomTracker: React.FC<LiveOrderBottomTrackerProps> = ({
               <div
                 className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-xs font-bold tabular-nums ${
                   isPrepared
-                    ? 'border-emerald-300/70 bg-emerald-50/80 text-emerald-800'
-                    : 'border-amber-300/70 bg-amber-50/80 text-amber-800'
+                    ? 'border-emerald-300/70 bg-emerald-50/80 text-emerald-800 dark:border-emerald-600/50 dark:bg-emerald-950/60 dark:text-emerald-300'
+                    : 'border-amber-300/70 bg-amber-50/80 text-amber-800 dark:border-amber-500/45 dark:bg-amber-950/60 dark:text-amber-200'
                 }`}
               >
                 <Clock className="h-3.5 w-3.5" />
@@ -144,10 +144,10 @@ export const LiveOrderBottomTracker: React.FC<LiveOrderBottomTrackerProps> = ({
                       idx === 3 ? 'justify-end text-right' : ''
                     } ${
                       current
-                        ? 'font-bold text-amber-800'
+                        ? 'font-bold text-amber-800 dark:text-amber-300'
                         : reached
-                          ? 'font-medium text-emerald-700'
-                          : 'text-slate-500'
+                          ? 'font-medium text-emerald-700 dark:text-emerald-300'
+                          : 'text-slate-500 dark:text-slate-400'
                     }`}
                   >
                     {reached && (

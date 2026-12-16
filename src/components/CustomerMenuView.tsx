@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Bell,
@@ -45,6 +45,221 @@ const CATEGORIES: Array<'All' | MenuItem['category']> = [
   'Snacks & Vada',
   'Beverages',
 ];
+
+interface MenuDishCardProps {
+  item: MenuItem;
+  qty: number;
+  isStoreOpen: boolean;
+  isAdmin: boolean;
+  onSetQuantity: (itemId: string, nextQty: number) => void;
+  onEditPhoto: (item: MenuItem) => void;
+}
+
+const MenuDishCard: React.FC<MenuDishCardProps> = memo(
+  ({ item, qty, isStoreOpen, isAdmin, onSetQuantity, onEditPhoto }) => {
+    const inventoryStatus = evaluateMenuItemInventory(item);
+    const maxOrderableQty = getMaxOrderableQuantity(item);
+    const isSoldOut =
+      !item.available || inventoryStatus.isOutOfStock || maxOrderableQty <= 0;
+    const isAtStockLimit = qty > 0 && qty >= maxOrderableQty;
+    const dietaryBadge = resolveMenuItemDietaryBadge(item);
+
+    const badgeStyleClass =
+      dietaryBadge === 'Vegan'
+        ? 'dietary-badge-vegan'
+        : dietaryBadge === 'High Protein'
+          ? 'dietary-badge-protein'
+          : 'dietary-badge-spicy';
+
+    const BadgeIcon =
+      dietaryBadge === 'Vegan'
+        ? Leaf
+        : dietaryBadge === 'High Protein'
+          ? Zap
+          : Flame;
+
+    return (
+      <article
+        data-testid={`menu-card-${item.id}`}
+        className={`mac-glass-card menu-card-perf flex items-start justify-between gap-3 rounded-2xl sm:rounded-3xl p-3 sm:p-4 ${
+          isSoldOut ? 'opacity-65' : ''
+        }`}
+      >
+        {/* Left Side: Veg/Non-Veg Symbol + Dietary Badge, Dish Title, Price, Description */}
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span
+              aria-label={item.isVeg ? 'Vegetarian' : 'Non-Vegetarian'}
+              className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-xs border-2 ${
+                item.isVeg ? 'border-emerald-600' : 'border-red-600'
+              }`}
+            >
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  item.isVeg ? 'bg-emerald-600' : 'bg-red-600'
+                }`}
+              />
+            </span>
+            <span
+              className={`text-xs font-bold ${
+                item.isVeg ? 'text-emerald-700' : 'text-red-700'
+              }`}
+            >
+              {item.isVeg ? 'Veg' : 'Non-Veg'}
+            </span>
+            <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">
+              ·
+            </span>
+            <span className="inline-flex items-center gap-1 font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+              <Clock className="h-3 w-3" />
+              {item.prepTimeMinutes}m
+            </span>
+            <span
+              aria-label={`Dietary badge: ${dietaryBadge}`}
+              className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold tracking-tight leading-none whitespace-nowrap ${badgeStyleClass}`}
+            >
+              <BadgeIcon className="h-2.5 w-2.5 shrink-0" />
+              <span>{dietaryBadge}</span>
+            </span>
+            <span
+              data-testid={`menu-item-stock-${item.id}`}
+              className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[10px] font-bold tracking-tight leading-none whitespace-nowrap tabular-nums ${
+                isSoldOut
+                  ? 'border border-red-200 bg-red-100 text-red-700'
+                  : inventoryStatus.isLowStockWarning
+                    ? 'border border-amber-300 bg-amber-100 text-amber-800'
+                    : 'border border-slate-200 bg-slate-100 text-slate-600'
+              }`}
+            >
+              {inventoryStatus.isLowStockWarning && (
+                <AlertTriangle className="h-2.5 w-2.5 shrink-0 text-amber-600" />
+              )}
+              <span>
+                {isSoldOut
+                  ? '0 in stock'
+                  : inventoryStatus.isLowStockWarning
+                    ? `Only ${inventoryStatus.inventoryCount} left`
+                    : `${inventoryStatus.inventoryCount} in stock`}
+              </span>
+            </span>
+          </div>
+
+          <h3 className="mt-1 font-display text-base sm:text-lg font-bold leading-snug text-slate-900">
+            {item.name}
+          </h3>
+
+          <p className="mt-0.5 font-mono text-base sm:text-lg font-extrabold text-slate-900 tabular-nums">
+            ₹{item.price}
+          </p>
+
+          <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-slate-600">
+            {item.description}
+          </p>
+        </div>
+
+        {/* Right Side: Square Dish Photo + Edit Pic Button + Overlapping ADD / - 1 + */}
+        <div className="relative flex w-26 sm:w-28 shrink-0 flex-col items-center pb-2">
+          <div className="relative h-24 w-26 sm:h-26 sm:w-28 overflow-hidden rounded-2xl border border-slate-200 bg-slate-900">
+            <img
+              src={item.photo}
+              alt={item.name}
+              loading="lazy"
+              decoding="async"
+              referrerPolicy="no-referrer"
+              className={`h-full w-full object-cover ${
+                isSoldOut ? 'grayscale' : ''
+              }`}
+            />
+
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => onEditPhoto(item)}
+                title={`Edit picture for ${item.name}`}
+                aria-label={`Edit picture for ${item.name}`}
+                className="absolute top-1.5 right-1.5 z-10 flex h-7 w-7 items-center justify-center rounded-full bg-slate-950/75 text-white shadow-xs hover:bg-slate-950 cursor-pointer"
+              >
+                <Camera className="h-3.5 w-3.5" />
+              </button>
+            )}
+
+            {isSoldOut && (
+              <div className="absolute inset-0 flex items-center justify-center bg-slate-950/65">
+                <span className="rounded-lg bg-red-600 px-2 py-0.5 text-[10px] font-bold uppercase text-white">
+                  Sold Out
+                </span>
+              </div>
+            )}
+          </div>
+
+          <div className="-mt-3.5 z-10 w-24">
+            {isSoldOut ? (
+              <div className="flex min-h-[38px] w-full items-center justify-center rounded-xl border border-slate-300 bg-slate-100 px-2 py-1 text-center text-xs font-bold text-slate-500">
+                Sold Out
+              </div>
+            ) : qty === 0 ? (
+              <button
+                type="button"
+                data-testid={`add-to-cart-${item.id}`}
+                disabled={!isStoreOpen}
+                onClick={() => onSetQuantity(item.id, 1)}
+                aria-label={`Add ${item.name} to cart`}
+                className="swiggy-add-btn flex min-h-[40px] w-full items-center justify-center gap-1 rounded-xl px-2.5 py-1.5 text-sm font-extrabold tracking-wide disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+              >
+                <span>ADD</span>
+                <Plus className="h-4 w-4 stroke-[2.8]" />
+              </button>
+            ) : (
+              <div className="flex min-h-[40px] w-full items-center justify-between rounded-xl bg-emerald-600 px-1 py-1 text-white shadow-md">
+                <button
+                  type="button"
+                  data-testid={`decrease-qty-${item.id}`}
+                  onClick={() => onSetQuantity(item.id, qty - 1)}
+                  aria-label={`Decrease quantity of ${item.name}`}
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-white hover:bg-emerald-700 cursor-pointer"
+                >
+                  <Minus className="h-4 w-4 stroke-[2.8]" />
+                </button>
+                <span
+                  data-testid={`item-qty-${item.id}`}
+                  className="font-mono text-sm sm:text-base font-extrabold tabular-nums"
+                >
+                  {qty}
+                </span>
+                <button
+                  type="button"
+                  data-testid={`increase-qty-${item.id}`}
+                  disabled={qty >= maxOrderableQty}
+                  onClick={() => onSetQuantity(item.id, qty + 1)}
+                  aria-label={`Increase quantity of ${item.name}`}
+                  title={
+                    qty >= maxOrderableQty
+                      ? `Only ${maxOrderableQty} available in stock`
+                      : `Add one more ${item.name}`
+                  }
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+                >
+                  <Plus className="h-4 w-4 stroke-[2.8]" />
+                </button>
+              </div>
+            )}
+            {isAtStockLimit && (
+              <p
+                data-testid={`stock-limit-hint-${item.id}`}
+                className="mt-1 text-center font-mono text-[10px] font-bold text-amber-700 tabular-nums"
+              >
+                {inventoryStatus.inventoryCount <= 9
+                  ? `Max ${maxOrderableQty} in stock`
+                  : `Max ${maxOrderableQty} per order`}
+              </p>
+            )}
+          </div>
+        </div>
+      </article>
+    );
+  }
+);
+MenuDishCard.displayName = 'MenuDishCard';
 
 export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlaced }) => {
   const {
@@ -134,6 +349,14 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
     [menu, selectedCategory, dietFilter, searchQuery]
   );
 
+  const menuById = useMemo(() => {
+    const map = new Map<string, MenuItem>();
+    for (const item of menu) {
+      map.set(item.id, item);
+    }
+    return map;
+  }, [menu]);
+
   const categoryCounts = useMemo(() => {
     const counts: Record<string, number> = { All: menu.length };
     for (const item of menu) {
@@ -165,11 +388,11 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
     setSearchQuery('');
   };
 
-  const openPhotoEditor = (item: MenuItem) => {
+  const openPhotoEditor = useCallback((item: MenuItem) => {
     setEditingPhotoItem(item);
     setCustomPhotoInput(item.photo.startsWith('data:image/svg') ? '' : item.photo);
     setPhotoUploadError(null);
-  };
+  }, []);
 
   const handlePhotoFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -269,7 +492,7 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
           <label htmlFor="menu-search" className="sr-only">
             Search menu items
           </label>
-          <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
+          <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-500 dark:text-slate-400" />
           <input
             id="menu-search"
             type="search"
@@ -283,7 +506,7 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
               type="button"
               onClick={() => setSearchQuery('')}
               aria-label="Clear search"
-              className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-full p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+              className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-full p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-700 dark:text-slate-400 cursor-pointer"
             >
               <X className="h-4 w-4" />
             </button>
@@ -393,7 +616,7 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
     if (filteredMenu.length === 0) {
       return (
         <div className="rounded-3xl border border-slate-200 bg-white p-10 text-center">
-          <Utensils className="mx-auto h-10 w-10 text-slate-400" />
+          <Utensils className="mx-auto h-10 w-10 text-slate-400 dark:text-slate-500" />
           <h3 className="mt-3 font-display text-lg font-bold text-slate-900">
             No dishes found
           </h3>
@@ -403,7 +626,7 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
           <button
             type="button"
             onClick={resetFilters}
-            className="mt-4 min-h-[44px] rounded-xl bg-slate-900 px-5 py-2 text-sm font-bold text-white hover:bg-slate-800 cursor-pointer"
+            className="mt-4 min-h-[44px] rounded-xl bg-slate-900 px-5 py-2 text-sm font-bold text-white hover:bg-slate-800 dark:bg-amber-400 dark:text-slate-950 dark:hover:bg-amber-300 cursor-pointer"
           >
             Show All Dishes
           </button>
@@ -411,212 +634,21 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
       );
     }
 
+    const isAdminUser = currentUser?.role === 'admin';
+
     return (
       <div className={`grid ${gridColsClass}`}>
-        {filteredMenu.map((item) => {
-          const qty = cart[item.id] || 0;
-          const inventoryStatus = evaluateMenuItemInventory(item);
-          const maxOrderableQty = getMaxOrderableQuantity(item);
-          const isSoldOut =
-            !item.available || inventoryStatus.isOutOfStock || maxOrderableQty <= 0;
-          const isAtStockLimit = qty > 0 && qty >= maxOrderableQty;
-          const dietaryBadge = resolveMenuItemDietaryBadge(item);
-
-          const badgeStyleClass =
-            dietaryBadge === 'Vegan'
-              ? 'dietary-badge-vegan'
-              : dietaryBadge === 'High Protein'
-                ? 'dietary-badge-protein'
-                : 'dietary-badge-spicy';
-
-          const BadgeIcon =
-            dietaryBadge === 'Vegan'
-              ? Leaf
-              : dietaryBadge === 'High Protein'
-                ? Zap
-                : Flame;
-
-          return (
-            <article
-              key={item.id}
-              data-testid={`menu-card-${item.id}`}
-              className={`mac-glass-card menu-card-perf flex items-start justify-between gap-3 rounded-2xl sm:rounded-3xl p-3 sm:p-4 ${
-                isSoldOut ? 'opacity-65' : ''
-              }`}
-            >
-              {/* Left Side: Veg/Non-Veg Symbol + Dietary Badge, Dish Title, Price, Description */}
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span
-                    aria-label={item.isVeg ? 'Vegetarian' : 'Non-Vegetarian'}
-                    className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-xs border-2 ${
-                      item.isVeg ? 'border-emerald-600' : 'border-red-600'
-                    }`}
-                  >
-                    <span
-                      className={`h-2 w-2 rounded-full ${
-                        item.isVeg ? 'bg-emerald-600' : 'bg-red-600'
-                      }`}
-                    />
-                  </span>
-                  <span
-                    className={`text-xs font-bold ${
-                      item.isVeg ? 'text-emerald-700' : 'text-red-700'
-                    }`}
-                  >
-                    {item.isVeg ? 'Veg' : 'Non-Veg'}
-                  </span>
-                  <span aria-hidden="true" className="text-slate-300">
-                    ·
-                  </span>
-                  <span className="inline-flex items-center gap-1 font-mono text-xs text-slate-500 tabular-nums">
-                    <Clock className="h-3 w-3" />
-                    {item.prepTimeMinutes}m
-                  </span>
-                  <span
-                    aria-label={`Dietary badge: ${dietaryBadge}`}
-                    className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold tracking-tight leading-none whitespace-nowrap ${badgeStyleClass}`}
-                  >
-                    <BadgeIcon className="h-2.5 w-2.5 shrink-0" />
-                    <span>{dietaryBadge}</span>
-                  </span>
-                  <span
-                    data-testid={`menu-item-stock-${item.id}`}
-                    className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[10px] font-bold tracking-tight leading-none whitespace-nowrap tabular-nums ${
-                      isSoldOut
-                        ? 'bg-red-100 text-red-700 border border-red-200'
-                        : inventoryStatus.isLowStockWarning
-                          ? 'bg-amber-100 text-amber-800 border border-amber-300'
-                          : 'bg-slate-100 text-slate-600 border border-slate-200'
-                    }`}
-                  >
-                    {inventoryStatus.isLowStockWarning && (
-                      <AlertTriangle className="h-2.5 w-2.5 shrink-0 text-amber-600" />
-                    )}
-                    <span>
-                      {isSoldOut
-                        ? '0 in stock'
-                        : inventoryStatus.isLowStockWarning
-                          ? `Only ${inventoryStatus.inventoryCount} left`
-                          : `${inventoryStatus.inventoryCount} in stock`}
-                    </span>
-                  </span>
-                </div>
-
-                <h3 className="mt-1 font-display text-base sm:text-lg font-bold leading-snug text-slate-900">
-                  {item.name}
-                </h3>
-
-                <p className="mt-0.5 font-mono text-base sm:text-lg font-extrabold text-slate-900 tabular-nums">
-                  ₹{item.price}
-                </p>
-
-                <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-slate-600">
-                  {item.description}
-                </p>
-              </div>
-
-              {/* Right Side: Square Dish Photo + Edit Pic Button + Overlapping ADD / - 1 + */}
-              <div className="relative flex w-26 sm:w-28 shrink-0 flex-col items-center pb-2">
-                <div className="relative h-24 w-26 sm:h-26 sm:w-28 overflow-hidden rounded-2xl border border-slate-200 bg-slate-900">
-                  <img
-                    src={item.photo}
-                    alt={item.name}
-                    loading="lazy"
-                    decoding="async"
-                    referrerPolicy="no-referrer"
-                    className={`h-full w-full object-cover ${
-                      isSoldOut ? 'grayscale' : ''
-                    }`}
-                  />
-
-                  {currentUser?.role === 'admin' && (
-                    <button
-                      type="button"
-                      onClick={() => openPhotoEditor(item)}
-                      title={`Edit picture for ${item.name}`}
-                      aria-label={`Edit picture for ${item.name}`}
-                      className="absolute top-1.5 right-1.5 z-10 flex h-7 w-7 items-center justify-center rounded-full bg-slate-950/75 text-white shadow-xs hover:bg-slate-950 cursor-pointer"
-                    >
-                      <Camera className="h-3.5 w-3.5" />
-                    </button>
-                  )}
-
-                  {isSoldOut && (
-                    <div className="absolute inset-0 flex items-center justify-center bg-slate-950/65">
-                      <span className="rounded-lg bg-red-600 px-2 py-0.5 text-[10px] font-bold uppercase text-white">
-                        Sold Out
-                      </span>
-                    </div>
-                  )}
-                </div>
-
-                <div className="-mt-3.5 z-10 w-24">
-                  {isSoldOut ? (
-                    <div className="flex min-h-[38px] w-full items-center justify-center rounded-xl border border-slate-300 bg-slate-100 px-2 py-1 text-center text-xs font-bold text-slate-500">
-                      Sold Out
-                    </div>
-                  ) : qty === 0 ? (
-                    <button
-                      type="button"
-                      data-testid={`add-to-cart-${item.id}`}
-                      disabled={!settings.isOpen}
-                      onClick={() => setItemQuantity(item.id, 1)}
-                      aria-label={`Add ${item.name} to cart`}
-                      className="swiggy-add-btn flex min-h-[40px] w-full items-center justify-center gap-1 rounded-xl px-2.5 py-1.5 text-sm font-extrabold tracking-wide disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
-                    >
-                      <span>ADD</span>
-                      <Plus className="h-4 w-4 stroke-[2.8]" />
-                    </button>
-                  ) : (
-                    <div className="flex min-h-[40px] w-full items-center justify-between rounded-xl bg-emerald-600 px-1 py-1 text-white shadow-md">
-                      <button
-                        type="button"
-                        data-testid={`decrease-qty-${item.id}`}
-                        onClick={() => setItemQuantity(item.id, qty - 1)}
-                        aria-label={`Decrease quantity of ${item.name}`}
-                        className="flex h-8 w-8 items-center justify-center rounded-lg text-white hover:bg-emerald-700 cursor-pointer"
-                      >
-                        <Minus className="h-4 w-4 stroke-[2.8]" />
-                      </button>
-                      <span
-                        data-testid={`item-qty-${item.id}`}
-                        className="font-mono text-sm sm:text-base font-extrabold tabular-nums"
-                      >
-                        {qty}
-                      </span>
-                      <button
-                        type="button"
-                        data-testid={`increase-qty-${item.id}`}
-                        disabled={qty >= maxOrderableQty}
-                        onClick={() => setItemQuantity(item.id, qty + 1)}
-                        aria-label={`Increase quantity of ${item.name}`}
-                        title={
-                          qty >= maxOrderableQty
-                            ? `Only ${maxOrderableQty} available in stock`
-                            : `Add one more ${item.name}`
-                        }
-                        className="flex h-8 w-8 items-center justify-center rounded-lg text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
-                      >
-                        <Plus className="h-4 w-4 stroke-[2.8]" />
-                      </button>
-                    </div>
-                  )}
-                  {isAtStockLimit && (
-                    <p
-                      data-testid={`stock-limit-hint-${item.id}`}
-                      className="mt-1 text-center font-mono text-[10px] font-bold text-amber-700 tabular-nums"
-                    >
-                      {inventoryStatus.inventoryCount <= 9
-                        ? `Max ${maxOrderableQty} in stock`
-                        : `Max ${maxOrderableQty} per order`}
-                    </p>
-                  )}
-                </div>
-              </div>
-            </article>
-          );
-        })}
+        {filteredMenu.map((item) => (
+          <MenuDishCard
+            key={item.id}
+            item={item}
+            qty={cart[item.id] || 0}
+            isStoreOpen={settings.isOpen}
+            isAdmin={isAdminUser}
+            onSetQuantity={setItemQuantity}
+            onEditPhoto={openPhotoEditor}
+          />
+        ))}
       </div>
     );
   };
@@ -651,7 +683,7 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
       <form id="side-cart-form" onSubmit={handleCheckoutSubmit} className="space-y-4">
         <div className="space-y-2.5">
           {cartSummary.items.map((item) => {
-            const liveMenuItem = menu.find((m) => m.id === item.itemId);
+            const liveMenuItem = menuById.get(item.itemId);
             const maxCartQty = liveMenuItem
               ? getMaxOrderableQuantity(liveMenuItem)
               : item.quantity;
@@ -762,7 +794,7 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
                     <span className="flex w-full items-center justify-between gap-1 font-mono text-xs font-bold tabular-nums">
                       <span>{formatTime12Hour(slot.timeStr)}</span>
                       {slot.discountAmount > 0 && !slot.isFull && (
-                        <span className="rounded bg-emerald-500/20 px-1 py-0.5 text-[9px] font-extrabold text-emerald-800">
+                        <span className="rounded bg-emerald-500/20 px-1 py-0.5 text-[9px] font-extrabold text-emerald-800 dark:text-emerald-300">
                           -₹{slot.discountAmount}
                         </span>
                       )}
@@ -857,7 +889,7 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
         </div>
 
         {/* Payment Terms & Conditions Bar with Popup Trigger */}
-        <div className="rounded-2xl border border-slate-200 bg-white/90 p-3 text-xs">
+        <div className="rounded-2xl border border-slate-200 bg-white/90 p-3 text-xs dark:border-slate-700/80 dark:bg-slate-800/70">
           <div className="flex items-start justify-between gap-2">
             <label className="flex items-start gap-2 text-slate-700 cursor-pointer select-none">
               <input
@@ -880,14 +912,14 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
             </label>
           </div>
           <div className="mt-2 flex items-center justify-between border-t border-slate-100 pt-2">
-            <span className="font-mono text-[11px] text-slate-500">
+            <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
               SaptienPay Gateway · 5% GST · Auto-Refunds
             </span>
             <button
               type="button"
               data-testid="open-payment-terms-cart-btn"
               onClick={() => setIsPaymentTermsOpen(true)}
-              className="inline-flex items-center gap-1 font-bold text-amber-700 underline hover:text-amber-800 cursor-pointer"
+              className="inline-flex items-center gap-1 font-bold text-amber-700 underline hover:text-amber-800 dark:text-amber-300 dark:hover:text-amber-200 cursor-pointer"
             >
               <ShieldCheck className="h-3.5 w-3.5" />
               <span>View T&amp;C Popup</span>
@@ -896,21 +928,25 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
         </div>
 
         {/* Payment Gateway Selector */}
-        <div className="rounded-2xl border border-slate-200 bg-white/90 p-3 text-xs">
+        <div className="rounded-2xl border border-slate-200 bg-white/90 p-3 text-xs dark:border-slate-700/80 dark:bg-slate-800/70">
           <p className="font-bold text-slate-800">Payment Gateway</p>
-          <div className="mt-2 grid grid-cols-2 gap-2">
+          <div className={`mt-2 grid gap-2 ${settings.testMode ? 'grid-cols-2' : 'grid-cols-1'}`}>
             <button
               type="button"
               onClick={() => setPaymentChannel('saptienpay')}
               className={`min-h-[40px] rounded-xl border px-3 py-2 text-left text-xs font-bold transition cursor-pointer ${
                 !settings.testMode || paymentChannel === 'saptienpay'
-                  ? 'border-amber-400 bg-amber-50 text-amber-950'
+                  ? 'border-amber-400 bg-amber-50 text-amber-950 dark:border-amber-400/70 dark:bg-amber-500/20 dark:text-amber-200'
                   : 'border-slate-200 bg-slate-50 text-slate-600'
               }`}
             >
-              <span className="block">SaptienPay</span>
-              <span className="block text-[10px] font-medium text-slate-500">
-                UPI QR · Card · Bank
+              <span className="block">
+                SaptienPay {!settings.testMode && settings.merchantUpiId ? '· Live UPI' : ''}
+              </span>
+              <span className="block truncate text-[10px] font-medium text-slate-500 dark:text-slate-300">
+                {!settings.testMode && settings.merchantUpiId
+                  ? `Direct UPI → ${settings.merchantUpiId}`
+                  : 'UPI QR · Card · Bank'}
               </span>
             </button>
             {settings.testMode && (
@@ -919,12 +955,12 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
                 onClick={() => setPaymentChannel('test')}
                 className={`min-h-[40px] rounded-xl border px-3 py-2 text-left text-xs font-bold transition cursor-pointer ${
                   paymentChannel === 'test'
-                    ? 'border-emerald-400 bg-emerald-50 text-emerald-950'
+                    ? 'border-emerald-400 bg-emerald-50 text-emerald-950 dark:border-emerald-400/70 dark:bg-emerald-500/20 dark:text-emerald-200'
                     : 'border-slate-200 bg-slate-50 text-slate-600'
                 }`}
               >
                 <span className="block">Instant Test</span>
-                <span className="block text-[10px] font-medium text-slate-500">
+                <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-300">
                   Skip gateway popup
                 </span>
               </button>
@@ -937,11 +973,14 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
 
   const renderCartSubmitFooter = () =>
     cartSummary.items.length > 0 ? (
-      <div className="border-t border-slate-200 px-4 py-3.5 sm:px-5 space-y-2">
+      <div className="border-t border-slate-200 px-4 py-3.5 sm:px-5 space-y-2.5">
         {checkoutError && (
-          <p role="alert" className="text-xs font-semibold text-red-600">
+          <div
+            role="alert"
+            className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700 dark:border-red-700/60 dark:bg-red-950/60 dark:text-red-200"
+          >
             {checkoutError}
-          </p>
+          </div>
         )}
 
         <button
@@ -953,7 +992,7 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
             placingOrder ||
             cartSummary.items.length === 0
           }
-          className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-5 py-3 text-base font-extrabold text-white shadow-md transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-slate-300 cursor-pointer"
+          className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-5 py-3 text-base font-extrabold text-white shadow-md transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-slate-300 dark:disabled:bg-slate-700 dark:disabled:text-slate-400 cursor-pointer"
         >
           <span>
             {placingOrder
@@ -1239,7 +1278,7 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
                       type="button"
                       onClick={() => setIsCartDrawerOpen(false)}
                       aria-label="Close cart drawer"
-                      className="flex h-9 w-9 items-center justify-center rounded-full bg-slate-100 text-slate-600 hover:bg-slate-200 cursor-pointer"
+                      className="flex h-9 w-9 items-center justify-center rounded-full bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
                     >
                       <X className="h-5 w-5" />
                     </button>
@@ -1319,7 +1358,7 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
                 type="button"
                 onClick={() => setEditingPhotoItem(null)}
                 aria-label="Close picture editor"
-                className="flex h-8 w-8 items-center justify-center rounded-full bg-slate-100 text-slate-600 hover:bg-slate-200 cursor-pointer"
+                className="flex h-8 w-8 items-center justify-center rounded-full bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
               >
                 <X className="h-4 w-4" />
               </button>

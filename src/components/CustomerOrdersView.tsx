@@ -361,7 +361,7 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
           <button
             type="button"
             onClick={onNavigateToMenu}
-            className="min-h-[44px] rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+            className="min-h-[44px] rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-amber-400 dark:text-slate-950 dark:hover:bg-amber-300 cursor-pointer whitespace-nowrap"
           >
             + New Pre-Order
           </button>
@@ -551,10 +551,24 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
                         <span aria-hidden="true">·</span>
                         <span className="font-mono tabular-nums">{order.dateStr}</span>
                       </div>
-                      <p className="mt-0.5 font-mono text-[11px] text-slate-400">
+                      <p className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
                         {order.userName} ({order.studentStaffId}) · Order ID: {order.id} · Payment:{' '}
                         {order.paymentId}
+                        {order.upiUtr ? ` · UTR: ${order.upiUtr}` : ''}
                       </p>
+                      {order.paymentVerificationStatus && order.paymentVerificationStatus !== 'sandbox' && (
+                        <span
+                          className={`mt-1 inline-flex items-center rounded-md px-2 py-0.5 font-mono text-[10px] font-bold ${
+                            order.paymentVerificationStatus === 'verified'
+                              ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-900/50 dark:text-emerald-200'
+                              : 'bg-amber-100 text-amber-900 dark:bg-amber-900/50 dark:text-amber-200'
+                          }`}
+                        >
+                          {order.paymentVerificationStatus === 'verified'
+                            ? 'UPI Payment Verified'
+                            : 'Pending Counter UTR Check'}
+                        </span>
+                      )}
                     </div>
                   </div>
 
@@ -686,7 +700,7 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
                                       ? 'font-bold text-slate-900'
                                       : completed
                                         ? 'font-semibold text-emerald-800'
-                                        : 'text-slate-400'
+                                        : 'text-slate-500 dark:text-slate-400'
                                 }
                               >
                                 {label}
@@ -719,7 +733,7 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
                   </div>
 
                   {isReceiptOpen && (() => {
-                    const gstBill = generateGstTaxBill(order);
+                    const gstBill = generateGstTaxBill(order, settings);
                     return (
                       <div className="mt-3 border-t border-slate-200 pt-2.5 text-[11px] text-slate-600 space-y-1 font-mono">
                         <div className="flex justify-between">
@@ -744,7 +758,7 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
                           <span>Grand Total Paid ({order.paymentMode.toUpperCase()})</span>
                           <span className="tabular-nums">₹{order.totalAmount.toFixed(2)}</span>
                         </div>
-                        <div className="flex justify-between text-slate-400 pt-1">
+                        <div className="flex justify-between text-slate-500 dark:text-slate-400 pt-1">
                           <span>Invoice / Pickup PIN</span>
                           <span>
                             {gstBill.invoiceNumber} · {gstBill.pickupVerificationCode}
@@ -817,7 +831,7 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
                           type="button"
                           data-testid={`rate-order-btn-${order.id}`}
                           onClick={() => openOrderFeedbackModal(order)}
-                          className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-amber-300 hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                          className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-amber-300 hover:bg-slate-800 dark:border dark:border-amber-400/40 dark:bg-slate-950 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
                         >
                           <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />
                           <span>Rate Order Experience</span>

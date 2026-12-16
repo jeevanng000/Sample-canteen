@@ -3,9 +3,11 @@ import {
   ArrowRight,
   BookOpen,
   Check,
+  CheckCircle2,
   Clock,
   Lock,
   LogOut,
+  MailCheck,
   RotateCcw,
   ShoppingBag,
 } from 'lucide-react';
@@ -37,11 +39,15 @@ export const CustomerProfileView: React.FC<CustomerProfileViewProps> = ({
     updateOwnProfile,
     orderAgainFromPastOrder,
     logout,
+    firebaseEmailVerified,
+    resendVerificationEmail,
   } = useCanteen();
 
   const [fullName, setFullName] = useState(currentUser?.fullName || '');
   const [studentStaffId, setStudentStaffId] = useState(currentUser?.studentStaffId || '');
   const [savedNotice, setSavedNotice] = useState(false);
+  const [verifMessage, setVerifMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const [sendingVerif, setSendingVerif] = useState(false);
   const [reorderFeedback, setReorderFeedback] = useState<{
     type: 'success' | 'error';
     message: string;
@@ -128,11 +134,49 @@ export const CustomerProfileView: React.FC<CustomerProfileViewProps> = ({
             </p>
           </div>
 
-          <div className="flex items-center gap-2 rounded-2xl bg-slate-100 px-3.5 py-2 text-xs font-semibold text-slate-800">
-            <Lock className="h-3.5 w-3.5 text-slate-500" />
-            <span>Role: {currentUser.role.toUpperCase()} (Read-Only)</span>
+          <div className="flex flex-wrap items-center gap-2">
+            {firebaseEmailVerified === true && (
+              <div className="inline-flex items-center gap-1.5 rounded-2xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 dark:border-emerald-500/40 dark:bg-emerald-900/30 dark:text-emerald-200">
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                <span>Email Verified</span>
+              </div>
+            )}
+            {firebaseEmailVerified === false && (
+              <button
+                type="button"
+                disabled={sendingVerif}
+                onClick={() => {
+                  setSendingVerif(true);
+                  setVerifMessage(null);
+                  void resendVerificationEmail()
+                    .then((res) => setVerifMessage({ ok: res.ok, text: res.message }))
+                    .finally(() => setSendingVerif(false));
+                }}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-2xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-bold text-amber-900 hover:bg-amber-100 dark:border-amber-400/50 dark:bg-amber-500/20 dark:text-amber-200 cursor-pointer disabled:opacity-50"
+              >
+                <MailCheck className="h-3.5 w-3.5" />
+                <span>{sendingVerif ? 'Sending...' : 'Email Not Verified — Resend Link'}</span>
+              </button>
+            )}
+            <div className="flex items-center gap-2 rounded-2xl bg-slate-100 px-3.5 py-2 text-xs font-semibold text-slate-800">
+              <Lock className="h-3.5 w-3.5 text-slate-500" />
+              <span>Role: {currentUser.role.toUpperCase()} (Read-Only)</span>
+            </div>
           </div>
         </div>
+
+        {verifMessage && (
+          <p
+            role="status"
+            className={`mt-4 rounded-xl px-3.5 py-2.5 text-xs font-semibold ${
+              verifMessage.ok
+                ? 'bg-emerald-50 text-emerald-900 dark:bg-emerald-900/30 dark:text-emerald-200'
+                : 'bg-red-50 text-red-800 dark:bg-red-900/30 dark:text-red-200'
+            }`}
+          >
+            {verifMessage.text}
+          </p>
+        )}
 
         <form onSubmit={handleSave} className="mt-5 space-y-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -188,7 +232,7 @@ export const CustomerProfileView: React.FC<CustomerProfileViewProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
             <button
               type="submit"
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-xs font-semibold text-white hover:bg-slate-800 cursor-pointer"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-amber-400 dark:text-slate-950 dark:hover:bg-amber-300 cursor-pointer"
             >
               <Check className="h-4 w-4" />
               <span>Save Profile Changes</span>
@@ -262,7 +306,7 @@ export const CustomerProfileView: React.FC<CustomerProfileViewProps> = ({
               <button
                 type="button"
                 onClick={onNavigateToMenu}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-slate-800 dark:bg-amber-400 dark:text-slate-950 dark:hover:bg-amber-300 cursor-pointer whitespace-nowrap"
               >
                 <span>Go to Menu &amp; Cart</span>
                 <ArrowRight className="h-3.5 w-3.5" />
@@ -284,7 +328,7 @@ export const CustomerProfileView: React.FC<CustomerProfileViewProps> = ({
               <button
                 type="button"
                 onClick={onNavigateToMenu}
-                className="mt-4 inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-xs font-semibold text-white hover:bg-slate-800 cursor-pointer"
+                className="mt-4 inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-amber-400 dark:text-slate-950 dark:hover:bg-amber-300 cursor-pointer"
               >
                 <span>Browse Canteen Menu</span>
               </button>
@@ -301,7 +345,7 @@ export const CustomerProfileView: React.FC<CustomerProfileViewProps> = ({
                 >
                   <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200/80 pb-3.5">
                     <div className="flex items-center gap-3">
-                      <div className="flex h-11 w-14 items-center justify-center rounded-xl bg-slate-900 font-mono text-sm font-bold text-amber-400 tabular-nums">
+                      <div className="flex h-11 w-14 items-center justify-center rounded-xl bg-slate-900 font-mono text-sm font-bold text-amber-400 tabular-nums dark:border dark:border-amber-400/35 dark:bg-slate-950">
                         #{order.tokenNumber}
                       </div>
                       <div>
@@ -396,9 +440,9 @@ export const CustomerProfileView: React.FC<CustomerProfileViewProps> = ({
                         disabled={!canReorder}
                         onClick={() => handleReorderFavoriteMeal(order, false)}
                         aria-label={`Reorder Token #${order.tokenNumber}`}
-                        className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-bold text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                        className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-bold text-white transition hover:bg-slate-800 dark:bg-amber-400 dark:text-slate-950 dark:hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer whitespace-nowrap"
                       >
-                        <RotateCcw className="h-3.5 w-3.5 text-amber-400" />
+                        <RotateCcw className="h-3.5 w-3.5 text-amber-400 dark:text-slate-950" />
                         <span>Reorder Meal</span>
                       </button>
 

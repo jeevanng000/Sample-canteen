@@ -44,6 +44,7 @@ export const KitchenQueueView: React.FC = () => {
     orderRateLimit,
     updateSettings,
     advanceKitchenOrderStatus,
+    verifyOrderPaymentUtr,
     rejectKitchenOrderWithRefund,
     simulateOrderAgedReadyForNoShow,
     toggleMenuItemAvailability,
@@ -146,7 +147,7 @@ export const KitchenQueueView: React.FC = () => {
       setFeedbackBanner(err instanceof Error ? err.message : 'Could not accept the order.');
       return;
     }
-    const bill = generateGstTaxBill({ ...order, status: 'preparing' });
+    const bill = generateGstTaxBill({ ...order, status: 'preparing' }, settings);
     setPrintedBillOrderId(order.id);
     setFeedbackBanner(
       `Order #${order.tokenNumber} accepted! Generated 80mm Physical GST Tax Invoice (${bill.invoiceNumber}) & Counter Collection Token #${order.tokenNumber} for student pickup.`
@@ -704,7 +705,7 @@ export const KitchenQueueView: React.FC = () => {
                     {/* Top Row: Token, Order Type, Table Number, Ready-By */}
                     <div className="flex items-start justify-between gap-3 border-b border-slate-200/80 pb-3.5">
                       <div className="flex items-center gap-3">
-                        <div className="flex h-12 w-16 items-center justify-center rounded-2xl bg-slate-900 font-mono text-lg font-bold text-amber-400 tabular-nums">
+                        <div className="flex h-12 w-16 items-center justify-center rounded-2xl bg-slate-900 font-mono text-lg font-bold text-amber-400 tabular-nums dark:border dark:border-amber-400/35 dark:bg-slate-950">
                           #{order.tokenNumber}
                         </div>
                         <div>
@@ -724,6 +725,43 @@ export const KitchenQueueView: React.FC = () => {
                           <p className="text-xs text-slate-600">
                             {order.userName} ({order.studentStaffId})
                           </p>
+                          {(order.upiUtr || order.paymentVerificationStatus) && (
+                            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                              {order.upiUtr && (
+                                <span className="rounded bg-white px-2 py-0.5 font-mono text-[10px] font-bold text-slate-800 border border-slate-300 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100">
+                                  UTR: {order.upiUtr}
+                                </span>
+                              )}
+                              {order.paymentVerificationStatus === 'verified' && (
+                                <span className="rounded bg-emerald-100 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-900 dark:bg-emerald-900/50 dark:text-emerald-200">
+                                  UTR Verified
+                                </span>
+                              )}
+                              {order.paymentVerificationStatus === 'pending_utr' && (
+                                <button
+                                  type="button"
+                                  data-testid={`kitchen-verify-utr-${order.id}`}
+                                  onClick={() =>
+                                    void verifyOrderPaymentUtr(order.id, 'verified')
+                                      .then(() =>
+                                        setFeedbackBanner(
+                                          `Verified UPI UTR for Token #${order.tokenNumber}.`
+                                        )
+                                      )
+                                      .catch((err) =>
+                                        setFeedbackBanner(
+                                          err instanceof Error ? err.message : 'Could not verify UTR.'
+                                        )
+                                      )
+                                  }
+                                  className="inline-flex min-h-[26px] items-center gap-1 rounded bg-emerald-600 px-2 py-0.5 font-mono text-[10px] font-bold text-white hover:bg-emerald-500 cursor-pointer"
+                                >
+                                  <CheckCircle2 className="h-3 w-3" />
+                                  <span>Verify UTR</span>
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </div>
                       </div>
 
@@ -788,9 +826,9 @@ export const KitchenQueueView: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => handleAcceptAndPrintBill(order)}
-                          className="flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-bold text-white hover:bg-slate-800 cursor-pointer"
+                          className="flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-bold text-white hover:bg-slate-800 dark:bg-amber-400 dark:text-slate-950 dark:hover:bg-amber-300 cursor-pointer"
                         >
-                          <Printer className="h-4 w-4 text-amber-400" />
+                          <Printer className="h-4 w-4 text-amber-400 dark:text-slate-950" />
                           <span>Accept &amp; Print GST Bill</span>
                         </button>
                         <button
@@ -841,9 +879,9 @@ export const KitchenQueueView: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => handleAdvanceStatus(order.id, order.tokenNumber, 'collected')}
-                            className="flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-bold text-white hover:bg-slate-800 cursor-pointer"
+                            className="flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-bold text-white hover:bg-slate-800 dark:bg-emerald-500 dark:text-slate-950 dark:hover:bg-emerald-400 cursor-pointer"
                           >
-                            <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                            <CheckCircle2 className="h-4 w-4 text-emerald-400 dark:text-slate-950" />
                             <span>Verify Token &amp; Hand Over</span>
                           </button>
                           <button

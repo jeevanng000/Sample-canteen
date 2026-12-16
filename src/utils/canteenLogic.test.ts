@@ -624,7 +624,7 @@ test('2026 Kitchen-Accepted Physical GST Tax Invoice & Token Bill generates accu
   assert.equal(acceptedBill.lifecycleStageLabel, 'KITCHEN ACCEPTED · PREPARING');
   assert.equal(acceptedBill.invoiceNumber, 'INV-20261111-0108');
   assert.equal(acceptedBill.kotNumber, 'KOT-1111-108');
-  assert.equal(acceptedBill.gstin, '33AABCM2026C1Z8');
+  assert.equal(acceptedBill.gstin, 'UNREGISTERED / EXEMPT');
   assert.equal(acceptedBill.sacCode, '996331');
   assert.equal(acceptedBill.totalQuantity, 3);
   assert.equal(acceptedBill.itemsGrossSubtotal, 130);
@@ -1099,4 +1099,58 @@ test('resolveEffectiveLayoutRatio separates Phone and Laptop layout modes accura
   // Explicit ratio overrides viewport width cleanly
   assert.equal(resolveEffectiveLayoutRatio('phone', 1440), 'phone');
   assert.equal(resolveEffectiveLayoutRatio('laptop', 390), 'laptop');
+});
+
+test('generateGstTaxBill reads custom merchant registration details and includes UPI UTR on receipt', async () => {
+  const { generateGstTaxBill } = await import('./canteenLogic');
+
+  const bill = generateGstTaxBill(
+    {
+      id: 'ord_live_gst_1',
+      userId: 'u_1',
+      userEmail: 'student@snpsu.edu.in',
+      userName: 'Ananya',
+      studentStaffId: '1SG23CS001',
+      tokenNumber: 108,
+      dateStr: '2026-12-16',
+      orderType: 'takeaway',
+      tableNumber: '',
+      slotTime: '12:30',
+      slotId: '2026-12-16_12:30',
+      items: [
+        {
+          itemId: 'item_masala_dosa',
+          name: 'Masala Dosa',
+          price: 60,
+          quantity: 1,
+          isVeg: true,
+          prepTimeMinutes: 8,
+        },
+      ],
+      subtotal: 60,
+      discount: 0,
+      totalAmount: 60,
+      status: 'preparing',
+      paymentMode: 'saptienpay',
+      paymentId: 'sp_pay_abc123',
+      upiUtr: '435189024612',
+      paymentChannelLabel: 'UPI QR -> realshop@okicici (UTR 435189024612)',
+      refundStatus: 'none',
+      maxPrepTimeMinutes: 8,
+      createdAtMs: 1_765_880_000_000,
+      updatedAtMs: 1_765_880_000_000,
+    },
+    {
+      merchantName: 'Real Campus Mess Pvt Ltd',
+      merchantBranch: 'North Gate Block A',
+      merchantGstin: '29AABCM2026C1Z8',
+      merchantFssai: '11226334000891',
+    }
+  );
+
+  assert.equal(bill.canteenName, 'Real Campus Mess Pvt Ltd');
+  assert.equal(bill.canteenBranch, 'North Gate Block A');
+  assert.equal(bill.gstin, '29AABCM2026C1Z8');
+  assert.equal(bill.fssaiLicense, '11226334000891');
+  assert.ok(bill.paymentModeLabel.includes('435189024612'));
 });

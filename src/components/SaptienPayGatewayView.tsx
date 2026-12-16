@@ -34,7 +34,7 @@ interface LedgerResponse {
 }
 
 export const SaptienPayGatewayView: React.FC = () => {
-  const { currentUser, navigateToPortal } = useCanteen();
+  const { currentUser, settings, navigateToPortal } = useCanteen();
 
   const [urlSessionId, setUrlSessionId] = useState<string | null>(() => {
     if (typeof window === 'undefined') return null;
@@ -54,7 +54,10 @@ export const SaptienPayGatewayView: React.FC = () => {
 
   const loadLedger = useCallback(async () => {
     try {
-      const res = await fetch('/api/gateway/ledger');
+      const qs = new URLSearchParams();
+      if (settings.merchantName) qs.set('merchantName', settings.merchantName);
+      if (settings.merchantUpiId) qs.set('merchantUpiId', settings.merchantUpiId);
+      const res = await fetch(`/api/gateway/ledger?${qs.toString()}`);
       if (res.ok) {
         const data = (await res.json()) as LedgerResponse;
         setLedger(data);
@@ -62,7 +65,7 @@ export const SaptienPayGatewayView: React.FC = () => {
     } catch {
       // ignore if offline
     }
-  }, []);
+  }, [settings.merchantName, settings.merchantUpiId]);
 
   const loadTargetSession = useCallback(async (sessId: string) => {
     setLoading(true);
@@ -114,6 +117,9 @@ export const SaptienPayGatewayView: React.FC = () => {
           amount: Math.max(1, Math.round(Number(demoAmount) || 55)),
           customerName: currentUser?.fullName || 'Campus Presenter',
           customerEmail: currentUser?.email || 'presenter@snpsu.edu.in',
+          merchantName: settings.merchantName,
+          merchantUpiId: settings.merchantUpiId,
+          isTestMode: settings.testMode !== false,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -138,21 +144,24 @@ export const SaptienPayGatewayView: React.FC = () => {
       <section className="mac-glass-card rounded-3xl p-5 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-900 text-amber-400 shadow-sm">
+            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-slate-900 text-amber-400 shadow-sm dark:border dark:border-amber-400/35 dark:bg-slate-950">
               <ShieldCheck className="h-6 w-6" />
             </div>
             <div>
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="font-display text-xl font-bold text-slate-900 sm:text-2xl">
+                <h1 className="font-display text-xl font-bold text-slate-900 dark:text-slate-50 sm:text-2xl">
                   SaptienPay · Standalone Payment Gateway
                 </h1>
-                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 font-mono text-[11px] font-bold text-emerald-800">
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 font-mono text-[11px] font-bold text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-300">
                   <Lock className="h-3 w-3" />
-                  ONLINE · HMAC-SHA256
+                  {settings.testMode === false ? 'LIVE IRL UPI · HMAC-SHA256' : 'SANDBOX · HMAC-SHA256'}
                 </span>
               </div>
-              <p className="mt-0.5 text-xs text-slate-600">
-                Dedicated campus payment processor integrated into Saptien Ordering, GST Invoicing &amp; Admin Reconciliation
+              <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
+                Merchant: <strong>{ledger?.gateway.merchantName || settings.merchantName || 'SAPTHAGIRI NPS UNIVERSITY Canteen'}</strong> · Receiving VPA:{' '}
+                <span className="font-mono font-bold text-slate-900 dark:text-slate-100">
+                  {ledger?.gateway.merchantUpiId || settings.merchantUpiId || 'Not configured'}
+                </span>
               </p>
             </div>
           </div>
@@ -187,10 +196,10 @@ export const SaptienPayGatewayView: React.FC = () => {
           ].map((item) => (
             <div
               key={item.step}
-              className="rounded-2xl border border-slate-200/80 bg-white/75 p-3 text-xs"
+              className="rounded-2xl border border-slate-200/90 bg-slate-50 p-3 text-xs dark:border-slate-700/80 dark:bg-slate-800/75"
             >
-              <p className="font-bold text-slate-900">{item.step}</p>
-              <p className="mt-0.5 text-[11px] text-slate-600">{item.desc}</p>
+              <p className="font-bold text-slate-900 dark:text-slate-50">{item.step}</p>
+              <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">{item.desc}</p>
             </div>
           ))}
         </div>
@@ -272,6 +281,7 @@ export const SaptienPayGatewayView: React.FC = () => {
           ) : activeSession ? (
             <SaptienPayCheckoutPanel
               session={activeSession}
+              requireUtrOnLiveUpi={settings.requireUtrOnLiveUpi !== false}
               onSuccess={async (paid) => {
                 setActiveSession(null);
                 setCompletedSession(paid);
@@ -289,14 +299,14 @@ export const SaptienPayGatewayView: React.FC = () => {
               className="rounded-3xl border border-slate-200 bg-white p-6 shadow-xs space-y-4"
             >
               <div className="flex items-center gap-2.5">
-                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-100 text-amber-800">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300">
                   <CreditCard className="h-5 w-5" />
                 </div>
                 <div>
-                  <h2 className="font-display text-base font-bold text-slate-900">
+                  <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-50">
                     Launch Hosted Checkout Session
                   </h2>
-                  <p className="text-xs text-slate-500">
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
                     Create a real signed payment session to demo SaptienPay live
                   </p>
                 </div>
@@ -304,7 +314,7 @@ export const SaptienPayGatewayView: React.FC = () => {
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700" htmlFor="gw-amt">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300" htmlFor="gw-amt">
                     Amount (₹)
                   </label>
                   <input
@@ -318,7 +328,7 @@ export const SaptienPayGatewayView: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700" htmlFor="gw-ord">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300" htmlFor="gw-ord">
                     Merchant Order ID
                   </label>
                   <input
@@ -337,7 +347,11 @@ export const SaptienPayGatewayView: React.FC = () => {
                     key={preset}
                     type="button"
                     onClick={() => setDemoAmount(String(preset))}
-                    className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-mono text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                    className={`rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold cursor-pointer ${
+                      Number(demoAmount) === preset
+                        ? 'mac-pill-active'
+                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+                    }`}
                   >
                     ₹{preset}
                   </button>
@@ -347,9 +361,9 @@ export const SaptienPayGatewayView: React.FC = () => {
               <button
                 type="submit"
                 disabled={creatingDemo}
-                className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-2xl bg-slate-900 px-5 py-2.5 text-xs font-extrabold text-white hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-2xl bg-slate-900 px-5 py-2.5 text-xs font-extrabold text-white shadow-sm hover:bg-slate-800 dark:bg-amber-400 dark:text-slate-950 dark:hover:bg-amber-300 disabled:opacity-50 cursor-pointer"
               >
-                <Plus className="h-4 w-4 text-amber-400" />
+                <Plus className="h-4 w-4 text-amber-400 dark:text-slate-950" />
                 <span>{creatingDemo ? 'Creating Session...' : 'Open SaptienPay Checkout'}</span>
               </button>
             </form>
@@ -426,44 +440,49 @@ export const SaptienPayGatewayView: React.FC = () => {
                 {ledger.sessions.map((sess) => (
                   <div
                     key={sess.sessionId}
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-slate-50/70 p-3.5 text-xs"
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-slate-50/70 p-3.5 text-xs dark:border-slate-700/80 dark:bg-slate-800/65"
                   >
                     <div className="space-y-0.5">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono font-bold text-slate-900">
+                        <span className="font-mono font-bold text-slate-900 dark:text-slate-50">
                           {sess.paymentId || sess.sessionId}
                         </span>
                         <span
                           className={`rounded-md px-2 py-0.5 font-mono text-[10px] font-bold uppercase ${
                             sess.status === 'PAID'
-                              ? 'bg-emerald-100 text-emerald-800'
+                              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-300'
                               : sess.status === 'REFUNDED'
-                                ? 'bg-amber-100 text-amber-800'
+                                ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300'
                                 : sess.status === 'PENDING'
-                                  ? 'bg-sky-100 text-sky-800'
-                                  : 'bg-red-100 text-red-800'
+                                  ? 'bg-sky-100 text-sky-800 dark:bg-sky-900/50 dark:text-sky-300'
+                                  : 'bg-red-100 text-red-800 dark:bg-red-900/50 dark:text-red-300'
                           }`}
                         >
                           {sess.status}
                         </span>
                       </div>
-                      <p className="text-[11px] text-slate-600">
+                      <p className="text-[11px] text-slate-600 dark:text-slate-300">
                         Order: <span className="font-mono">{sess.orderId}</span> ·{' '}
                         {sess.instrumentLabel || 'Awaiting authorization'}
+                        {sess.upiUtr ? (
+                          <span className="ml-1.5 rounded bg-emerald-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-900 dark:bg-emerald-900/40 dark:text-emerald-200">
+                            UTR {sess.upiUtr}
+                          </span>
+                        ) : null}
                       </p>
-                      <p className="text-[11px] text-slate-400">
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
                         {sess.customerName} ({sess.customerEmail})
                       </p>
                     </div>
                     <div className="text-right">
-                      <p className="font-mono text-base font-extrabold text-slate-900 tabular-nums">
+                      <p className="font-mono text-base font-extrabold text-slate-900 dark:text-slate-50 tabular-nums">
                         ₹{sess.amount}
                       </p>
                       {sess.status === 'PENDING' && (
                         <button
                           type="button"
                           onClick={() => setActiveSession(sess)}
-                          className="mt-1 rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-bold text-white cursor-pointer"
+                          className="mt-1 rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-slate-800 dark:bg-amber-400 dark:text-slate-950 dark:hover:bg-amber-300 cursor-pointer"
                         >
                           Complete Pay
                         </button>

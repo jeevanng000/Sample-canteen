@@ -28,7 +28,7 @@ import {
   type QueryDocumentSnapshot,
 } from 'firebase/firestore';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../firebase';
-import type { SaptienPaySessionPublic } from '../utils/saptienPayLogic';
+import type { MerchantPayoutAccount, SaptienPaySessionPublic } from '../utils/saptienPayLogic';
 import { INITIAL_CANTEEN_SETTINGS, SEED_SOUTH_INDIAN_MENU } from '../data/seedMenu';
 import {
   BOOTSTRAPPED_ADMIN_EMAIL,
@@ -158,11 +158,20 @@ interface CanteenContextValue {
   logout: () => Promise<void>;
   updateOwnProfile: (fullName: string, studentStaffId: string) => Promise<void>;
 
-  // Menu & Settings
+  // Auth helpers & email verification
+  firebaseEmailVerified: boolean | null;
+  resendVerificationEmail: () => Promise<{ ok: boolean; message: string }>;
+
+  // Menu, Settings & Merchant Payout Registration
   menu: MenuItem[];
   menuLoading: boolean;
   settings: CanteenSettings;
+  merchantPayout: MerchantPayoutAccount | null;
   updateSettings: (partial: Partial<CanteenSettings>) => Promise<void>;
+  saveMerchantCollectionSetup: (params: {
+    settingsPatch: Partial<CanteenSettings>;
+    payoutAccount?: MerchantPayoutAccount | null;
+  }) => Promise<void>;
   saveMenuItem: (item: Omit<MenuItem, 'id'> & { id?: string }) => Promise<void>;
   updateMenuItemPhoto: (itemId: string, photoUrl: string) => Promise<void>;
   deleteMenuItem: (id: string) => Promise<void>;
@@ -210,6 +219,10 @@ interface CanteenContextValue {
     orderId: string
   ) => Promise<{ refundStatus: 'processed' | 'failed'; refundId: string; refundReason: string } | null>;
   advanceKitchenOrderStatus: (orderId: string, nextStatus: OrderStatus) => Promise<void>;
+  verifyOrderPaymentUtr: (
+    orderId: string,
+    verificationStatus?: 'verified' | 'pending_utr'
+  ) => Promise<void>;
   rejectKitchenOrderWithRefund: (
     orderId: string,
     reason: string
@@ -242,6 +255,7 @@ const STORAGE_KEYS = {
   USERS_LIST: 'saptien_users_v10',
   MENU: 'saptien_menu_v10',
   SETTINGS: 'saptien_settings_v10',
+  MERCHANT_PAYOUT: 'saptien_merchant_payout_v1',
   ORDERS: 'saptien_orders_v10',
   SLOTS: 'saptien_slots_v10',
   COUNTER: 'saptien_counter_v10',
@@ -553,6 +567,18 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return INITIAL_CANTEEN_SETTINGS;
   });
 
+  const [merchantPayout, setMerchantPayout] = useState<MerchantPayoutAccount | null>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.MERCHANT_PAYOUT);
+      if (saved) return JSON.parse(saved) as MerchantPayoutAccount;
+    } catch {
+      // ignore
+    }
+    return null;
+  });
+
+  const [firebaseEmailVerified, setFirebaseEmailVerified] = useState<boolean | null>(null);
+
   const [slotBookings, setSlotBookings] = useState<Record<string, number>>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEYS.SLOTS);
@@ -801,9 +827,12 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (!fbUser) {
         setIsFirebaseConnectedUser(false);
         setFirebaseProfile(null);
+        setFirebaseEmailVerified(null);
+        setMerchantPayout(null);
         setOrdersLoading(false);
         return;
       }
+      setFirebaseEmailVerified(Boolean(fbUser.emailVerified));
       const profile = await loadOrCreateFirebaseProfile(fbUser);
       setFirebaseProfile(profile);
       setPortalUsers({ order: null, kitchen: null, admin: null, gateway: null });
@@ -1004,9 +1033,10 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     );
 
-    // Admins load the staff roster + paginated directory page 1 (avoiding full collection reads).
+    // Admins load the staff roster, paginated directory page 1, and Admin-only bank payout registration.
     let staffUsersUnsub: (() => void) | null = null;
     let directoryUsersUnsub: (() => void) | null = null;
+    let payoutUnsub: (() => void) | null = null;
 
     if (isFirebaseAdmin) {
       staffUsersRef.current = [];
@@ -1053,6 +1083,20 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
           logFirestoreFailure(error, OperationType.LIST, 'users');
         }
       );
+
+      payoutUnsub = onSnapshot(
+        doc(db, 'merchant_payout', 'primary'),
+        (snap) => {
+          if (snap.exists()) {
+            setMerchantPayout(snap.data() as MerchantPayoutAccount);
+          } else {
+            setMerchantPayout(null);
+          }
+        },
+        (error) => {
+          logFirestoreFailure(error, OperationType.GET, 'merchant_payout/primary');
+        }
+      );
     }
 
     return () => {
@@ -1063,6 +1107,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       profileUnsub();
       staffUsersUnsub?.();
       directoryUsersUnsub?.();
+      payoutUnsub?.();
     };
   }, [isFirebaseConnectedUser, firebaseProfile?.uid, firebaseProfile?.role]);
 
@@ -1580,6 +1625,36 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     );
   };
 
+  const resendVerificationEmail = async (): Promise<{ ok: boolean; message: string }> => {
+    const fbUser = auth.currentUser;
+    if (!fbUser) {
+      return {
+        ok: false,
+        message: 'Sign in with a real Firebase campus account to verify your email address.',
+      };
+    }
+    try {
+      await fbUser.reload();
+      if (fbUser.emailVerified) {
+        setFirebaseEmailVerified(true);
+        return { ok: true, message: 'Your campus email is already verified!' };
+      }
+      await sendEmailVerification(fbUser);
+      return {
+        ok: true,
+        message: `Verification link sent to ${fbUser.email}. Check your inbox (and spam folder), click the link, then refresh.`,
+      };
+    } catch (err) {
+      const code = firebaseErrCode(err);
+      return {
+        ok: false,
+        message: code
+          ? describeFirebaseAuthError(code)
+          : 'Could not resend verification email right now. Please wait a minute and retry.',
+      };
+    }
+  };
+
   const updateSettings = async (partial: Partial<CanteenSettings>) => {
     if (currentUser?.role !== 'admin' && currentUser?.role !== 'kitchen') return;
     const nextSettings: CanteenSettings = {
@@ -1589,7 +1664,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
     // Firestore rejects `undefined` values, and the rules allow only known keys,
     // so drop empty/undefined fields before the write.
-    const payload: Record<string, unknown> = {};
+    const payload: Record<string, unknown> = { updatedAt: Date.now() };
     for (const [key, value] of Object.entries(nextSettings)) {
       if (value === undefined || value === null) continue;
       payload[key] = value;
@@ -1601,6 +1676,60 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       await setDoc(doc(db, 'settings', 'global'), payload);
     }
     setSettings(nextSettings);
+  };
+
+  const saveMerchantCollectionSetup = async (params: {
+    settingsPatch: Partial<CanteenSettings>;
+    payoutAccount?: MerchantPayoutAccount | null;
+  }) => {
+    if (currentUser?.role !== 'admin') {
+      throw new Error('Only the Canteen Admin can register or change the payment collection account.');
+    }
+    const nextSettings: CanteenSettings = {
+      ...INITIAL_CANTEEN_SETTINGS,
+      ...settings,
+      ...params.settingsPatch,
+    };
+    const settingsPayload: Record<string, unknown> = { updatedAt: Date.now() };
+    for (const [key, value] of Object.entries(nextSettings)) {
+      if (value === undefined || value === null) continue;
+      settingsPayload[key] = value;
+    }
+
+    if (isFirebaseConnectedUser && auth.currentUser) {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'settings', 'global'), settingsPayload);
+      if (params.payoutAccount) {
+        const cleanPayout: Record<string, unknown> = {
+          accountHolderName: params.payoutAccount.accountHolderName,
+          bankName: params.payoutAccount.bankName,
+          accountNumberLast4: params.payoutAccount.accountNumberLast4,
+          accountNumberMasked: params.payoutAccount.accountNumberMasked,
+          ifscCode: params.payoutAccount.ifscCode,
+          settlementUpiId: params.payoutAccount.settlementUpiId,
+          updatedAtMs: params.payoutAccount.updatedAtMs,
+        };
+        if (params.payoutAccount.panLast4) {
+          cleanPayout.panLast4 = params.payoutAccount.panLast4;
+        }
+        batch.set(doc(db, 'merchant_payout', 'primary'), cleanPayout);
+      }
+      await batch.commit();
+    } else {
+      try {
+        localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(nextSettings));
+        if (params.payoutAccount) {
+          localStorage.setItem(STORAGE_KEYS.MERCHANT_PAYOUT, JSON.stringify(params.payoutAccount));
+        }
+      } catch {
+        // ignore storage quota
+      }
+    }
+
+    setSettings(nextSettings);
+    if (params.payoutAccount) {
+      setMerchantPayout(params.payoutAccount);
+    }
   };
 
   /**
@@ -1889,7 +2018,14 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     amount: number;
     customerEmail: string;
     customerName: string;
-  }): Promise<{ paymentId: string; gatewayMode: 'saptienpay' }> => {
+  }): Promise<{
+    paymentId: string;
+    gatewayMode: 'saptienpay';
+    upiUtr?: string;
+    paymentChannelLabel?: string;
+    merchantUpiId?: string;
+    isTestMode?: boolean;
+  }> => {
     const createRes = await fetch('/api/gateway/sessions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1898,6 +2034,9 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         amount: params.amount,
         customerEmail: params.customerEmail,
         customerName: params.customerName,
+        merchantName: settings.merchantName || '',
+        merchantUpiId: settings.merchantUpiId || '',
+        isTestMode: Boolean(settings.testMode),
       }),
     });
     const created = await createRes.json().catch(() => ({}));
@@ -1935,6 +2074,16 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return {
       paymentId: String(verified.paymentId),
       gatewayMode: 'saptienpay',
+      upiUtr: typeof verified.upiUtr === 'string' ? verified.upiUtr : undefined,
+      paymentChannelLabel:
+        typeof verified.paymentChannelLabel === 'string'
+          ? verified.paymentChannelLabel
+          : typeof verified.instrumentLabel === 'string'
+            ? verified.instrumentLabel
+            : undefined,
+      merchantUpiId:
+        typeof verified.merchantUpiId === 'string' ? verified.merchantUpiId : undefined,
+      isTestMode: typeof verified.isTestMode === 'boolean' ? verified.isTestMode : undefined,
     };
   };
 
@@ -2029,6 +2178,12 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     let settledPaymentMode: 'test' | 'cashfree' | 'saptienpay' = settings.testMode
       ? 'test'
       : 'saptienpay';
+    let settledUpiUtr: string | undefined;
+    let settledPaymentChannelLabel: string | undefined;
+    let settledMerchantUpiId: string | undefined = (settings.merchantUpiId || '').trim() || undefined;
+    let settledVerificationStatus: 'pending_utr' | 'verified' | 'sandbox' = settings.testMode
+      ? 'sandbox'
+      : 'pending_utr';
     let paymentWasCaptured = false;
     const requestedChannel = paymentChannel || (settings.testMode ? 'test' : 'saptienpay');
 
@@ -2041,6 +2196,10 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       });
       settledPaymentId = spAuth.paymentId;
       settledPaymentMode = 'saptienpay';
+      settledUpiUtr = spAuth.upiUtr;
+      settledPaymentChannelLabel = spAuth.paymentChannelLabel;
+      settledMerchantUpiId = spAuth.merchantUpiId || settledMerchantUpiId;
+      settledVerificationStatus = spAuth.upiUtr || !settings.testMode ? 'pending_utr' : 'sandbox';
       paymentWasCaptured = true;
     } else if (requestedChannel === 'cashfree' && !settings.testMode) {
       const authPayment = await authorizeCashfreePayment({
@@ -2051,6 +2210,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       });
       settledPaymentId = authPayment.paymentId;
       settledPaymentMode = authPayment.gatewayMode === 'cashfree_api' ? 'cashfree' : 'test';
+      settledVerificationStatus = settledPaymentMode === 'cashfree' ? 'pending_utr' : 'sandbox';
       paymentWasCaptured = true;
     }
 
@@ -2076,6 +2236,10 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         status: 'placed',
         paymentMode: settledPaymentMode,
         paymentId: settledPaymentId,
+        ...(settledUpiUtr ? { upiUtr: settledUpiUtr } : {}),
+        paymentVerificationStatus: settledVerificationStatus,
+        ...(settledPaymentChannelLabel ? { paymentChannelLabel: settledPaymentChannelLabel } : {}),
+        ...(settledMerchantUpiId ? { merchantUpiId: settledMerchantUpiId } : {}),
         refundStatus: 'none',
         maxPrepTimeMinutes: Math.max(1, Math.round(snapshot.maxPrepTimeMinutes)),
         createdAtMs: nowMs,
@@ -2246,6 +2410,12 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
           status: 'placed',
           paymentMode: settledPaymentMode,
           paymentId: settledPaymentId,
+          ...(settledUpiUtr ? { upiUtr: settledUpiUtr.slice(0, 40) } : {}),
+          paymentVerificationStatus: settledVerificationStatus,
+          ...(settledPaymentChannelLabel
+            ? { paymentChannelLabel: settledPaymentChannelLabel.slice(0, 120) }
+            : {}),
+          ...(settledMerchantUpiId ? { merchantUpiId: settledMerchantUpiId.slice(0, 100) } : {}),
           refundStatus: 'none',
           maxPrepTimeMinutes: Math.max(1, Math.round(snapshot.maxPrepTimeMinutes)),
           createdAtMs: nowMs,
@@ -2648,6 +2818,27 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     setOrders((prev) =>
       prev.map((o) => (o.id === orderId ? updatedOrder : o))
+    );
+  };
+
+  const verifyOrderPaymentUtr = async (
+    orderId: string,
+    verificationStatus: 'verified' | 'pending_utr' = 'verified'
+  ) => {
+    if (currentUser?.role !== 'kitchen' && currentUser?.role !== 'admin') return;
+    const nowMs = Date.now();
+    if (isFirebaseConnectedUser && auth.currentUser) {
+      await updateDoc(doc(db, 'orders', orderId), {
+        paymentVerificationStatus: verificationStatus,
+        updatedAtMs: nowMs,
+      });
+    }
+    setOrders((prev) =>
+      prev.map((o) =>
+        o.id === orderId
+          ? { ...o, paymentVerificationStatus: verificationStatus, updatedAtMs: nowMs }
+          : o
+      )
     );
   };
 
@@ -3388,12 +3579,16 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         loginWithGoogle,
         quickDemoLogin,
         requestPasswordReset,
+        firebaseEmailVerified,
+        resendVerificationEmail,
         logout,
         updateOwnProfile,
         menu,
         menuLoading,
         settings,
+        merchantPayout,
         updateSettings,
+        saveMerchantCollectionSetup,
         saveMenuItem,
         updateMenuItemPhoto,
         deleteMenuItem,
@@ -3426,6 +3621,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         sendTestOrderReadyPush,
         cancelCustomerOrder,
         advanceKitchenOrderStatus,
+        verifyOrderPaymentUtr,
         rejectKitchenOrderWithRefund,
         simulateOrderAgedReadyForNoShow,
         stepActiveOrderDemoStage,

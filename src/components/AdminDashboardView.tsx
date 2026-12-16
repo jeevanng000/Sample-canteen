@@ -8,11 +8,13 @@ import {
   ExternalLink,
   FileSpreadsheet,
   KeyRound,
+  Landmark,
   Plus,
   Printer,
   RefreshCw,
   Settings,
   ShieldAlert,
+  ShieldCheck,
   Star,
   Trash2,
   UserPlus,
@@ -32,6 +34,7 @@ import {
   type ReconciliationRow,
   type UserRole,
 } from '../utils/canteenLogic';
+import { MerchantCollectionSetupCard } from './MerchantCollectionSetupCard';
 import { PhysicalGstBillModal } from './PhysicalGstBillModal';
 
 type AdminTab =
@@ -54,6 +57,7 @@ export const AdminDashboardView: React.FC = () => {
     navigateToPortal,
     menu,
     settings,
+    merchantPayout,
     orders,
     hasMoreOrders,
     loadingMoreOrders,
@@ -69,6 +73,7 @@ export const AdminDashboardView: React.FC = () => {
     toggleMenuItemAvailability,
     updateMenuItemInventory,
     adjustMenuItemInventory,
+    verifyOrderPaymentUtr,
     updateUserRoleByEmail,
     addStaffMember,
     removeStaffMember,
@@ -408,11 +413,12 @@ export const AdminDashboardView: React.FC = () => {
       if (q) {
         const matchToken = String(ord.tokenNumber).includes(q);
         const matchId = ord.id.toLowerCase().includes(q);
+        const matchUtr = (ord.upiUtr || '').toLowerCase().includes(q);
         const matchEmail = ord.userEmail.toLowerCase().includes(q);
         const matchName = ord.userName.toLowerCase().includes(q);
         const matchStaffId = ord.studentStaffId.toLowerCase().includes(q);
         const matchDish = ord.items.some((i) => i.name.toLowerCase().includes(q));
-        if (!matchToken && !matchId && !matchEmail && !matchName && !matchStaffId && !matchDish) {
+        if (!matchToken && !matchId && !matchUtr && !matchEmail && !matchName && !matchStaffId && !matchDish) {
           return false;
         }
       }
@@ -452,6 +458,46 @@ export const AdminDashboardView: React.FC = () => {
         </div>
       </div>
 
+      {/* Merchant Collection Account Quick Status Banner */}
+      <div
+        className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-xs ${
+          settings.testMode === false && settings.merchantUpiId
+            ? 'border-emerald-200 bg-emerald-50 text-emerald-950 dark:border-emerald-500/40 dark:bg-emerald-900/30 dark:text-emerald-200'
+            : 'border-amber-200 bg-amber-50 text-amber-950 dark:border-amber-500/40 dark:bg-amber-900/30 dark:text-amber-200'
+        }`}
+      >
+        <div className="flex items-center gap-2.5">
+          <Landmark className="h-4 w-4 shrink-0" />
+          <div>
+            {settings.testMode === false && settings.merchantUpiId ? (
+              <p>
+                <strong>Live IRL Payment Collection Active:</strong> Payments route to{' '}
+                <span className="font-mono font-bold">{settings.merchantUpiId}</span>
+                {merchantPayout?.accountNumberMasked
+                  ? ` · Settled to ${merchantPayout.bankName} (${merchantPayout.accountNumberMasked})`
+                  : ''}
+              </p>
+            ) : (
+              <p>
+                <strong>Collection Setup:</strong>{' '}
+                {settings.merchantUpiId
+                  ? `Saved VPA ${settings.merchantUpiId} is currently in Test Sandbox mode.`
+                  : 'Register your real UPI ID and bank payout account to collect real money from students.'}
+              </p>
+            )}
+          </div>
+        </div>
+        <button
+          type="button"
+          data-testid="banner-open-merchant-setup-btn"
+          onClick={() => setActiveTab('settings')}
+          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-slate-800 dark:bg-amber-400 dark:text-slate-950 dark:hover:bg-amber-300 cursor-pointer whitespace-nowrap"
+        >
+          <ShieldCheck className="h-3.5 w-3.5" />
+          <span>{settings.merchantUpiId ? 'Manage Collection Account' : 'Register Payment Account'}</span>
+        </button>
+      </div>
+
       {/* Sub-navigation Tabs */}
       <div
         role="tablist"
@@ -464,7 +510,7 @@ export const AdminDashboardView: React.FC = () => {
           { id: 'customers', label: 'Customer Details', icon: Users },
           { id: 'analytics', label: 'Analytics & Sales', icon: BarChart3 },
           { id: 'menu', label: 'Menu & Stock', icon: Utensils },
-          { id: 'settings', label: 'Slots & Rules', icon: Settings },
+          { id: 'settings', label: 'Account & Rules', icon: Settings },
           { id: 'roles', label: 'Staff & Portals', icon: KeyRound },
         ].map((tab) => {
           const Icon = tab.icon;
@@ -967,7 +1013,7 @@ export const AdminDashboardView: React.FC = () => {
                 <button
                   type="submit"
                   disabled={menuSaving}
-                  className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+                  className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-bold text-white hover:bg-slate-800 dark:bg-amber-400 dark:text-slate-950 dark:hover:bg-amber-300 disabled:opacity-60 cursor-pointer"
                 >
                   <Plus className="h-4 w-4" />
                   <span>
@@ -1166,12 +1212,15 @@ export const AdminDashboardView: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 3: SLOTS, HOURS, NO-SHOW & QUIET-SLOT DISCOUNT SETTINGS */}
+      {/* TAB 3: MERCHANT COLLECTION SETUP, SLOTS, HOURS & RATE-LIMIT RULES */}
       {activeTab === 'settings' && (
-        <section className="mx-auto max-w-2xl rounded-3xl border border-slate-200 bg-white p-6">
-          <h2 className="font-display text-lg font-bold text-slate-900">
-            Canteen Hours, Slot Capacity &amp; Pricing Rules
-          </h2>
+        <div className="space-y-6">
+          <MerchantCollectionSetupCard />
+
+          <section className="rounded-3xl border border-slate-200 bg-white p-6">
+            <h2 className="font-display text-lg font-bold text-slate-900">
+              Canteen Hours, Slot Capacity &amp; Pricing Rules
+            </h2>
           <p className="text-xs text-slate-500">
             Configure opening hours, 10-minute slot capacity, automatic no-show expiry, and server-side quiet-slot discounts
           </p>
@@ -1333,7 +1382,7 @@ export const AdminDashboardView: React.FC = () => {
                     }
                     className={`min-h-[42px] rounded-xl border px-3 py-2 text-xs font-bold transition-all cursor-pointer ${
                       (settings.rateLimitWindowMinutes ?? 60) === 60
-                        ? 'border-slate-900 bg-slate-900 text-amber-300 shadow-sm'
+                        ? 'border-slate-900 bg-slate-900 text-amber-300 shadow-sm dark:border-amber-400 dark:bg-amber-500/20 dark:text-amber-200'
                         : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
                     }`}
                   >
@@ -1348,7 +1397,7 @@ export const AdminDashboardView: React.FC = () => {
                     }
                     className={`min-h-[42px] rounded-xl border px-3 py-2 text-xs font-bold transition-all cursor-pointer ${
                       settings.rateLimitWindowMinutes === 30
-                        ? 'border-slate-900 bg-slate-900 text-amber-300 shadow-sm'
+                        ? 'border-slate-900 bg-slate-900 text-amber-300 shadow-sm dark:border-amber-400 dark:bg-amber-500/20 dark:text-amber-200'
                         : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
                     }`}
                   >
@@ -1440,7 +1489,8 @@ export const AdminDashboardView: React.FC = () => {
               </p>
             )}
           </div>
-        </section>
+          </section>
+        </div>
       )}
 
       {/* TAB 4: STAFF ACCOUNTS, WEBSITE LINKS & CUSTOMER DIRECTORY */}
@@ -1633,7 +1683,7 @@ export const AdminDashboardView: React.FC = () => {
 
                 <button
                   type="submit"
-                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-bold text-white hover:bg-slate-800 cursor-pointer"
+                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-bold text-white hover:bg-slate-800 dark:bg-amber-400 dark:text-slate-950 dark:hover:bg-amber-300 cursor-pointer"
                 >
                   <Plus className="h-4 w-4" />
                   <span>Add {staffRole === 'kitchen' ? 'Kitchen' : 'Admin'} Account</span>
@@ -1862,7 +1912,7 @@ export const AdminDashboardView: React.FC = () => {
                   <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200/80 pb-3">
                     <div className="space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="rounded-lg bg-slate-900 px-2.5 py-1 font-mono text-xs font-bold text-amber-400 tabular-nums">
+                        <span className="rounded-lg bg-slate-900 px-2.5 py-1 font-mono text-xs font-bold text-amber-400 tabular-nums dark:border dark:border-amber-400/35 dark:bg-slate-950">
                           Token #{ord.tokenNumber}
                         </span>
                         <span
@@ -1889,15 +1939,45 @@ export const AdminDashboardView: React.FC = () => {
                           ({ord.studentStaffId} · {ord.userEmail})
                         </span>
                       </p>
-                      <p className="font-mono text-[10px] text-slate-400">
+                      <p className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
                         Order ID: {ord.id} · Payment:{' '}
                         {ord.paymentMode === 'saptienpay'
-                          ? 'SaptienPay'
+                          ? ord.paymentChannelLabel || 'SaptienPay'
                           : ord.paymentMode === 'cashfree'
                             ? 'Cashfree'
                             : 'Test'}{' '}
                         ({ord.paymentId})
+                        {ord.merchantUpiId ? ` → ${ord.merchantUpiId}` : ''}
                       </p>
+                      {(ord.upiUtr || ord.paymentVerificationStatus) && (
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          {ord.upiUtr && (
+                            <span className="rounded-md border border-slate-300 bg-white px-2 py-0.5 font-mono text-[10px] font-bold text-slate-800 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100">
+                              UTR: {ord.upiUtr}
+                            </span>
+                          )}
+                          {ord.paymentVerificationStatus === 'verified' && (
+                            <span className="rounded-md bg-emerald-100 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-900 dark:bg-emerald-900/50 dark:text-emerald-200">
+                              UTR Verified
+                            </span>
+                          )}
+                          {ord.paymentVerificationStatus === 'pending_utr' && (
+                            <>
+                              <span className="rounded-md bg-amber-100 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-900 dark:bg-amber-900/50 dark:text-amber-200">
+                                Awaiting UTR Check
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => void verifyOrderPaymentUtr(ord.id, 'verified')}
+                                className="inline-flex min-h-[28px] items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-0.5 text-[10px] font-bold text-white hover:bg-emerald-500 cursor-pointer"
+                              >
+                                <CheckCircle2 className="h-3 w-3" />
+                                <span>Verify UTR</span>
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex items-center gap-3">
@@ -2051,7 +2131,7 @@ export const AdminDashboardView: React.FC = () => {
 
                     <div className="flex flex-wrap items-center gap-2.5">
                       <div className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-right">
-                        <p className="text-[10px] font-semibold uppercase text-slate-400">
+                        <p className="text-[10px] font-semibold uppercase text-slate-500 dark:text-slate-400">
                           Orders
                         </p>
                         <p className="font-mono text-xs font-bold text-slate-900 tabular-nums">
@@ -2061,7 +2141,7 @@ export const AdminDashboardView: React.FC = () => {
                       </div>
 
                       <div className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-right">
-                        <p className="text-[10px] font-semibold uppercase text-slate-400">
+                        <p className="text-[10px] font-semibold uppercase text-slate-500 dark:text-slate-400">
                           Total Spend
                         </p>
                         <p className="font-mono text-xs font-bold text-emerald-700 tabular-nums">
@@ -2137,6 +2217,26 @@ export const AdminDashboardView: React.FC = () => {
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5">
+              <span
+                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl px-3 py-1 font-mono text-[11px] font-bold ${
+                  settings.testMode === false && settings.merchantUpiId
+                    ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-900/50 dark:text-emerald-200'
+                    : 'bg-amber-100 text-amber-900 dark:bg-amber-900/50 dark:text-amber-200'
+                }`}
+              >
+                <ShieldCheck className="h-3.5 w-3.5" />
+                {settings.testMode === false && settings.merchantUpiId
+                  ? `Live → ${settings.merchantUpiId}`
+                  : 'Sandbox Mode'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setActiveTab('settings')}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer"
+              >
+                <Landmark className="h-3.5 w-3.5 text-amber-600" />
+                <span>Collection Account</span>
+              </button>
               <button
                 type="button"
                 onClick={() => setSimulateDiscrepancies((prev) => !prev)}

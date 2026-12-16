@@ -12,12 +12,12 @@ export const FirebaseGuideModal: React.FC<FirebaseGuideModalProps> = ({ isOpen, 
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 lg:backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
       aria-labelledby="firebase-guide-title"
     >
-      <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
+      <div className="ios-glass-drawer max-h-[90dvh] w-full max-w-2xl overflow-y-auto rounded-2xl p-6 shadow-2xl">
         <div className="flex items-start justify-between gap-4 border-b border-slate-100 pb-4">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-100 text-amber-800">
@@ -25,7 +25,7 @@ export const FirebaseGuideModal: React.FC<FirebaseGuideModalProps> = ({ isOpen, 
             </div>
             <div>
               <h2 id="firebase-guide-title" className="text-lg font-bold text-slate-900">
-                Firebase Setup & First Admin Guide
+                Firebase Setup &amp; First Admin Guide
               </h2>
               <p className="text-xs text-slate-500">
                 Step-by-step instructions for Firebase Console, Auth, and manual Admin promotion
@@ -35,7 +35,7 @@ export const FirebaseGuideModal: React.FC<FirebaseGuideModalProps> = ({ isOpen, 
           <button
             type="button"
             onClick={onClose}
-            className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+            className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 hover:text-slate-700 dark:text-slate-400 cursor-pointer"
             aria-label="Close setup guide"
           >
             <X className="h-5 w-5" />
@@ -162,7 +162,7 @@ CASHFREE_ENV=SANDBOX   # Change to PRODUCTION when going live`}
           <button
             type="button"
             onClick={onClose}
-            className="min-h-[44px] rounded-xl bg-slate-900 px-6 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 cursor-pointer"
+            className="min-h-[44px] rounded-xl bg-slate-900 px-6 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 dark:bg-amber-400 dark:text-slate-950 dark:hover:bg-amber-300 cursor-pointer"
           >
             Done
           </button>

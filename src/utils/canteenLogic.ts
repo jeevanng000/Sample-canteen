@@ -34,6 +34,8 @@ export interface MenuItem {
 
 export type RateLimitWindowMinutes = 30 | 60;
 
+export type PaymentVerificationStatus = 'pending_utr' | 'verified' | 'sandbox';
+
 export interface CanteenSettings {
   isOpen: boolean;
   openTime: string; // "08:00"
@@ -44,6 +46,14 @@ export interface CanteenSettings {
   testMode: boolean; // default true
   rateLimitWindowMinutes?: RateLimitWindowMinutes; // 30 (per 30 mins) or 60 (per hour), default 60
   maxOrdersPerWindow?: number; // customizable order cap per window, default 30
+  merchantName?: string;
+  merchantUpiId?: string;
+  merchantBranch?: string;
+  merchantGstin?: string;
+  merchantFssai?: string;
+  merchantPhone?: string;
+  liveUpiEnabled?: boolean;
+  requireUtrOnLiveUpi?: boolean;
 }
 
 export interface SlotInfo {
@@ -88,6 +98,10 @@ export interface CanteenOrder {
   status: OrderStatus;
   paymentMode: 'test' | 'cashfree' | 'saptienpay';
   paymentId: string;
+  upiUtr?: string;
+  paymentVerificationStatus?: PaymentVerificationStatus;
+  paymentChannelLabel?: string;
+  merchantUpiId?: string;
   refundStatus: RefundStatus;
   refundId?: string;
   refundReason?: string;
@@ -1488,7 +1502,10 @@ export interface PhysicalGstTokenBill {
  *    issues the official GST Tax Invoice (SAC 996331, 5% GST split into 2.5% CGST + 2.5% SGST)
  *    with the bold Counter Collection Token (`#101`) and verification code for student collection.
  */
-export function generateGstTaxBill(order: CanteenOrder): PhysicalGstTokenBill {
+export function generateGstTaxBill(
+  order: CanteenOrder,
+  settings?: Partial<CanteenSettings>
+): PhysicalGstTokenBill {
   const isIssued =
     order.status === 'preparing' ||
     order.status === 'ready' ||
@@ -1552,20 +1569,30 @@ export function generateGstTaxBill(order: CanteenOrder): PhysicalGstTokenBill {
       ? `DINE-IN${order.tableNumber ? ` (TABLE ${order.tableNumber})` : ''}`
       : 'COUNTER TAKEAWAY';
 
+  const utrTag = order.upiUtr ? ` · UTR ${order.upiUtr}` : '';
+  const channelHasUtr = Boolean(order.upiUtr && order.paymentChannelLabel?.includes(order.upiUtr));
   const paymentModeLabel =
     order.paymentMode === 'saptienpay'
-      ? 'SAPTIENPAY GATEWAY (PAID)'
+      ? `${order.paymentChannelLabel || 'SAPTIENPAY UPI'}${channelHasUtr ? '' : utrTag}`
       : order.paymentMode === 'cashfree'
-        ? 'CASHFREE UPI / GATEWAY (PAID)'
-        : 'CAMPUS PRE-PAID WALLET / UPI (PAID)';
+        ? `CASHFREE UPI / GATEWAY${utrTag}`
+        : 'TEST MODE SANDBOX';
+
+  const canteenName =
+    (settings?.merchantName || '').trim() || 'SAPTIEN · SAPTHAGIRI NPS UNIVERSITY';
+  const canteenBranch =
+    (settings?.merchantBranch || '').trim() ||
+    'SAPTHAGIRI NPS UNIVERSITY Campus · Hesaraghatta Main Rd, Bengaluru';
+  const gstin = (settings?.merchantGstin || '').trim() || 'UNREGISTERED / EXEMPT';
+  const fssaiLicense = (settings?.merchantFssai || '').trim() || 'PENDING UPDATE';
 
   return {
     isIssued,
     lifecycleStageLabel,
-    canteenName: 'SAPTIEN · SAPTHAGIRI NPS UNIVERSITY',
-    canteenBranch: 'SAPTHAGIRI NPS UNIVERSITY Campus · Hesaraghatta Main Rd, Bengaluru',
-    gstin: '33AABCM2026C1Z8',
-    fssaiLicense: '12426002002026',
+    canteenName,
+    canteenBranch,
+    gstin,
+    fssaiLicense,
     sacCode: '996331',
     invoiceNumber,
     kotNumber,
@@ -1574,7 +1601,7 @@ export function generateGstTaxBill(order: CanteenOrder): PhysicalGstTokenBill {
     pickupVerificationCode,
     barcodeBars,
     orderId: order.id,
-    paymentId: order.paymentId,
+    paymentId: order.upiUtr ? `${order.paymentId} · UTR ${order.upiUtr}` : order.paymentId,
     paymentModeLabel,
     customerName: order.userName,
     studentStaffId: order.studentStaffId,

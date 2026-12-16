@@ -2,7 +2,9 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   Building2,
+  Check,
   CheckCircle2,
+  Copy,
   CreditCard,
   ExternalLink,
   Lock,
@@ -18,6 +20,7 @@ import {
   buildUpiDeepLink,
   formatCardNumberInput,
   formatExpiryInput,
+  validateUpiUtr,
   type SaptienPayMethod,
   type SaptienPaySessionPublic,
 } from '../utils/saptienPayLogic';
@@ -25,6 +28,7 @@ import { generateQrCodeMatrix } from '../utils/qrCode';
 
 interface SaptienPayCheckoutPanelProps {
   session: SaptienPaySessionPublic;
+  requireUtrOnLiveUpi?: boolean;
   onSuccess: (paidSession: SaptienPaySessionPublic) => void | Promise<void>;
   onCancel?: (cancelledSession?: SaptienPaySessionPublic) => void;
   showOpenStandaloneLink?: boolean;
@@ -32,12 +36,17 @@ interface SaptienPayCheckoutPanelProps {
 
 export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = ({
   session,
+  requireUtrOnLiveUpi = true,
   onSuccess,
   onCancel,
   showOpenStandaloneLink = false,
 }) => {
+  const isLiveMode = session.isTestMode === false;
+
   const [method, setMethod] = useState<SaptienPayMethod>('upi_qr');
   const [upiId, setUpiId] = useState('');
+  const [upiUtr, setUpiUtr] = useState('');
+  const [copiedVpa, setCopiedVpa] = useState(false);
   const [cardNumber, setCardNumber] = useState('');
   const [expiry, setExpiry] = useState('');
   const [cvv, setCvv] = useState('');
@@ -75,8 +84,29 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
   const mins = String(Math.floor(secondsLeft / 60)).padStart(2, '0');
   const secs = String(secondsLeft % 60).padStart(2, '0');
 
+  const needsUtr = isLiveMode && requireUtrOnLiveUpi && (method === 'upi_qr' || method === 'upi_id');
+
+  const handleCopyVpa = async () => {
+    try {
+      await navigator.clipboard?.writeText(session.merchantUpiId);
+    } catch {
+      // ignore clipboard errors
+    }
+    setCopiedVpa(true);
+    window.setTimeout(() => setCopiedVpa(false), 2000);
+  };
+
   const submitAuthorization = async (simulateOutcome: 'success' | 'decline') => {
     setErrorMsg(null);
+
+    if (simulateOutcome === 'success' && (needsUtr || upiUtr.trim())) {
+      const utrCheck = validateUpiUtr(upiUtr);
+      if (!utrCheck.valid) {
+        setErrorMsg(utrCheck.reason || 'Enter a valid 12-digit UPI UTR reference.');
+        return;
+      }
+    }
+
     setSubmitting(true);
     try {
       const res = await fetch(
@@ -87,6 +117,8 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
           body: JSON.stringify({
             method,
             upiId,
+            upiUtr: upiUtr.trim(),
+            requireUtr: requireUtrOnLiveUpi,
             cardNumber,
             expiry,
             cvv,
@@ -156,23 +188,31 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
     ];
 
   return (
-    <div className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-xl">
+    <div className="ios-glass-drawer overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-xl dark:border-slate-700/80 dark:bg-slate-900">
       {/* Branded SaptienPay Gateway Header */}
-      <div className="bg-slate-900 px-5 py-4 text-white">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="border-b border-white/10 bg-slate-900 px-5 py-4 text-white dark:bg-slate-950">
+        <div className="flex flex-wrap items-center justify-between gap-2 pr-8 sm:pr-0">
           <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-400 text-slate-950">
               <ShieldCheck className="h-5 w-5" />
             </div>
             <div>
-              <p className="font-display text-sm font-bold tracking-tight">SaptienPay Gateway</p>
+              <p className="font-display text-sm font-bold tracking-tight text-white">
+                SaptienPay Gateway
+              </p>
               <p className="text-[11px] text-slate-300">{session.merchantName}</p>
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/20 px-2 py-1 font-mono text-[10px] font-semibold text-emerald-300">
+            <span
+              className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 font-mono text-[10px] font-semibold ${
+                isLiveMode
+                  ? 'bg-emerald-500/20 text-emerald-300'
+                  : 'bg-amber-400/20 text-amber-300'
+              }`}
+            >
               <Lock className="h-3 w-3" />
-              HMAC-SHA256
+              {isLiveMode ? 'LIVE UPI' : 'SANDBOX · HMAC'}
             </span>
             <span className="rounded-lg bg-white/10 px-2 py-1 font-mono text-[11px] font-semibold tabular-nums text-amber-300">
               {mins}:{secs}
@@ -182,7 +222,7 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
 
         <div className="mt-4 flex flex-wrap items-end justify-between gap-2 border-t border-white/10 pt-3">
           <div>
-            <p className="text-[11px] text-slate-400">Payable Amount</p>
+            <p className="text-[11px] text-slate-300">Payable Amount</p>
             <p className="font-mono text-2xl font-extrabold tabular-nums text-white">
               ₹{session.amount}
             </p>
@@ -196,13 +236,13 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
 
       <div className="space-y-4 p-5">
         {showOpenStandaloneLink && (
-          <div className="flex items-center justify-between gap-2 rounded-2xl border border-sky-200 bg-sky-50 px-3.5 py-2 text-xs text-sky-900">
+          <div className="flex items-center justify-between gap-2 rounded-2xl border border-sky-200 bg-sky-50 px-3.5 py-2 text-xs text-sky-900 dark:border-sky-500/35 dark:bg-sky-900/30 dark:text-sky-200">
             <span>Hosted gateway session active</span>
             <a
               href={`/?portal=gateway&session=${encodeURIComponent(session.sessionId)}`}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 font-bold text-sky-700 underline"
+              className="inline-flex items-center gap-1 font-bold text-sky-700 underline dark:text-sky-300"
             >
               <span>Open in Gateway Tab</span>
               <ExternalLink className="h-3.5 w-3.5" />
@@ -225,9 +265,7 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
                   setErrorMsg(null);
                 }}
                 className={`flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-xl border px-1.5 py-1.5 text-[11px] font-semibold transition cursor-pointer ${
-                  active
-                    ? 'border-amber-400 bg-amber-50 text-amber-900 shadow-xs'
-                    : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                  active ? 'mac-pill-active' : 'mac-pill-inactive'
                 }`}
               >
                 <Icon className="h-4 w-4" />
@@ -239,14 +277,28 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
 
         {/* Payment Method Form Body */}
         {method === 'upi_qr' && (
-          <div className="flex flex-col items-center rounded-2xl border border-slate-200 bg-slate-50/70 p-4 text-center">
-            <p className="text-xs font-bold text-slate-900">
+          <div className="flex flex-col items-center rounded-2xl border border-slate-200 bg-slate-50/70 p-4 text-center dark:border-slate-700/80 dark:bg-slate-800/70">
+            <p className="text-xs font-bold text-slate-900 dark:text-slate-50">
               Scan with GPay, PhonePe, Paytm, or BHIM
             </p>
-            <p className="mt-0.5 font-mono text-[11px] text-slate-500">
-              VPA: {session.merchantUpiId}
-            </p>
-            <div className="mt-3 rounded-2xl border border-slate-200 bg-white p-2.5 shadow-xs">
+            <div className="mt-1 flex flex-wrap items-center justify-center gap-1.5">
+              <span
+                data-testid="checkout-merchant-vpa"
+                className="font-mono text-[11px] font-semibold text-slate-700 dark:text-slate-200"
+              >
+                Paying to: {session.merchantUpiId}
+              </span>
+              <button
+                type="button"
+                onClick={handleCopyVpa}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-0.5 font-mono text-[10px] font-bold text-slate-700 hover:bg-slate-100 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200 cursor-pointer"
+              >
+                {copiedVpa ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
+                <span>{copiedVpa ? 'Copied' : 'Copy'}</span>
+              </button>
+            </div>
+
+            <div className="qr-paper-card mt-3 rounded-2xl border border-slate-200 bg-white p-2.5 shadow-xs">
               <svg
                 role="img"
                 aria-label={`UPI payment QR code for ₹${session.amount}`}
@@ -271,15 +323,54 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
                 )}
               </svg>
             </div>
-            <p className="mt-2.5 text-[11px] text-slate-500">
-              After scanning or tapping below, SaptienPay verifies capture via HMAC signature.
-            </p>
+
+            <a
+              href={upiUri}
+              data-testid="checkout-upi-app-link"
+              className="mt-3 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white shadow-xs hover:bg-emerald-500"
+            >
+              <Smartphone className="h-4 w-4" />
+              <span>Open in UPI App (GPay / PhonePe / Paytm)</span>
+            </a>
+
+            <div className="mt-3 w-full text-left">
+              <label
+                htmlFor="sp-upi-utr"
+                className="block text-[11px] font-bold text-slate-800 dark:text-slate-200"
+              >
+                {needsUtr
+                  ? '12-Digit UPI UTR / Transaction ID (Required after paying) *'
+                  : '12-Digit UPI UTR / Reference ID (Optional in Test Sandbox)'}
+              </label>
+              <input
+                id="sp-upi-utr"
+                data-testid="sp-upi-utr-input"
+                type="text"
+                inputMode="text"
+                maxLength={35}
+                value={upiUtr}
+                onChange={(e) => {
+                  setUpiUtr(e.target.value.toUpperCase());
+                  if (errorMsg) setErrorMsg(null);
+                }}
+                placeholder="e.g. 435189024612"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 font-mono text-sm text-slate-900 outline-none focus:border-amber-500 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
+              />
+              <p className="mt-1 text-[10px] text-slate-500 dark:text-slate-400">
+                {needsUtr
+                  ? 'After paying in GPay/PhonePe/Paytm, copy the 12-digit UPI Ref / UTR number here so kitchen can verify your order.'
+                  : 'Leave blank to test instantly in Sandbox mode, or enter a 12-digit UTR to test receipt tracking.'}
+              </p>
+            </div>
           </div>
         )}
 
         {method === 'upi_id' && (
-          <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
-            <label className="block text-xs font-semibold text-slate-700" htmlFor="sp-upi-id">
+          <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-700/80 dark:bg-slate-800/70">
+            <p className="font-mono text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+              Merchant Receiving VPA: <span className="text-slate-900 dark:text-slate-100">{session.merchantUpiId}</span>
+            </p>
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200" htmlFor="sp-upi-id">
               Enter your UPI ID
             </label>
             <input
@@ -288,37 +379,71 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
               value={upiId}
               onChange={(e) => setUpiId(e.target.value)}
               placeholder="student.name@okicici"
-              className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 font-mono text-sm text-slate-900 outline-none focus:border-amber-500"
+              className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 font-mono text-sm text-slate-900 outline-none focus:border-amber-500 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
             />
-            <div className="flex flex-wrap gap-1.5">
-              {['ananya@okicici', 'rohan@ybl', 'campus@oksbi'].map((sample) => (
-                <button
-                  key={sample}
-                  type="button"
-                  onClick={() => setUpiId(sample)}
-                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-mono text-[11px] font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
-                >
-                  {sample}
-                </button>
-              ))}
+            {!isLiveMode && (
+              <div className="flex flex-wrap gap-1.5">
+                {['ananya@okicici', 'rohan@ybl', 'campus@oksbi'].map((sample) => (
+                  <button
+                    key={sample}
+                    type="button"
+                    onClick={() => setUpiId(sample)}
+                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-mono text-[11px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200 cursor-pointer"
+                  >
+                    {sample}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div>
+              <label
+                htmlFor="sp-upi-id-utr"
+                className="block text-[11px] font-bold text-slate-800 dark:text-slate-200"
+              >
+                {needsUtr
+                  ? '12-Digit UPI UTR / Transaction ID *'
+                  : '12-Digit UPI UTR / Reference (Optional)'}
+              </label>
+              <input
+                id="sp-upi-id-utr"
+                type="text"
+                maxLength={35}
+                value={upiUtr}
+                onChange={(e) => {
+                  setUpiUtr(e.target.value.toUpperCase());
+                  if (errorMsg) setErrorMsg(null);
+                }}
+                placeholder="e.g. 435189024612"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 font-mono text-sm text-slate-900 outline-none focus:border-amber-500 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
+              />
             </div>
           </div>
         )}
 
         {method === 'card' && (
-          <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
+          <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-700/80 dark:bg-slate-800/70">
+            {isLiveMode && (
+              <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-900 dark:border-amber-500/40 dark:bg-amber-900/30 dark:text-amber-200">
+                Real-money settlement runs via UPI QR / UPI App above unless external card processor keys are enabled on the server.
+              </p>
+            )}
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-bold text-slate-800">Debit / Credit Card</span>
-              <button
-                type="button"
-                onClick={fillDemoCard}
-                className="rounded-lg bg-amber-100 px-2.5 py-1 text-[11px] font-bold text-amber-900 hover:bg-amber-200 cursor-pointer"
-              >
-                Fill Demo Test Card
-              </button>
+              <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                Debit / Credit Card
+              </span>
+              {!isLiveMode && (
+                <button
+                  type="button"
+                  onClick={fillDemoCard}
+                  className="rounded-lg bg-amber-100 px-2.5 py-1 text-[11px] font-bold text-amber-900 hover:bg-amber-200 dark:bg-amber-500/20 dark:text-amber-200 cursor-pointer"
+                >
+                  Fill Demo Test Card
+                </button>
+              )}
             </div>
             <div>
-              <label className="block text-[11px] font-semibold text-slate-600" htmlFor="sp-card-num">
+              <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300" htmlFor="sp-card-num">
                 Card Number
               </label>
               <input
@@ -328,12 +453,12 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
                 value={cardNumber}
                 onChange={(e) => setCardNumber(formatCardNumberInput(e.target.value))}
                 placeholder="4111 1111 1111 1111"
-                className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 font-mono text-sm text-slate-900 outline-none focus:border-amber-500"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 font-mono text-sm text-slate-900 outline-none focus:border-amber-500 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
               />
             </div>
             <div className="grid grid-cols-2 gap-2.5">
               <div>
-                <label className="block text-[11px] font-semibold text-slate-600" htmlFor="sp-card-exp">
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300" htmlFor="sp-card-exp">
                   Expiry (MM/YY)
                 </label>
                 <input
@@ -343,11 +468,11 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
                   value={expiry}
                   onChange={(e) => setExpiry(formatExpiryInput(e.target.value))}
                   placeholder="12/29"
-                  className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 font-mono text-sm text-slate-900 outline-none focus:border-amber-500"
+                  className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 font-mono text-sm text-slate-900 outline-none focus:border-amber-500 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
                 />
               </div>
               <div>
-                <label className="block text-[11px] font-semibold text-slate-600" htmlFor="sp-card-cvv">
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300" htmlFor="sp-card-cvv">
                   CVV
                 </label>
                 <input
@@ -358,12 +483,12 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
                   value={cvv}
                   onChange={(e) => setCvv(e.target.value.replace(/\D/g, '').slice(0, 4))}
                   placeholder="734"
-                  className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 font-mono text-sm text-slate-900 outline-none focus:border-amber-500"
+                  className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 font-mono text-sm text-slate-900 outline-none focus:border-amber-500 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
                 />
               </div>
             </div>
             <div>
-              <label className="block text-[11px] font-semibold text-slate-600" htmlFor="sp-card-name">
+              <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300" htmlFor="sp-card-name">
                 Cardholder Name
               </label>
               <input
@@ -372,22 +497,22 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
                 value={holderName}
                 onChange={(e) => setHolderName(e.target.value)}
                 placeholder="Ananya Krishnan"
-                className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 outline-none focus:border-amber-500"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 outline-none focus:border-amber-500 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
               />
             </div>
           </div>
         )}
 
         {method === 'netbanking' && (
-          <div className="space-y-2.5 rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
-            <label className="block text-xs font-semibold text-slate-700" htmlFor="sp-bank">
+          <div className="space-y-2.5 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-700/80 dark:bg-slate-800/70">
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200" htmlFor="sp-bank">
               Choose Bank
             </label>
             <select
               id="sp-bank"
               value={bankCode}
               onChange={(e) => setBankCode(e.target.value)}
-              className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-900"
+              className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-900 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
             >
               {BANK_OPTIONS.map((bank) => (
                 <option key={bank.code} value={bank.code}>
@@ -399,16 +524,18 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
         )}
 
         {method === 'wallet' && (
-          <div className="space-y-2 rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
-            <p className="text-xs font-semibold text-slate-700">Select Campus or UPI Wallet</p>
+          <div className="space-y-2 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-700/80 dark:bg-slate-800/70">
+            <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+              Select Campus or UPI Wallet
+            </p>
             <div className="space-y-2">
               {WALLET_OPTIONS.map((wallet) => (
                 <label
                   key={wallet.code}
                   className={`flex min-h-[44px] cursor-pointer items-center justify-between rounded-xl border px-3.5 py-2 text-xs font-semibold ${
                     walletCode === wallet.code
-                      ? 'border-amber-400 bg-amber-50 text-amber-950'
-                      : 'border-slate-200 bg-white text-slate-700'
+                      ? 'border-amber-400 bg-amber-50 text-amber-950 dark:border-amber-400/60 dark:bg-amber-500/20 dark:text-amber-100'
+                      : 'border-slate-200 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200'
                   }`}
                 >
                   <span>{wallet.name}</span>
@@ -427,7 +554,7 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
         {errorMsg && (
           <div
             role="alert"
-            className="flex items-start gap-2 rounded-2xl border border-red-200 bg-red-50 p-3 text-xs font-semibold text-red-800"
+            className="flex items-start gap-2 rounded-2xl border border-red-200 bg-red-50 p-3 text-xs font-semibold text-red-800 dark:border-red-500/40 dark:bg-red-900/30 dark:text-red-200"
           >
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
             <span>{errorMsg}</span>
@@ -438,6 +565,7 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
           <button
             type="button"
             disabled={submitting || secondsLeft === 0}
+            data-testid="sp-confirm-pay-btn"
             onClick={() => void submitAuthorization('success')}
             className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-5 py-3 text-sm font-extrabold text-white shadow-md transition hover:bg-emerald-500 disabled:opacity-50 cursor-pointer"
           >
@@ -445,29 +573,42 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
             <span>
               {submitting
                 ? 'Authorizing with SaptienPay...'
-                : `Authorize & Pay ₹${session.amount}`}
+                : needsUtr
+                  ? `Confirm UPI Payment (₹${session.amount})`
+                  : `Authorize & Pay ₹${session.amount}`}
             </span>
           </button>
 
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              disabled={submitting}
-              onClick={() => void submitAuthorization('decline')}
-              className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-red-700 hover:bg-red-100 disabled:opacity-50 cursor-pointer"
-            >
-              <XCircle className="h-3.5 w-3.5" />
-              <span>Simulate Decline</span>
-            </button>
+          {!isLiveMode ? (
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => void submitAuthorization('decline')}
+                className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-red-700 hover:bg-red-100 dark:border-red-500/40 dark:bg-red-900/30 dark:text-red-200 disabled:opacity-50 cursor-pointer"
+              >
+                <XCircle className="h-3.5 w-3.5" />
+                <span>Simulate Decline</span>
+              </button>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => void handleCancel()}
+                className="flex min-h-[40px] items-center justify-center rounded-xl border border-slate-200 bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 disabled:opacity-50 cursor-pointer"
+              >
+                Cancel &amp; Return
+              </button>
+            </div>
+          ) : (
             <button
               type="button"
               disabled={submitting}
               onClick={() => void handleCancel()}
-              className="flex min-h-[40px] items-center justify-center rounded-xl border border-slate-200 bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-200 disabled:opacity-50 cursor-pointer"
+              className="flex min-h-[40px] w-full items-center justify-center rounded-xl border border-slate-200 bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 disabled:opacity-50 cursor-pointer"
             >
               Cancel &amp; Return
             </button>
-          </div>
+          )}
         </div>
       </div>
     </div>

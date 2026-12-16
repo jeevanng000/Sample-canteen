@@ -85,14 +85,14 @@ export const ClassroomQrModal: React.FC<ClassroomQrModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-md"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 lg:backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
       aria-label="Classroom Student-Only QR Code"
       onClick={onClose}
     >
       <div
-        className="ios-glass-drawer animate-drawer-up w-full max-w-lg overflow-hidden rounded-3xl p-5 sm:p-6"
+        className="ios-glass-drawer animate-drawer-up flex max-h-[90dvh] w-full max-w-lg flex-col overflow-y-auto rounded-3xl p-5 sm:p-6"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Modal Header */}
@@ -103,7 +103,7 @@ export const ClassroomQrModal: React.FC<ClassroomQrModalProps> = ({
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-emerald-800 border border-emerald-500/30">
+                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300">
                   <Lock className="h-2.5 w-2.5" />
                   Student Website Only
                 </span>
@@ -118,7 +118,7 @@ export const ClassroomQrModal: React.FC<ClassroomQrModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close Classroom QR Code modal"
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-600 hover:bg-slate-200 cursor-pointer"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
           >
             <X className="h-5 w-5" />
           </button>
@@ -137,7 +137,7 @@ export const ClassroomQrModal: React.FC<ClassroomQrModalProps> = ({
 
           {/* Crisp SVG QR Code with 4-Module Quiet Zone (Always Pure White Card for Phone Cameras) */}
           <div
-            className="mt-4 rounded-2xl border-2 border-slate-900 bg-white p-3 shadow-md"
+            className="qr-paper-card mt-4 rounded-2xl border-2 border-slate-900 bg-white p-3 shadow-md"
             style={{ backgroundColor: '#ffffff' }}
           >
             <svg

@@ -5,6 +5,7 @@ import { SaptienPayCheckoutPanel } from './SaptienPayCheckoutPanel';
 
 export const SaptienPayCheckoutModal: React.FC = () => {
   const {
+    settings,
     pendingGatewaySession,
     completePendingGatewaySession,
     cancelPendingGatewaySession,
@@ -14,23 +15,24 @@ export const SaptienPayCheckoutModal: React.FC = () => {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-md"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-3 sm:p-4 lg:backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
       aria-label="SaptienPay Payment Gateway Checkout"
     >
-      <div className="relative w-full max-w-md animate-drawer-up">
+      <div className="relative max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-3xl animate-drawer-up">
         <button
           type="button"
           onClick={() => cancelPendingGatewaySession()}
           aria-label="Close SaptienPay checkout"
-          className="absolute -top-3 -right-3 z-10 flex h-9 w-9 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-700 shadow-md hover:bg-slate-100 cursor-pointer"
+          className="absolute top-3 right-3 z-20 flex h-9 w-9 items-center justify-center rounded-full border border-white/20 bg-slate-800/90 text-slate-200 shadow-md hover:bg-slate-700 cursor-pointer"
         >
           <X className="h-4 w-4" />
         </button>
 
         <SaptienPayCheckoutPanel
           session={pendingGatewaySession}
+          requireUtrOnLiveUpi={settings.requireUtrOnLiveUpi !== false}
           showOpenStandaloneLink
           onSuccess={(paidSession) => completePendingGatewaySession(paidSession)}
           onCancel={() => cancelPendingGatewaySession()}
