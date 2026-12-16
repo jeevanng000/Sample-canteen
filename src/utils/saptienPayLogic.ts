@@ -49,8 +49,83 @@ export interface CardValidationResult {
   reason?: string;
 }
 
-export const SAPTIEN_MERCHANT_UPI_ID = 'saptien.canteen@okaxis';
-export const SAPTIEN_MERCHANT_NAME = 'SAPTHAGIRI NPS UNIVERSITY Canteen';
+export const SANDBOX_PLACEHOLDER_UPI_ID = 'saptien.canteen@okaxis';
+export const SAPTIEN_MERCHANT_UPI_ID = SANDBOX_PLACEHOLDER_UPI_ID;
+export const SAPTIEN_MERCHANT_NAME = 'Saptien - Sapthagiri NPS University Canteen';
+
+export const KNOWN_NPCI_UPI_HANDLES = new Set([
+  // Google Pay
+  'okicici',
+  'okaxis',
+  'okhdfcbank',
+  'oksbi',
+  // PhonePe
+  'ybl',
+  'ibl',
+  'axl',
+  // Paytm
+  'paytm',
+  'ptsbi',
+  'pthdfc',
+  'ptaxis',
+  'ptyes',
+  // BHIM / Amazon / WhatsApp / CRED / Super.money / FamPay / Banks
+  'upi',
+  'apl',
+  'yapl',
+  'rapl',
+  'axisb',
+  'axisbank',
+  'icici',
+  'hdfcbank',
+  'sbi',
+  'kotak',
+  'indus',
+  'federal',
+  'barodampay',
+  'pingpay',
+  'waaxis',
+  'wahdfcbank',
+  'waicici',
+  'wasbi',
+  'naviaxis',
+  'fam',
+  'fampay',
+  'superyes',
+  'sliceaxis',
+  'jupiteraxis',
+  'abfspay',
+  'allbank',
+  'boi',
+  'cnrb',
+  'dbs',
+  'dlb',
+  'equitas',
+  'hsbc',
+  'idbi',
+  'idfc',
+  'indianbank',
+  'jkb',
+  'kbl',
+  'kvb',
+  'mahb',
+  'payzapp',
+  'pnb',
+  'rbl',
+  'sib',
+  'ubi',
+  'unionbankofindia',
+  'yesbank',
+  'yesbankltd',
+  'yespay',
+  'sbipay',
+  'freecharge',
+  'airtel',
+  'airtelpaymentsbank',
+  'jio',
+  'postbank',
+  'fkaxis',
+]);
 
 export const BANK_OPTIONS = [
   { code: 'SBI', name: 'State Bank of India' },
@@ -67,41 +142,161 @@ export const WALLET_OPTIONS = [
   { code: 'GPAY_LITE', name: 'UPI Lite / Campus Pass' },
 ] as const;
 
+/**
+ * Normalizes payee names and notes to strict printable ASCII so UPI apps like
+ * Paytm/GPay never display raw UTF-8 percent-hex bytes such as "C2 B7" for "·".
+ */
+export function sanitizeUpiAscii(raw: string, maxLen = 48): string {
+  const cleaned = String(raw || '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[\u00B7\u2022\u2013\u2014|]/g, ' - ')
+    .replace(/[^A-Za-z0-9 .,\-/&()]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s-]+|[\s-]+$/g, '');
+  return cleaned.slice(0, maxLen).trim();
+}
+
+/**
+ * NPCI/Paytm intent parsers expect transaction reference `tr` to contain only
+ * alphanumeric characters (no underscores or spaces).
+ */
+export function sanitizeUpiTr(orderId: string): string {
+  const alphaNum = String(orderId || '')
+    .replace(/[^A-Za-z0-9]/g, '')
+    .slice(0, 35);
+  return alphaNum || 'SAPTIENORDER';
+}
+
+export function isPlaceholderUpiId(upiId: string): boolean {
+  const normalized = String(upiId || '').trim().toLowerCase();
+  if (!normalized) return false;
+  if (normalized === SANDBOX_PLACEHOLDER_UPI_ID) return true;
+  if (normalized.endsWith('@example') || normalized.endsWith('@test')) return true;
+  return /^(test|demo|sample|example|yourname|yourshop|dummy|fake|placeholder)@/i.test(normalized);
+}
+
+export interface UpiVpaInspection {
+  valid: boolean;
+  normalized: string;
+  username: string;
+  handle: string;
+  isPlaceholder: boolean;
+  handleRecognized: boolean;
+  advisory: string;
+  reason?: string;
+}
+
+export function inspectUpiVpa(
+  upiId: string,
+  options?: { allowPlaceholder?: boolean }
+): UpiVpaInspection {
+  const normalized = String(upiId || '').trim().toLowerCase();
+  const [username = '', handle = ''] = normalized.split('@');
+
+  if (!normalized) {
+    return {
+      valid: false,
+      normalized,
+      username,
+      handle,
+      isPlaceholder: false,
+      handleRecognized: false,
+      advisory: '',
+      reason: 'Enter your real UPI ID (e.g. yourshop@okicici or 9876543210@ptsbi).',
+    };
+  }
+
+  if (
+    !/^[a-z0-9][a-z0-9._-]{0,62}[a-z0-9]@[a-z0-9]{2,32}$/.test(normalized) ||
+    normalized.includes('..') ||
+    (normalized.match(/@/g) || []).length !== 1
+  ) {
+    return {
+      valid: false,
+      normalized,
+      username,
+      handle,
+      isPlaceholder: false,
+      handleRecognized: false,
+      advisory: '',
+      reason: 'UPI ID must look like username@bankhandle (e.g. yourname@okicici, 9876543210@ybl).',
+    };
+  }
+
+  const placeholder = isPlaceholderUpiId(normalized);
+  if (placeholder && !options?.allowPlaceholder) {
+    return {
+      valid: false,
+      normalized,
+      username,
+      handle,
+      isPlaceholder: true,
+      handleRecognized: KNOWN_NPCI_UPI_HANDLES.has(handle),
+      advisory: '',
+      reason:
+        'Demo placeholder UPI ID detected. Replace it with your real GPay, PhonePe, Paytm, or bank merchant UPI ID.',
+    };
+  }
+
+  const handleRecognized = KNOWN_NPCI_UPI_HANDLES.has(handle);
+  const advisory = handleRecognized
+    ? `Valid format on NPCI handle @${handle}. Note: personal UPI IDs work best via QR scan or typing the VPA inside GPay/PhonePe/Paytm; Business/Merchant UPI IDs also support 1-tap app redirects.`
+    : `Syntax is valid, though @${handle} is not in the common PSP handle list. Double-check spelling and test ₹1–₹10 by scanning the QR before activating Live mode.`;
+
+  return {
+    valid: true,
+    normalized,
+    username,
+    handle,
+    isPlaceholder: placeholder,
+    handleRecognized,
+    advisory,
+  };
+}
+
 export function buildUpiDeepLink(params: {
   orderId: string;
   amount: number;
   merchantUpiId?: string;
   merchantName?: string;
   note?: string;
+  allowSandboxPlaceholder?: boolean;
 }): string {
-  const pa = (params.merchantUpiId || '').trim() || SAPTIEN_MERCHANT_UPI_ID;
-  const pn = (params.merchantName || '').trim() || SAPTIEN_MERCHANT_NAME;
+  const allowPlaceholder = Boolean(params.allowSandboxPlaceholder);
+  const candidateVpa =
+    (params.merchantUpiId || '').trim() || (allowPlaceholder ? SAPTIEN_MERCHANT_UPI_ID : '');
+  const vpaCheck = validateUpiId(candidateVpa, { allowPlaceholder });
+  if (!vpaCheck.valid) {
+    return '';
+  }
+
+  const pa = vpaCheck.normalized;
+  const pn = sanitizeUpiAscii(params.merchantName || SAPTIEN_MERCHANT_NAME, 40) || 'Saptien Canteen';
+  const tr = sanitizeUpiTr(params.orderId);
+  const tn = sanitizeUpiAscii(params.note || `Order ${tr}`, 48) || `Order ${tr}`;
   const am = Math.max(1, Number(params.amount || 0)).toFixed(2);
-  const tn = params.note || `Saptien Order ${params.orderId}`;
-  const query = new URLSearchParams({
-    pa,
-    pn,
-    tr: params.orderId,
-    tn,
-    am,
-    cu: 'INR',
-  });
-  return `upi://pay?${query.toString()}`;
+
+  return (
+    `upi://pay?pa=${encodeURIComponent(pa)}` +
+    `&pn=${encodeURIComponent(pn)}` +
+    `&tr=${encodeURIComponent(tr)}` +
+    `&tn=${encodeURIComponent(tn)}` +
+    `&am=${encodeURIComponent(am)}` +
+    `&cu=INR`
+  );
 }
 
-export function validateUpiId(upiId: string): { valid: boolean; normalized: string; reason?: string } {
-  const normalized = upiId.trim().toLowerCase();
-  if (!normalized) {
-    return { valid: false, normalized, reason: 'Enter a UPI ID (e.g. yourname@okicici).' };
-  }
-  if (!/^[a-z0-9._-]{2,64}@[a-z0-9]{2,32}$/.test(normalized)) {
-    return {
-      valid: false,
-      normalized,
-      reason: 'UPI ID must look like username@bankhandle (e.g. yourname@okicici).',
-    };
-  }
-  return { valid: true, normalized };
+export function validateUpiId(
+  upiId: string,
+  options?: { allowPlaceholder?: boolean }
+): { valid: boolean; normalized: string; reason?: string } {
+  const inspected = inspectUpiVpa(upiId, options);
+  return {
+    valid: inspected.valid,
+    normalized: inspected.normalized,
+    ...(inspected.reason ? { reason: inspected.reason } : {}),
+  };
 }
 
 export function validateIfscCode(rawIfsc: string): { valid: boolean; normalized: string; reason?: string } {

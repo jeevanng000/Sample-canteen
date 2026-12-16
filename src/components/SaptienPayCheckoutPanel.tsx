@@ -14,12 +14,15 @@ import {
   Wallet,
   XCircle,
 } from 'lucide-react';
+import { authorizedFetch } from '../utils/apiClient';
 import {
   BANK_OPTIONS,
   WALLET_OPTIONS,
   buildUpiDeepLink,
   formatCardNumberInput,
   formatExpiryInput,
+  sanitizeUpiAscii,
+  validateUpiId,
   validateUpiUtr,
   type SaptienPayMethod,
   type SaptienPaySessionPublic,
@@ -66,29 +69,44 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
     return () => window.clearInterval(timer);
   }, [session.expiresAtMs]);
 
-  const upiUri = useMemo(
-    () =>
-      buildUpiDeepLink({
-        orderId: session.orderId,
-        amount: session.amount,
-        merchantUpiId: session.merchantUpiId,
-        merchantName: session.merchantName,
-      }),
-    [session.orderId, session.amount, session.merchantUpiId, session.merchantName]
+  useEffect(() => {
+    if (isLiveMode && method !== 'upi_qr' && method !== 'upi_id') {
+      setMethod('upi_qr');
+    }
+  }, [isLiveMode, method]);
+
+  const merchantVpaCheck = useMemo(
+    () => validateUpiId(session.merchantUpiId || '', { allowPlaceholder: false }),
+    [session.merchantUpiId]
   );
 
-  const qrMatrix = useMemo(() => generateQrCodeMatrix(upiUri), [upiUri]);
+  const upiUri = useMemo(
+    () =>
+      merchantVpaCheck.valid
+        ? buildUpiDeepLink({
+            orderId: session.orderId,
+            amount: session.amount,
+            merchantUpiId: merchantVpaCheck.normalized,
+            merchantName: sanitizeUpiAscii(session.merchantName, 40),
+          })
+        : '',
+    [merchantVpaCheck.valid, merchantVpaCheck.normalized, session.orderId, session.amount, session.merchantName]
+  );
+
+  const qrMatrix = useMemo(() => (upiUri ? generateQrCodeMatrix(upiUri) : []), [upiUri]);
   const quietZone = 3;
-  const qrViewBox = qrMatrix.length + quietZone * 2;
+  const qrViewBox = qrMatrix.length > 0 ? qrMatrix.length + quietZone * 2 : 0;
 
   const mins = String(Math.floor(secondsLeft / 60)).padStart(2, '0');
   const secs = String(secondsLeft % 60).padStart(2, '0');
 
-  const needsUtr = isLiveMode && requireUtrOnLiveUpi && (method === 'upi_qr' || method === 'upi_id');
+  const needsUtr =
+    isLiveMode && (requireUtrOnLiveUpi || true) && (method === 'upi_qr' || method === 'upi_id');
 
   const handleCopyVpa = async () => {
+    if (!merchantVpaCheck.valid) return;
     try {
-      await navigator.clipboard?.writeText(session.merchantUpiId);
+      await navigator.clipboard?.writeText(merchantVpaCheck.normalized);
     } catch {
       // ignore clipboard errors
     }
@@ -98,6 +116,14 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
 
   const submitAuthorization = async (simulateOutcome: 'success' | 'decline') => {
     setErrorMsg(null);
+
+    if (isLiveMode && !merchantVpaCheck.valid) {
+      setErrorMsg(
+        merchantVpaCheck.reason ||
+          'Merchant has not verified a real receiving UPI ID yet. Ask Canteen Admin to configure it.'
+      );
+      return;
+    }
 
     if (simulateOutcome === 'success' && (needsUtr || upiUtr.trim())) {
       const utrCheck = validateUpiUtr(upiUtr);
@@ -109,7 +135,7 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
 
     setSubmitting(true);
     try {
-      const res = await fetch(
+      const res = await authorizedFetch(
         `/api/gateway/sessions/${encodeURIComponent(session.sessionId)}/authorize`,
         {
           method: 'POST',
@@ -118,7 +144,6 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
             method,
             upiId,
             upiUtr: upiUtr.trim(),
-            requireUtr: requireUtrOnLiveUpi,
             cardNumber,
             expiry,
             cvv,
@@ -153,7 +178,7 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
   const handleCancel = async () => {
     setSubmitting(true);
     try {
-      const res = await fetch(
+      const res = await authorizedFetch(
         `/api/gateway/sessions/${encodeURIComponent(session.sessionId)}/cancel`,
         {
           method: 'POST',
@@ -179,13 +204,18 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
   };
 
   const methodTabs: { id: SaptienPayMethod; label: string; Icon: React.FC<{ className?: string }> }[] =
-    [
-      { id: 'upi_qr', label: 'UPI QR', Icon: QrCode },
-      { id: 'upi_id', label: 'UPI ID', Icon: Smartphone },
-      { id: 'card', label: 'Card', Icon: CreditCard },
-      { id: 'netbanking', label: 'Bank', Icon: Building2 },
-      { id: 'wallet', label: 'Wallet', Icon: Wallet },
-    ];
+    isLiveMode
+      ? [
+          { id: 'upi_qr', label: 'UPI QR', Icon: QrCode },
+          { id: 'upi_id', label: 'UPI ID', Icon: Smartphone },
+        ]
+      : [
+          { id: 'upi_qr', label: 'UPI QR', Icon: QrCode },
+          { id: 'upi_id', label: 'UPI ID', Icon: Smartphone },
+          { id: 'card', label: 'Card', Icon: CreditCard },
+          { id: 'netbanking', label: 'Bank', Icon: Building2 },
+          { id: 'wallet', label: 'Wallet', Icon: Wallet },
+        ];
 
   return (
     <div className="ios-glass-drawer overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-xl dark:border-slate-700/80 dark:bg-slate-900">
@@ -200,7 +230,9 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
               <p className="font-display text-sm font-bold tracking-tight text-white">
                 SaptienPay Gateway
               </p>
-              <p className="text-[11px] text-slate-300">{session.merchantName}</p>
+              <p className="text-[11px] text-slate-300">
+                {sanitizeUpiAscii(session.merchantName, 40) || 'Saptien Canteen'}
+              </p>
             </div>
           </div>
           <div className="flex items-center gap-2">
@@ -251,7 +283,11 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
         )}
 
         {/* Payment Method Selector */}
-        <div role="tablist" aria-label="Payment methods" className="grid grid-cols-5 gap-1.5">
+        <div
+          role="tablist"
+          aria-label="Payment methods"
+          className={`grid gap-1.5 ${isLiveMode ? 'grid-cols-2' : 'grid-cols-5'}`}
+        >
           {methodTabs.map(({ id, label, Icon }) => {
             const active = method === id;
             return (
@@ -278,60 +314,85 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
         {/* Payment Method Form Body */}
         {method === 'upi_qr' && (
           <div className="flex flex-col items-center rounded-2xl border border-slate-200 bg-slate-50/70 p-4 text-center dark:border-slate-700/80 dark:bg-slate-800/70">
-            <p className="text-xs font-bold text-slate-900 dark:text-slate-50">
-              Scan with GPay, PhonePe, Paytm, or BHIM
-            </p>
-            <div className="mt-1 flex flex-wrap items-center justify-center gap-1.5">
-              <span
-                data-testid="checkout-merchant-vpa"
-                className="font-mono text-[11px] font-semibold text-slate-700 dark:text-slate-200"
-              >
-                Paying to: {session.merchantUpiId}
-              </span>
-              <button
-                type="button"
-                onClick={handleCopyVpa}
-                className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-0.5 font-mono text-[10px] font-bold text-slate-700 hover:bg-slate-100 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200 cursor-pointer"
-              >
-                {copiedVpa ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
-                <span>{copiedVpa ? 'Copied' : 'Copy'}</span>
-              </button>
-            </div>
+            {merchantVpaCheck.valid && upiUri && qrViewBox > 0 ? (
+              <>
+                <p className="text-xs font-bold text-slate-900 dark:text-slate-50">
+                  Scan with GPay, PhonePe, Paytm, or BHIM
+                </p>
+                <div className="mt-1 flex flex-wrap items-center justify-center gap-1.5">
+                  <span
+                    data-testid="checkout-merchant-vpa"
+                    className="font-mono text-[11px] font-semibold text-slate-700 dark:text-slate-200"
+                  >
+                    Paying to: {merchantVpaCheck.normalized}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleCopyVpa}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-0.5 font-mono text-[10px] font-bold text-slate-700 hover:bg-slate-100 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200 cursor-pointer"
+                  >
+                    {copiedVpa ? (
+                      <Check className="h-3 w-3 text-emerald-600" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                    <span>{copiedVpa ? 'Copied' : 'Copy UPI ID'}</span>
+                  </button>
+                </div>
 
-            <div className="qr-paper-card mt-3 rounded-2xl border border-slate-200 bg-white p-2.5 shadow-xs">
-              <svg
-                role="img"
-                aria-label={`UPI payment QR code for ₹${session.amount}`}
-                viewBox={`0 0 ${qrViewBox} ${qrViewBox}`}
-                className="h-36 w-36"
-                shapeRendering="crispEdges"
-              >
-                <rect width={qrViewBox} height={qrViewBox} fill="#ffffff" />
-                {qrMatrix.map((row, r) =>
-                  row.map((cell, c) =>
-                    cell ? (
-                      <rect
-                        key={`${r}-${c}`}
-                        x={c + quietZone}
-                        y={r + quietZone}
-                        width={1}
-                        height={1}
-                        fill="#0f172a"
-                      />
-                    ) : null
-                  )
-                )}
-              </svg>
-            </div>
+                <div className="qr-paper-card mt-3 rounded-2xl border border-slate-200 bg-white p-2.5 shadow-xs">
+                  <svg
+                    role="img"
+                    aria-label={`UPI payment QR code for ₹${session.amount}`}
+                    viewBox={`0 0 ${qrViewBox} ${qrViewBox}`}
+                    className="h-36 w-36"
+                    shapeRendering="crispEdges"
+                  >
+                    <rect width={qrViewBox} height={qrViewBox} fill="#ffffff" />
+                    {qrMatrix.map((row, r) =>
+                      row.map((cell, c) =>
+                        cell ? (
+                          <rect
+                            key={`${r}-${c}`}
+                            x={c + quietZone}
+                            y={r + quietZone}
+                            width={1}
+                            height={1}
+                            fill="#0f172a"
+                          />
+                        ) : null
+                      )
+                    )}
+                  </svg>
+                </div>
 
-            <a
-              href={upiUri}
-              data-testid="checkout-upi-app-link"
-              className="mt-3 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white shadow-xs hover:bg-emerald-500"
-            >
-              <Smartphone className="h-4 w-4" />
-              <span>Open in UPI App (GPay / PhonePe / Paytm)</span>
-            </a>
+                <a
+                  href={upiUri}
+                  data-testid="checkout-upi-app-link"
+                  className="mt-3 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white shadow-xs hover:bg-emerald-500"
+                >
+                  <Smartphone className="h-4 w-4" />
+                  <span>Open in UPI App (GPay / PhonePe / Paytm)</span>
+                </a>
+
+                <p className="mt-2 rounded-xl border border-slate-200 bg-white/80 px-2.5 py-1.5 text-[10px] leading-relaxed text-slate-600 dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-300">
+                  Paying a personal UPI ID from mobile browser? If a UPI app blocks direct redirects, scan this QR inside GPay/PhonePe/Paytm or tap <strong>Copy UPI ID</strong> and pay ₹{session.amount}.
+                </p>
+              </>
+            ) : (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-500/40 dark:bg-amber-950/50 dark:text-amber-200">
+                <p className="font-bold">
+                  {isLiveMode
+                    ? 'Merchant UPI ID Not Configured'
+                    : 'Sandbox Simulation Mode (No Real VPA Configured)'}
+                </p>
+                <p className="mt-1 text-[11px]">
+                  {isLiveMode
+                    ? 'Ask the Canteen Admin to save and verify a real receiving UPI ID in Merchant Setup before accepting Live payments.'
+                    : 'No real merchant UPI ID is saved yet. Configure a real UPI ID in Admin to enable real QR scanning, or click Authorize & Pay below to test the checkout flow.'}
+                </p>
+              </div>
+            )}
 
             <div className="mt-3 w-full text-left">
               <label
@@ -358,7 +419,7 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
               />
               <p className="mt-1 text-[10px] text-slate-500 dark:text-slate-400">
                 {needsUtr
-                  ? 'After paying in GPay/PhonePe/Paytm, copy the 12-digit UPI Ref / UTR number here so kitchen can verify your order.'
+                  ? 'After paying in GPay/PhonePe/Paytm, copy your unique 12-digit UPI Ref / UTR number here so kitchen can verify your order.'
                   : 'Leave blank to test instantly in Sandbox mode, or enter a 12-digit UTR to test receipt tracking.'}
               </p>
             </div>
@@ -368,7 +429,10 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
         {method === 'upi_id' && (
           <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-700/80 dark:bg-slate-800/70">
             <p className="font-mono text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-              Merchant Receiving VPA: <span className="text-slate-900 dark:text-slate-100">{session.merchantUpiId}</span>
+              Merchant Receiving VPA:{' '}
+              <span className="text-slate-900 dark:text-slate-100">
+                {merchantVpaCheck.valid ? merchantVpaCheck.normalized : 'Not configured'}
+              </span>
             </p>
             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200" htmlFor="sp-upi-id">
               Enter your UPI ID

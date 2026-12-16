@@ -10,7 +10,8 @@ import {
   Terminal,
 } from 'lucide-react';
 import { useCanteen } from '../services/canteenContext';
-import type { SaptienPaySessionPublic } from '../utils/saptienPayLogic';
+import { authorizedFetch } from '../utils/apiClient';
+import { validateUpiId, type SaptienPaySessionPublic } from '../utils/saptienPayLogic';
 import { SaptienPayCheckoutPanel } from './SaptienPayCheckoutPanel';
 
 interface LedgerResponse {
@@ -57,7 +58,7 @@ export const SaptienPayGatewayView: React.FC = () => {
       const qs = new URLSearchParams();
       if (settings.merchantName) qs.set('merchantName', settings.merchantName);
       if (settings.merchantUpiId) qs.set('merchantUpiId', settings.merchantUpiId);
-      const res = await fetch(`/api/gateway/ledger?${qs.toString()}`);
+      const res = await authorizedFetch(`/api/gateway/ledger?${qs.toString()}`);
       if (res.ok) {
         const data = (await res.json()) as LedgerResponse;
         setLedger(data);
@@ -71,7 +72,7 @@ export const SaptienPayGatewayView: React.FC = () => {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const res = await fetch(`/api/gateway/sessions/${encodeURIComponent(sessId)}`);
+      const res = await authorizedFetch(`/api/gateway/sessions/${encodeURIComponent(sessId)}`);
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.session) {
         setErrorMsg(data.error || 'Payment session not found or expired.');
@@ -109,7 +110,7 @@ export const SaptienPayGatewayView: React.FC = () => {
     try {
       const cleanOrderId =
         demoOrderRef.trim().replace(/[^A-Za-z0-9_-]/g, '_') || `demo_${Date.now()}`;
-      const res = await fetch('/api/gateway/sessions', {
+      const res = await authorizedFetch('/api/gateway/sessions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -138,6 +139,13 @@ export const SaptienPayGatewayView: React.FC = () => {
     }
   };
 
+  const validDisplayVpa = validateUpiId(
+    (ledger?.gateway.merchantUpiId && ledger.gateway.merchantUpiId !== 'NOT_CONFIGURED'
+      ? ledger.gateway.merchantUpiId
+      : settings.merchantUpiId) || '',
+    { allowPlaceholder: false }
+  );
+
   return (
     <div className="space-y-6 pb-16">
       {/* Top Gateway Identity Hero */}
@@ -158,9 +166,13 @@ export const SaptienPayGatewayView: React.FC = () => {
                 </span>
               </div>
               <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
-                Merchant: <strong>{ledger?.gateway.merchantName || settings.merchantName || 'SAPTHAGIRI NPS UNIVERSITY Canteen'}</strong> · Receiving VPA:{' '}
+                Merchant:{' '}
+                <strong>
+                  {ledger?.gateway.merchantName || settings.merchantName || 'Saptien - Sapthagiri NPS University'}
+                </strong>{' '}
+                · Receiving VPA:{' '}
                 <span className="font-mono font-bold text-slate-900 dark:text-slate-100">
-                  {ledger?.gateway.merchantUpiId || settings.merchantUpiId || 'Not configured'}
+                  {validDisplayVpa.valid ? validDisplayVpa.normalized : 'Not configured yet'}
                 </span>
               </p>
             </div>

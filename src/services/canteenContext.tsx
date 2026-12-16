@@ -28,7 +28,12 @@ import {
   type QueryDocumentSnapshot,
 } from 'firebase/firestore';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../firebase';
-import type { MerchantPayoutAccount, SaptienPaySessionPublic } from '../utils/saptienPayLogic';
+import { authorizedFetch } from '../utils/apiClient';
+import {
+  validateUpiId,
+  type MerchantPayoutAccount,
+  type SaptienPaySessionPublic,
+} from '../utils/saptienPayLogic';
 import { INITIAL_CANTEEN_SETTINGS, SEED_SOUTH_INDIAN_MENU } from '../data/seedMenu';
 import {
   BOOTSTRAPPED_ADMIN_EMAIL,
@@ -1947,7 +1952,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     customerName: string;
     customerPhone?: string;
   }): Promise<{ paymentId: string; gatewayMode: 'cashfree_api' | 'sandbox_test_ledger' }> => {
-    const createRes = await fetch('/api/cashfree/create-order', {
+    const createRes = await authorizedFetch('/api/cashfree/create-order', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1988,7 +1993,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
 
     // Never trust the browser's word: ask our server, which asks Cashfree.
-    const statusRes = await fetch('/api/cashfree/order-status', {
+    const statusRes = await authorizedFetch('/api/cashfree/order-status', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ orderId: params.orderId }),
@@ -2026,7 +2031,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     merchantUpiId?: string;
     isTestMode?: boolean;
   }> => {
-    const createRes = await fetch('/api/gateway/sessions', {
+    const createRes = await authorizedFetch('/api/gateway/sessions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -2053,13 +2058,14 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       setPendingGatewaySession(created.session as SaptienPaySessionPublic);
     });
 
-    // Never trust client callback alone: verify HMAC signature + PAID status with gateway server
-    const verifyRes = await fetch('/api/gateway/verify', {
+    // Never trust client callback alone: verify HMAC signature + PAID status + exact amount with gateway server
+    const verifyRes = await authorizedFetch('/api/gateway/verify', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         sessionId: paidSession.sessionId,
         orderId: params.orderId,
+        expectedAmount: params.amount,
       }),
     });
     const verified = await verifyRes.json().catch(() => ({}));
@@ -2132,7 +2138,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     // 1. Server-authoritative quiet-slot discount via /api/calculate-discount.
     let serverDiscount = targetSlot.discountAmount;
     try {
-      const discRes = await fetch('/api/calculate-discount', {
+      const discRes = await authorizedFetch('/api/calculate-discount', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -2186,6 +2192,16 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       : 'pending_utr';
     let paymentWasCaptured = false;
     const requestedChannel = paymentChannel || (settings.testMode ? 'test' : 'saptienpay');
+
+    if (!settings.testMode && requestedChannel === 'saptienpay') {
+      const liveMerchantVpa = validateUpiId(settings.merchantUpiId || '', { allowPlaceholder: false });
+      if (!liveMerchantVpa.valid) {
+        throw new Error(
+          liveMerchantVpa.reason ||
+            'Canteen Admin must configure and verify a real receiving UPI ID before accepting live payments.'
+        );
+      }
+    }
 
     if (requestedChannel === 'saptienpay') {
       const spAuth = await authorizeSaptienPayPayment({
@@ -2589,7 +2605,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       order.paymentId.startsWith('cf_pay_') ||
       order.paymentId.startsWith('local_');
     try {
-      const res = await fetch('/api/cashfree/refund', {
+      const res = await authorizedFetch('/api/cashfree/refund', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

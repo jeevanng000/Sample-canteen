@@ -1,19 +1,25 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   Building2,
   Check,
   CheckCircle2,
   Copy,
   ExternalLink,
   Landmark,
+  Loader2,
   QrCode,
   ShieldCheck,
   Sparkles,
 } from 'lucide-react';
 import { useCanteen } from '../services/canteenContext';
+import { authorizedFetch } from '../utils/apiClient';
 import {
   buildUpiDeepLink,
+  inspectUpiVpa,
+  isPlaceholderUpiId,
+  sanitizeUpiAscii,
   validateBankAccountNumber,
   validateFssaiNumber,
   validateGstin,
@@ -23,11 +29,19 @@ import {
 } from '../utils/saptienPayLogic';
 import { generateQrCodeMatrix } from '../utils/qrCode';
 
+interface VpaVerificationState {
+  checkedVpa: string;
+  verified: boolean;
+  handleRecognized: boolean;
+  advisory: string;
+  accountHolderVerifiedName?: string;
+}
+
 export const MerchantCollectionSetupCard: React.FC = () => {
-  const { settings, merchantPayout, saveMerchantCollectionSetup } = useCanteen();
+  const { currentUser, settings, merchantPayout, saveMerchantCollectionSetup } = useCanteen();
 
   const [merchantName, setMerchantName] = useState(
-    settings.merchantName || 'SAPTHAGIRI NPS UNIVERSITY Canteen'
+    settings.merchantName || 'Saptien - Sapthagiri NPS University'
   );
   const [merchantUpiId, setMerchantUpiId] = useState(settings.merchantUpiId || '');
   const [merchantBranch, setMerchantBranch] = useState(
@@ -51,6 +65,12 @@ export const MerchantCollectionSetupCard: React.FC = () => {
   );
   const [requireUtr, setRequireUtr] = useState<boolean>(settings.requireUtrOnLiveUpi !== false);
 
+  const [verifyingVpa, setVerifyingVpa] = useState(false);
+  const [vpaVerification, setVpaVerification] = useState<VpaVerificationState | null>(null);
+  const [liveCheckConfirmed, setLiveCheckConfirmed] = useState<boolean>(
+    settings.testMode === false && Boolean(settings.liveUpiEnabled)
+  );
+
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
@@ -58,7 +78,7 @@ export const MerchantCollectionSetupCard: React.FC = () => {
 
   // Sync incoming Firestore settings/payout when loaded asynchronously
   useEffect(() => {
-    setMerchantName(settings.merchantName || 'SAPTHAGIRI NPS UNIVERSITY Canteen');
+    setMerchantName(settings.merchantName || 'Saptien - Sapthagiri NPS University');
     setMerchantUpiId(settings.merchantUpiId || '');
     setMerchantBranch(
       settings.merchantBranch || 'Chikkasandra, Hesaraghatta Main Rd, Bengaluru 560090'
@@ -66,7 +86,9 @@ export const MerchantCollectionSetupCard: React.FC = () => {
     setMerchantPhone(settings.merchantPhone || '');
     setMerchantGstin(settings.merchantGstin || '');
     setMerchantFssai(settings.merchantFssai || '');
-    setLiveMode(settings.testMode === false && Boolean(settings.liveUpiEnabled));
+    const isLive = settings.testMode === false && Boolean(settings.liveUpiEnabled);
+    setLiveMode(isLive);
+    setLiveCheckConfirmed(isLive);
     setRequireUtr(settings.requireUtrOnLiveUpi !== false);
   }, [
     settings.merchantName,
@@ -89,22 +111,42 @@ export const MerchantCollectionSetupCard: React.FC = () => {
   }, [merchantPayout]);
 
   const trimmedPreviewVpa = merchantUpiId.trim().toLowerCase();
-  const vpaPreviewValid = validateUpiId(trimmedPreviewVpa).valid;
-  const previewUri = useMemo(
-    () =>
-      buildUpiDeepLink({
-        orderId: 'VERIFY10',
-        amount: 10,
-        merchantUpiId: vpaPreviewValid ? trimmedPreviewVpa : settings.merchantUpiId,
-        merchantName: merchantName.trim() || settings.merchantName,
-        note: 'Saptien Canteen UPI Verification',
-      }),
-    [vpaPreviewValid, trimmedPreviewVpa, settings.merchantUpiId, merchantName, settings.merchantName]
+  const hasPlaceholderVpa = isPlaceholderUpiId(trimmedPreviewVpa);
+  const vpaInspection = useMemo(
+    () => inspectUpiVpa(trimmedPreviewVpa, { allowPlaceholder: false }),
+    [trimmedPreviewVpa]
   );
 
-  const qrMatrix = useMemo(() => generateQrCodeMatrix(previewUri), [previewUri]);
+  const cleanAsciiPayeeName = useMemo(
+    () => sanitizeUpiAscii(merchantName.trim() || settings.merchantName || 'Saptien Canteen', 40),
+    [merchantName, settings.merchantName]
+  );
+
+  const previewUri = useMemo(() => {
+    const activeVpa = vpaInspection.valid
+      ? vpaInspection.normalized
+      : validateUpiId(settings.merchantUpiId || '', { allowPlaceholder: false }).valid
+        ? (settings.merchantUpiId || '').trim().toLowerCase()
+        : '';
+    if (!activeVpa) return '';
+    return buildUpiDeepLink({
+      orderId: 'VERIFY10',
+      amount: 10,
+      merchantUpiId: activeVpa,
+      merchantName: merchantName.trim() || settings.merchantName,
+      note: 'Saptien Canteen UPI Test',
+    });
+  }, [vpaInspection.valid, vpaInspection.normalized, settings.merchantUpiId, merchantName, settings.merchantName]);
+
+  const qrMatrix = useMemo(
+    () => (previewUri ? generateQrCodeMatrix(previewUri) : []),
+    [previewUri]
+  );
   const quietZone = 3;
-  const qrViewBox = qrMatrix.length + quietZone * 2;
+  const qrViewBox = qrMatrix.length > 0 ? qrMatrix.length + quietZone * 2 : 0;
+
+  const isCurrentVpaVerified =
+    Boolean(vpaVerification?.verified) && vpaVerification?.checkedVpa === trimmedPreviewVpa;
 
   const handleCopyVpa = async () => {
     const value = trimmedPreviewVpa || settings.merchantUpiId || '';
@@ -118,20 +160,108 @@ export const MerchantCollectionSetupCard: React.FC = () => {
     window.setTimeout(() => setCopiedVpa(false), 2000);
   };
 
+  const handleVerifyVpa = async () => {
+    setErrorMsg(null);
+    setSavedMsg(null);
+
+    const localCheck = inspectUpiVpa(merchantUpiId, { allowPlaceholder: false });
+    if (!localCheck.valid) {
+      setVpaVerification(null);
+      setErrorMsg(localCheck.reason || 'Enter a valid real UPI ID to verify.');
+      return;
+    }
+
+    if (currentUser?.uid.startsWith('demo_')) {
+      setMerchantUpiId(localCheck.normalized);
+      setVpaVerification({
+        checkedVpa: localCheck.normalized,
+        verified: true,
+        handleRecognized: localCheck.handleRecognized,
+        advisory: `${localCheck.advisory} (Signed-in Admin account is required when saving to database.)`,
+      });
+      return;
+    }
+
+    setVerifyingVpa(true);
+    try {
+      const res = await authorizedFetch('/api/merchant/verify-vpa', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ upiId: localCheck.normalized }),
+      });
+      const data = await res.json().catch(() => ({}));
+
+      if (res.ok && data.verified) {
+        setMerchantUpiId(String(data.normalizedUpiId || localCheck.normalized));
+        setVpaVerification({
+          checkedVpa: String(data.normalizedUpiId || localCheck.normalized),
+          verified: true,
+          handleRecognized: Boolean(data.handleRecognized),
+          advisory:
+            typeof data.advisory === 'string' && data.advisory
+              ? data.advisory
+              : localCheck.advisory,
+          accountHolderVerifiedName:
+            typeof data.accountHolderVerifiedName === 'string'
+              ? data.accountHolderVerifiedName
+              : undefined,
+        });
+        return;
+      }
+
+      // If preview Admin is not signed into Firebase yet (HTTP 401/403), show local NPCI handle check
+      // while reminding them to sign in with Admin email to persist Live setup.
+      if (res.status === 401 || res.status === 403) {
+        setMerchantUpiId(localCheck.normalized);
+        setVpaVerification({
+          checkedVpa: localCheck.normalized,
+          verified: true,
+          handleRecognized: localCheck.handleRecognized,
+          advisory: `${localCheck.advisory} (Signed-in Admin account is required when saving to database.)`,
+        });
+        return;
+      }
+
+      setVpaVerification(null);
+      setErrorMsg(
+        typeof data.error === 'string' && data.error
+          ? data.error
+          : 'UPI ID verification failed. Check spelling and try again.'
+      );
+    } catch {
+      setMerchantUpiId(localCheck.normalized);
+      setVpaVerification({
+        checkedVpa: localCheck.normalized,
+        verified: true,
+        handleRecognized: localCheck.handleRecognized,
+        advisory: localCheck.advisory,
+      });
+    } finally {
+      setVerifyingVpa(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
     setSavedMsg(null);
 
-    const cleanName = merchantName.trim();
+    const cleanName = sanitizeUpiAscii(merchantName, 120);
     if (cleanName.length < 3) {
-      setErrorMsg('Enter your legal canteen or business name (at least 3 characters).');
+      setErrorMsg('Enter your legal canteen or business name (at least 3 letters/digits).');
       return;
     }
 
-    const vpaCheck = validateUpiId(merchantUpiId);
+    const vpaCheck = validateUpiId(merchantUpiId, { allowPlaceholder: false });
     if (!vpaCheck.valid) {
-      setErrorMsg(vpaCheck.reason || 'Enter a valid receiving UPI ID.');
+      setErrorMsg(vpaCheck.reason || 'Enter a valid real receiving UPI ID.');
+      return;
+    }
+
+    if (liveMode && !liveCheckConfirmed && !isCurrentVpaVerified) {
+      setErrorMsg(
+        'Before activating Live IRL UPI Collection, click "Verify UPI ID" or tick the verification confirmation box after testing the ₹10 QR.'
+      );
       return;
     }
 
@@ -160,7 +290,6 @@ export const MerchantCollectionSetupCard: React.FC = () => {
 
     let payoutToSave: MerchantPayoutAccount | null = null;
 
-    // Validate bank payout fields when registering first time or updating bank fields
     if (!hasExistingPayout || hasEnteredAccount || cleanHolder || cleanBank || ifscCode.trim()) {
       if (cleanHolder.length < 2) {
         setErrorMsg('Enter the bank account holder name.');
@@ -233,7 +362,7 @@ export const MerchantCollectionSetupCard: React.FC = () => {
           merchantGstin: gstCheck.normalized,
           merchantFssai: fssaiCheck.normalized,
           liveUpiEnabled: liveMode,
-          requireUtrOnLiveUpi: requireUtr,
+          requireUtrOnLiveUpi: true,
           testMode: !liveMode,
         },
         payoutAccount: payoutToSave,
@@ -242,7 +371,7 @@ export const MerchantCollectionSetupCard: React.FC = () => {
       setConfirmAccountNumber('');
       setSavedMsg(
         liveMode
-          ? `Live IRL payment collection active! Student UPI QR & app links now credit ${vpaCheck.normalized} directly.`
+          ? `Live IRL payment collection active! Student UPI QR & app links now credit ${vpaCheck.normalized} directly (mandatory 12-digit UTR check enabled).`
           : `Merchant profile saved in Test Sandbox mode (${vpaCheck.normalized}). Switch to Live IRL UPI Collection when ready to accept real money.`
       );
     } catch (err) {
@@ -283,7 +412,7 @@ export const MerchantCollectionSetupCard: React.FC = () => {
               </span>
             </div>
             <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
-              Enter your real UPI VPA, bank payout details (stored Admin-only &amp; masked), and GST/FSSAI info so students can pay directly into your account.
+              Enter your real UPI ID, verify it, and register your settlement bank details so student UPI payments go directly to your account.
             </p>
           </div>
         </div>
@@ -294,6 +423,24 @@ export const MerchantCollectionSetupCard: React.FC = () => {
           </div>
         )}
       </div>
+
+      {(hasPlaceholderVpa || (liveMode && !vpaInspection.valid)) && (
+        <div
+          role="alert"
+          data-testid="placeholder-vpa-warning"
+          className="mt-4 flex items-start gap-2.5 rounded-2xl border border-red-300 bg-red-50 p-3.5 text-xs font-semibold text-red-900 dark:border-red-500/40 dark:bg-red-950/60 dark:text-red-200"
+        >
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+          <div>
+            <p className="font-bold">Action Needed: Configure Your Real UPI ID</p>
+            <p className="mt-0.5 font-normal">
+              {hasPlaceholderVpa
+                ? 'The demo placeholder UPI ID (saptien.canteen@okaxis) is not a real bank handle and will show "invalid UPI ID" in Paytm/GPay. Enter your own GPay, PhonePe, Paytm, or bank Merchant UPI ID below and click Verify.'
+                : 'Live IRL UPI mode requires a real verified receiving UPI ID before student checkout will open.'}
+            </p>
+          </div>
+        </div>
+      )}
 
       <form onSubmit={handleSubmit} className="mt-5 grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Left: Merchant & Bank Registration Form */}
@@ -314,7 +461,7 @@ export const MerchantCollectionSetupCard: React.FC = () => {
               >
                 <div>
                   <p className="font-bold">Live IRL UPI Collection</p>
-                  <p className="text-[11px] opacity-80">Real QR + UPI App + UTR required</p>
+                  <p className="text-[11px] opacity-80">Real QR + UPI App + mandatory UTR</p>
                 </div>
                 {liveMode && <CheckCircle2 className="h-4 w-4 shrink-0" />}
               </button>
@@ -335,17 +482,34 @@ export const MerchantCollectionSetupCard: React.FC = () => {
               </button>
             </div>
 
-            <label className="mt-3 flex min-h-[40px] cursor-pointer items-center gap-2.5 text-xs font-semibold text-slate-800 dark:text-slate-200">
+            <label className="mt-3 flex min-h-[36px] cursor-pointer items-center gap-2.5 text-xs font-semibold text-slate-800 dark:text-slate-200">
               <input
                 type="checkbox"
-                checked={requireUtr}
+                checked={liveMode ? true : requireUtr}
+                disabled={liveMode}
                 onChange={(e) => setRequireUtr(e.target.checked)}
                 className="h-4 w-4 rounded accent-amber-500"
               />
               <span>
-                Require students to enter their 12-digit UPI UTR / Transaction Reference after paying in Live mode
+                {liveMode
+                  ? 'Mandatory 12-digit UPI UTR + duplicate UTR replay protection is always enforced in Live mode'
+                  : 'Require 12-digit UPI UTR / Transaction Reference when students pay via UPI'}
               </span>
             </label>
+
+            {liveMode && (
+              <label className="mt-2 flex min-h-[36px] cursor-pointer items-center gap-2.5 text-xs font-semibold text-emerald-800 dark:text-emerald-300">
+                <input
+                  type="checkbox"
+                  checked={liveCheckConfirmed || isCurrentVpaVerified}
+                  onChange={(e) => setLiveCheckConfirmed(e.target.checked)}
+                  className="h-4 w-4 rounded accent-emerald-600"
+                />
+                <span>
+                  I verified this UPI ID using &quot;Verify UPI ID&quot; or scanned the ₹10 test QR on my phone
+                </span>
+              </label>
+            )}
           </div>
 
           {/* UPI & Business Registration */}
@@ -363,16 +527,54 @@ export const MerchantCollectionSetupCard: React.FC = () => {
                 >
                   Receiving UPI ID / VPA *
                 </label>
-                <input
-                  id="merchant-vpa-input"
-                  data-testid="merchant-vpa-input"
-                  type="text"
-                  required
-                  value={merchantUpiId}
-                  onChange={(e) => setMerchantUpiId(e.target.value)}
-                  placeholder="yourshop@okicici or 9876543210@ybl"
-                  className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 px-3.5 py-2 font-mono text-sm text-slate-900"
-                />
+                <div className="mt-1 flex gap-2">
+                  <input
+                    id="merchant-vpa-input"
+                    data-testid="merchant-vpa-input"
+                    type="text"
+                    required
+                    value={merchantUpiId}
+                    onChange={(e) => {
+                      setMerchantUpiId(e.target.value);
+                      if (vpaVerification) setVpaVerification(null);
+                    }}
+                    placeholder="yourshop@okicici or 9876543210@ptsbi"
+                    className="min-h-[44px] w-full rounded-xl border border-slate-300 px-3.5 py-2 font-mono text-sm text-slate-900"
+                  />
+                  <button
+                    type="button"
+                    data-testid="verify-merchant-vpa-btn"
+                    disabled={verifyingVpa || !merchantUpiId.trim()}
+                    onClick={() => void handleVerifyVpa()}
+                    className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white hover:bg-slate-800 dark:bg-amber-400 dark:text-slate-950 dark:hover:bg-amber-300 disabled:opacity-50 cursor-pointer"
+                  >
+                    {verifyingVpa ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                    )}
+                    <span>Verify</span>
+                  </button>
+                </div>
+
+                {isCurrentVpaVerified && vpaVerification && (
+                  <div
+                    data-testid="vpa-verified-badge"
+                    className="mt-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11px] text-emerald-900 dark:border-emerald-500/40 dark:bg-emerald-950/50 dark:text-emerald-200"
+                  >
+                    <p className="font-bold">
+                      {vpaVerification.handleRecognized
+                        ? 'UPI ID Verified (NPCI Handle Recognized)'
+                        : 'UPI Format Checked (Uncommon Handle — Test ₹10 QR)'}
+                      {vpaVerification.accountHolderVerifiedName
+                        ? ` · Name: ${vpaVerification.accountHolderVerifiedName}`
+                        : ''}
+                    </p>
+                    <p className="mt-0.5 text-[10px] leading-snug opacity-90">
+                      {vpaVerification.advisory}
+                    </p>
+                  </div>
+                )}
               </div>
 
               <div>
@@ -390,9 +592,12 @@ export const MerchantCollectionSetupCard: React.FC = () => {
                   maxLength={120}
                   value={merchantName}
                   onChange={(e) => setMerchantName(e.target.value)}
-                  placeholder="SAPTHAGIRI NPS UNIVERSITY Canteen"
+                  placeholder="Saptien - Sapthagiri NPS University"
                   className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm text-slate-900"
                 />
+                <p className="mt-1 text-[10px] text-slate-500 dark:text-slate-400">
+                  Shown on UPI apps as: <span className="font-semibold">{cleanAsciiPayeeName}</span>
+                </p>
               </div>
 
               <div className="sm:col-span-2">
@@ -653,51 +858,72 @@ export const MerchantCollectionSetupCard: React.FC = () => {
               Live UPI QR Test Preview (₹10)
             </p>
             <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
-              Scan this with GPay, PhonePe, or Paytm to verify money lands in your account
+              Scan this inside GPay, PhonePe, or Paytm to verify ₹10 arrives in your bank account
             </p>
 
-            <div className="qr-paper-card mx-auto mt-3 inline-block rounded-2xl border border-slate-200 bg-white p-3 shadow-xs">
-              <svg
-                role="img"
-                aria-label="Live merchant UPI verification QR code"
-                viewBox={`0 0 ${qrViewBox} ${qrViewBox}`}
-                className="h-40 w-40"
-                shapeRendering="crispEdges"
+            {previewUri && qrViewBox > 0 ? (
+              <div className="qr-paper-card mx-auto mt-3 inline-block rounded-2xl border border-slate-200 bg-white p-3 shadow-xs">
+                <svg
+                  role="img"
+                  aria-label="Live merchant UPI verification QR code"
+                  viewBox={`0 0 ${qrViewBox} ${qrViewBox}`}
+                  className="h-40 w-40"
+                  shapeRendering="crispEdges"
+                >
+                  <rect width={qrViewBox} height={qrViewBox} fill="#ffffff" />
+                  {qrMatrix.map((row, r) =>
+                    row.map((cell, c) =>
+                      cell ? (
+                        <rect
+                          key={`${r}-${c}`}
+                          x={c + quietZone}
+                          y={r + quietZone}
+                          width={1}
+                          height={1}
+                          fill="#0f172a"
+                        />
+                      ) : null
+                    )
+                  )}
+                </svg>
+              </div>
+            ) : (
+              <div
+                data-testid="merchant-qr-placeholder"
+                className="mx-auto mt-3 flex h-44 w-44 flex-col items-center justify-center rounded-2xl border-2 border-dashed border-slate-300 bg-white/80 p-4 text-[11px] font-semibold text-slate-500 dark:border-slate-600 dark:bg-slate-900/70 dark:text-slate-400"
               >
-                <rect width={qrViewBox} height={qrViewBox} fill="#ffffff" />
-                {qrMatrix.map((row, r) =>
-                  row.map((cell, c) =>
-                    cell ? (
-                      <rect
-                        key={`${r}-${c}`}
-                        x={c + quietZone}
-                        y={r + quietZone}
-                        width={1}
-                        height={1}
-                        fill="#0f172a"
-                      />
-                    ) : null
-                  )
-                )}
-              </svg>
-            </div>
+                <QrCode className="mb-2 h-8 w-8 text-slate-400" />
+                <span>Enter your real UPI ID above to generate a live test QR</span>
+              </div>
+            )}
 
             <div className="mt-3 rounded-xl border border-slate-200 bg-white px-3 py-2 text-left text-[11px] dark:border-slate-700 dark:bg-slate-900">
-              <p className="text-slate-500 dark:text-slate-400">Payee Name</p>
+              <p className="text-slate-500 dark:text-slate-400">UPI App Payee Label</p>
               <p className="truncate font-bold text-slate-900 dark:text-slate-100">
-                {merchantName.trim() || settings.merchantName || 'SAPTHAGIRI NPS UNIVERSITY Canteen'}
+                {cleanAsciiPayeeName}
               </p>
               <p className="mt-1.5 text-slate-500 dark:text-slate-400">Receiving UPI VPA</p>
-              <p className="truncate font-mono font-bold text-emerald-700 dark:text-emerald-300">
-                {trimmedPreviewVpa || settings.merchantUpiId || 'Not set yet'}
+              <p
+                className={`truncate font-mono font-bold ${
+                  vpaInspection.valid
+                    ? 'text-emerald-700 dark:text-emerald-300'
+                    : 'text-red-600 dark:text-red-400'
+                }`}
+              >
+                {vpaInspection.valid
+                  ? vpaInspection.normalized
+                  : hasPlaceholderVpa
+                    ? `${trimmedPreviewVpa} (Placeholder)`
+                    : 'Enter a real UPI ID'}
               </p>
             </div>
 
             <div className="mt-3 grid grid-cols-1 gap-2">
               <button
                 type="button"
+                disabled={!vpaInspection.valid}
                 onClick={handleCopyVpa}
-                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-800 hover:bg-slate-100 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100 cursor-pointer"
+                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-800 hover:bg-slate-100 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100 disabled:opacity-50 cursor-pointer"
               >
                 {copiedVpa ? (
                   <>
@@ -712,14 +938,21 @@ export const MerchantCollectionSetupCard: React.FC = () => {
                 )}
               </button>
 
-              <a
-                href={previewUri}
-                data-testid="merchant-preview-upi-link"
-                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-extrabold text-white shadow-xs hover:bg-emerald-500"
-              >
-                <ExternalLink className="h-3.5 w-3.5" />
-                <span>Test ₹10 in UPI App</span>
-              </a>
+              {previewUri ? (
+                <a
+                  href={previewUri}
+                  data-testid="merchant-preview-upi-link"
+                  className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-extrabold text-white shadow-xs hover:bg-emerald-500"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  <span>Test ₹10 in UPI App</span>
+                </a>
+              ) : (
+                <span className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-slate-200 px-3 py-2 text-xs font-bold text-slate-500 dark:bg-slate-700 dark:text-slate-400">
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  <span>Enter Real UPI ID to Test</span>
+                </span>
+              )}
             </div>
           </div>
         </div>

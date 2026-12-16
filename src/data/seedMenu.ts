@@ -56,7 +56,7 @@ export const INITIAL_CANTEEN_SETTINGS: CanteenSettings = {
   testMode: true,
   rateLimitWindowMinutes: 60,
   maxOrdersPerWindow: 30,
-  merchantName: 'SAPTIEN · SAPTHAGIRI NPS UNIVERSITY',
+  merchantName: 'Saptien - Sapthagiri NPS University',
   merchantUpiId: '',
   merchantBranch: 'SAPTHAGIRI NPS UNIVERSITY Campus · Hesaraghatta Main Rd, Bengaluru',
   merchantGstin: '',

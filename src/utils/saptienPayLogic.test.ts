@@ -5,7 +5,10 @@ import {
   canTransitionSaptienPayStatus,
   formatCardNumberInput,
   formatExpiryInput,
+  inspectUpiVpa,
+  isPlaceholderUpiId,
   passesLuhnCheck,
+  sanitizeUpiAscii,
   summarizeGatewayLedger,
   validateBankAccountNumber,
   validateCardDetails,
@@ -17,20 +20,45 @@ import {
   type SaptienPaySessionPublic,
 } from './saptienPayLogic';
 
-test('UPI deep link encodes merchant VPA, exact INR amount, and order reference', () => {
-  const uri = buildUpiDeepLink({ orderId: 'ord_12345', amount: 112 });
+test('UPI deep link sanitizes Unicode dots (no C2 B7), encodes spaces as %20, strips underscores from tr, and refuses missing/placeholder VPA by default', () => {
+  assert.equal(buildUpiDeepLink({ orderId: 'ord_12345', amount: 112 }), '');
+  assert.equal(
+    buildUpiDeepLink({
+      orderId: 'ord_12345',
+      amount: 15,
+      merchantUpiId: 'saptien.canteen@okaxis',
+    }),
+    ''
+  );
+
+  const uri = buildUpiDeepLink({
+    orderId: 'ord_1765880_x12',
+    amount: 15,
+    merchantUpiId: 'canteen.snpsu@okicici',
+    merchantName: 'SAPTIEN · SAPTHAGIRI NPS UNIVERSITY',
+  });
   assert.ok(uri.startsWith('upi://pay?'));
-  assert.ok(uri.includes('pa=saptien.canteen%40okaxis'));
-  assert.ok(uri.includes('am=112.00'));
-  assert.ok(uri.includes('tr=ord_12345'));
+  assert.ok(uri.includes('pa=canteen.snpsu%40okicici'));
+  assert.ok(uri.includes('am=15.00'));
+  assert.ok(uri.includes('tr=ord1765880x12'));
+  assert.ok(!uri.includes('C2%B7') && !uri.includes('%C2%B7') && !uri.includes('C2 B7'));
+  assert.ok(!uri.includes('+'));
+  assert.ok(uri.includes('pn=SAPTIEN%20-%20SAPTHAGIRI%20NPS%20UNIVERSITY'));
   assert.ok(uri.includes('cu=INR'));
 });
 
-test('validateUpiId accepts standard VPA handles and rejects malformed strings', () => {
+test('validateUpiId and inspectUpiVpa accept real NPCI VPAs and reject malformed or placeholder VPAs', () => {
   assert.equal(validateUpiId('Ananya.R@okicici').valid, true);
   assert.equal(validateUpiId('Ananya.R@okicici').normalized, 'ananya.r@okicici');
+  assert.equal(inspectUpiVpa('9876543210@ptsbi').handleRecognized, true);
+  assert.equal(inspectUpiVpa('myshop@custompsp').handleRecognized, false);
+  assert.equal(isPlaceholderUpiId('saptien.canteen@okaxis'), true);
+  assert.equal(validateUpiId('saptien.canteen@okaxis').valid, false);
+  assert.equal(validateUpiId('test@okaxis').valid, false);
   assert.equal(validateUpiId('not-a-upi-id').valid, false);
+  assert.equal(validateUpiId('.bad..vpa@okicici').valid, false);
   assert.equal(validateUpiId('').valid, false);
+  assert.equal(sanitizeUpiAscii('Saptien · Campus • Canteen'), 'Saptien - Campus - Canteen');
 });
 
 test('passesLuhnCheck and validateCardDetails validate real test cards and reject expired/invalid cards', () => {
@@ -78,7 +106,7 @@ test('summarizeGatewayLedger computes captured, refunded, pending, and failed to
     gatewayOrderId: 'sp_ord_1',
     orderId: 'ord_1',
     merchantName: 'Canteen',
-    merchantUpiId: 'saptien.canteen@okaxis',
+    merchantUpiId: 'canteen.real@okicici',
     currency: 'INR',
     customerName: 'Student',
     customerEmail: 's@snpsu.edu.in',
@@ -132,6 +160,7 @@ test('IRL merchant payout validators check IFSC, masked bank account, GSTIN, FSS
     merchantName: 'Real Campus Canteen',
   });
   assert.ok(customUri.includes('pa=jeevan.canteen%40okicici'));
-  assert.ok(customUri.includes('pn=Real+Campus+Canteen'));
+  assert.ok(customUri.includes('pn=Real%20Campus%20Canteen'));
+  assert.ok(customUri.includes('tr=ordlive99'));
   assert.ok(customUri.includes('am=145.00'));
 });

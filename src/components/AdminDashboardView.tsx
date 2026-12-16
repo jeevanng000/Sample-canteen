@@ -22,6 +22,7 @@ import {
   Utensils,
 } from 'lucide-react';
 import { useCanteen } from '../services/canteenContext';
+import { authorizedFetch } from '../utils/apiClient';
 import { LAST_7_DAYS_SALES_SEED, SEED_SOUTH_INDIAN_MENU } from '../data/seedMenu';
 import {
   buildCustomerDirectoryDetails,
@@ -177,7 +178,7 @@ export const AdminDashboardView: React.FC = () => {
   // actually armed (keys present) or still running the local test ledger.
   useEffect(() => {
     let active = true;
-    fetch('/api/health')
+    authorizedFetch('/api/health')
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
       .then((data) => {
         if (active && data?.cashfree) setGatewayHealth(data.cashfree);
@@ -191,12 +192,19 @@ export const AdminDashboardView: React.FC = () => {
   }, []);
 
   // Run server-side Cashfree reconciliation when tab opens or orders change
+  const isDemoSession = Boolean(currentUser?.uid.startsWith('demo_'));
   useEffect(() => {
+    if (isDemoSession) {
+      setReconciliationRows([]);
+      setReconcileSummary(null);
+      setReconcileLoading(false);
+      return;
+    }
     let active = true;
     async function runReconciliation() {
       setReconcileLoading(true);
       try {
-        const res = await fetch('/api/cashfree/reconcile', {
+        const res = await authorizedFetch('/api/cashfree/reconcile', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -219,7 +227,7 @@ export const AdminDashboardView: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [orders, simulateDiscrepancies, activeTab]);
+  }, [orders, simulateDiscrepancies, activeTab, isDemoSession]);
 
   // Analytics Computations
   const analyticsData = useMemo(() => {

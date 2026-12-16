@@ -32,6 +32,7 @@ import {
   type MenuItem,
   type OrderType,
 } from '../utils/canteenLogic';
+import { validateUpiId } from '../utils/saptienPayLogic';
 import { PaymentTermsModal } from './PaymentTermsModal';
 
 interface CustomerMenuViewProps {
@@ -941,11 +942,17 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
               }`}
             >
               <span className="block">
-                SaptienPay {!settings.testMode && settings.merchantUpiId ? '· Live UPI' : ''}
+                SaptienPay{' '}
+                {!settings.testMode &&
+                validateUpiId(settings.merchantUpiId || '', { allowPlaceholder: false }).valid
+                  ? '· Live UPI'
+                  : ''}
               </span>
               <span className="block truncate text-[10px] font-medium text-slate-500 dark:text-slate-300">
-                {!settings.testMode && settings.merchantUpiId
-                  ? `Direct UPI → ${settings.merchantUpiId}`
+                {!settings.testMode
+                  ? validateUpiId(settings.merchantUpiId || '', { allowPlaceholder: false }).valid
+                    ? `Direct UPI -> ${(settings.merchantUpiId || '').trim().toLowerCase()}`
+                    : 'Live UPI waiting for Admin VPA setup'
                   : 'UPI QR · Card · Bank'}
               </span>
             </button>
