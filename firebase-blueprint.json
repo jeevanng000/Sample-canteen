@@ -34,6 +34,12 @@
           "type": "string",
           "description": "Access role (customer by default; only admin can modify)",
           "enum": ["customer", "kitchen", "admin"]
+        },
+        "createdAt": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "number"
         }
       },
       "required": ["uid", "email", "fullName", "studentStaffId", "role"]
@@ -72,6 +78,19 @@
         },
         "available": {
           "type": "boolean"
+        },
+        "inventoryCount": {
+          "type": "number"
+        },
+        "dietaryBadge": {
+          "type": "string",
+          "enum": ["Vegan", "High Protein", "Spicy"]
+        },
+        "createdAt": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "number"
         }
       },
       "required": ["name", "price", "category", "photo", "isVeg", "description", "prepTimeMinutes", "available"]
@@ -112,6 +131,9 @@
         },
         "maxOrdersPerWindow": {
           "type": "number"
+        },
+        "updatedAt": {
+          "type": "number"
         }
       },
       "required": ["isOpen", "openTime", "closeTime", "ordersPerSlot", "noShowMinutes", "quietSlotDiscount", "testMode"]
@@ -141,6 +163,9 @@
         },
         "capacity": {
           "type": "number"
+        },
+        "updatedAt": {
+          "type": "number"
         }
       },
       "required": ["slotId", "dateStr", "timeStr", "bookedCount", "capacity"]
@@ -157,9 +182,36 @@
         },
         "lastToken": {
           "type": "number"
+        },
+        "updatedAt": {
+          "type": "number"
         }
       },
       "required": ["dateStr", "lastToken"]
+    },
+    "PresenceRecord": {
+      "title": "PresenceRecord",
+      "description": "Ephemeral per-tab heartbeat for live students online count without PII.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "portal": {
+          "type": "string",
+          "enum": ["order", "kitchen", "admin"]
+        },
+        "role": {
+          "type": "string",
+          "enum": ["customer", "kitchen", "admin"]
+        },
+        "lastSeenMs": {
+          "type": "number"
+        }
+      },
+      "required": ["userId", "portal", "role", "lastSeenMs"]
     },
     "CanteenOrder": {
       "title": "CanteenOrder",
@@ -236,7 +288,40 @@
         },
         "refundStatus": {
           "type": "string",
-          "enum": ["none", "processing", "processed", "failed"]
+          "enum": ["none", "pending", "processing", "processed", "failed"]
+        },
+        "refundId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "refundReason": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "maxPrepTimeMinutes": {
+          "type": "number"
+        },
+        "readyAtMs": {
+          "type": "number"
+        },
+        "feedbackRating": {
+          "type": "number"
+        },
+        "feedbackTags": {
+          "type": "array"
+        },
+        "feedbackComment": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "feedbackSubmittedAtMs": {
+          "type": "number"
+        },
+        "createdAtMs": {
+          "type": "number"
+        },
+        "updatedAtMs": {
+          "type": "number"
         }
       },
       "required": [
@@ -279,6 +364,10 @@
     "/counters/{dateStr}": {
       "schema": "DailyCounter",
       "description": "Daily token number counter"
+    },
+    "/presence/{presenceId}": {
+      "schema": "PresenceRecord",
+      "description": "Live per-tab online presence heartbeat documents"
     },
     "/orders/{orderId}": {
       "schema": "CanteenOrder",

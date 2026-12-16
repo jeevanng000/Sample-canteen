@@ -4,6 +4,7 @@ import type { Plugin } from 'vite';
 import {
   evaluateQuietSlotDiscounts,
   reconcileOrdersWithCashfree,
+  validateRefundRequest,
   type CanteenOrder,
   type CashfreePaymentRecord,
   type UserRole,
@@ -249,6 +250,32 @@ function isTrustedApiRequest(req: IncomingMessage): boolean {
   return true;
 }
 
+/**
+ * Refunds are money leaving the merchant account, so browser requests must be
+ * same-origin (or allowlisted) and non-browser callers must present the bearer
+ * token when CANTEEN_API_TOKEN is configured.
+ */
+function isTrustedRefundRequest(req: IncomingMessage): boolean {
+  const origin = req.headers.origin;
+  const host = req.headers.host || '';
+  if (origin) {
+    return (
+      origin === `https://${host}` ||
+      origin === `http://${host}` ||
+      [process.env.APP_URL || '', ...(process.env.ALLOWED_ORIGINS || '').split(',')]
+        .map((v) => v.trim().replace(/\/$/, ''))
+        .filter(Boolean)
+        .includes(origin)
+    );
+  }
+  const expectedToken = (process.env.CANTEEN_API_TOKEN || '').trim();
+  if (expectedToken) {
+    return (req.headers.authorization || '') === `Bearer ${expectedToken}`;
+  }
+  // Allow local curl/server checks when no CANTEEN_API_TOKEN is configured in dev.
+  return host.startsWith('localhost:') || host.startsWith('127.0.0.1:');
+}
+
 export async function handleCanteenApiRequest(
   req: IncomingMessage,
   res: ServerResponse
@@ -440,31 +467,56 @@ export async function handleCanteenApiRequest(
 
     // 3. Server-only Cashfree Refund API
     if (url === '/api/cashfree/refund' && req.method === 'POST') {
+      if (!isTrustedRefundRequest(req)) {
+        sendJson(res, 403, { error: 'Forbidden: refunds must originate from the Saptien app.' });
+        return true;
+      }
       const body = await readJsonBody(req);
       const orderId = String(body.orderId || '');
       const paymentId = String(body.paymentId || '');
       const paymentMode = String(body.paymentMode || '');
-      const refundAmount = Number(body.refundAmount || 0);
+      const requestedAmount = Number(body.refundAmount || 0);
       const reason = String(body.reason || 'Order cancelled / rejected');
 
       if (!ORDER_ID_PATTERN.test(orderId)) {
         sendJson(res, 400, { error: 'orderId is missing or malformed' });
         return true;
       }
-      if (!Number.isFinite(refundAmount) || refundAmount <= 0) {
-        sendJson(res, 400, { error: 'refundAmount must be greater than 0' });
+      if (!Number.isFinite(requestedAmount) || requestedAmount <= 0 || requestedAmount > 125000) {
+        sendJson(res, 400, { error: 'refundAmount must be between 1 and 125000' });
         return true;
+      }
+
+      const ledgerEntry = cashfreeLedger.get(orderId);
+      let refundAmount = Math.round(requestedAmount);
+      if (ledgerEntry) {
+        const decision = validateRefundRequest({
+          order: {
+            totalAmount: ledgerEntry.capturedAmount,
+            paymentId: ledgerEntry.cfPaymentId || paymentId,
+            createdAtMs: Date.parse(ledgerEntry.capturedAt) || Date.now(),
+            status: 'placed',
+            refundStatus: ledgerEntry.paymentStatus === 'REFUNDED' ? 'processed' : 'none',
+          },
+          requestedAmount,
+          nowMs: Date.now(),
+        });
+        if (!decision.allowed) {
+          sendJson(res, 409, { refundStatus: 'failed', error: decision.reason });
+          return true;
+        }
+        refundAmount = decision.amount;
       }
 
       const cfg = readCashfreeConfig();
       const hasLiveCredentials = cfg.enabled;
       const isTestModeOrder =
         paymentMode === 'test' ||
+        paymentId.startsWith('test_') ||
         paymentId.startsWith('local_') ||
         (paymentMode !== 'cashfree' && paymentId.startsWith('cf_pay_'));
 
       const refundId = `cf_rfnd_${orderId.slice(-6)}_${Date.now().toString().slice(-5)}`;
-      const ledgerEntry = cashfreeLedger.get(orderId);
       let usedLiveGateway = false;
 
       if (hasLiveCredentials && !isTestModeOrder) {

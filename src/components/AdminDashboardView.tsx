@@ -3,14 +3,17 @@ import {
   AlertTriangle,
   BarChart3,
   CheckCircle2,
+  ClipboardList,
   Edit3,
   ExternalLink,
   FileSpreadsheet,
   KeyRound,
   Plus,
+  Printer,
   RefreshCw,
   Settings,
   ShieldAlert,
+  Star,
   Trash2,
   UserPlus,
   Users,
@@ -25,11 +28,20 @@ import {
   formatTime12Hour,
   resolveMenuItemInventoryCount,
   type MenuItem,
+  type OrderStatus,
   type ReconciliationRow,
   type UserRole,
 } from '../utils/canteenLogic';
+import { PhysicalGstBillModal } from './PhysicalGstBillModal';
 
-type AdminTab = 'analytics' | 'menu' | 'settings' | 'roles' | 'reconciliation';
+type AdminTab =
+  | 'reconciliation'
+  | 'orders'
+  | 'customers'
+  | 'analytics'
+  | 'menu'
+  | 'settings'
+  | 'roles';
 
 const PUBLIC_ORIGIN =
   typeof window !== 'undefined' && window.location?.origin
@@ -43,8 +55,14 @@ export const AdminDashboardView: React.FC = () => {
     menu,
     settings,
     orders,
+    hasMoreOrders,
+    loadingMoreOrders,
+    loadMoreOrders,
     slots,
     registeredUsers,
+    hasMoreCustomers,
+    loadingMoreCustomers,
+    loadMoreCustomers,
     updateSettings,
     saveMenuItem,
     deleteMenuItem,
@@ -59,6 +77,11 @@ export const AdminDashboardView: React.FC = () => {
   } = useCanteen();
 
   const [activeTab, setActiveTab] = useState<AdminTab>('reconciliation');
+  const [orderStatusFilter, setOrderStatusFilter] = useState<
+    'all' | 'active' | OrderStatus | 'exception'
+  >('all');
+  const [orderSearch, setOrderSearch] = useState('');
+  const [selectedAdminBillOrderId, setSelectedAdminBillOrderId] = useState<string | null>(null);
 
   // Menu Item Form State
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
@@ -370,6 +393,33 @@ export const AdminDashboardView: React.FC = () => {
     );
   }, [registeredUsers, orders, customerSearch]);
 
+  const filteredAdminOrders = useMemo(() => {
+    const sorted = [...orders].sort((a, b) => b.createdAtMs - a.createdAtMs);
+    const q = orderSearch.trim().toLowerCase();
+    return sorted.filter((ord) => {
+      if (orderStatusFilter === 'active') {
+        if (!['placed', 'preparing', 'ready'].includes(ord.status)) return false;
+      } else if (orderStatusFilter === 'exception') {
+        if (!['cancelled', 'rejected', 'no_show'].includes(ord.status)) return false;
+      } else if (orderStatusFilter !== 'all' && ord.status !== orderStatusFilter) {
+        return false;
+      }
+
+      if (q) {
+        const matchToken = String(ord.tokenNumber).includes(q);
+        const matchId = ord.id.toLowerCase().includes(q);
+        const matchEmail = ord.userEmail.toLowerCase().includes(q);
+        const matchName = ord.userName.toLowerCase().includes(q);
+        const matchStaffId = ord.studentStaffId.toLowerCase().includes(q);
+        const matchDish = ord.items.some((i) => i.name.toLowerCase().includes(q));
+        if (!matchToken && !matchId && !matchEmail && !matchName && !matchStaffId && !matchDish) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [orders, orderStatusFilter, orderSearch]);
+
   return (
     <div className="space-y-6 pb-24">
       {/* Top Header & Quick Canteen Open/Closed Switch */}
@@ -379,7 +429,7 @@ export const AdminDashboardView: React.FC = () => {
             Saptien Payment Checking &amp; Admin Console
           </h1>
           <p className="text-xs text-slate-500">
-            SAPTHAGIRI NPS UNIVERSITY (/admin) · Cashfree Payment Reconciliation, Analytics, Menu, Slots, Staff &amp; Customer Directory
+            SAPTHAGIRI NPS UNIVERSITY (/admin) · Cashfree Payment Reconciliation, Order Details, Customer Directory, Analytics &amp; Staff
           </p>
         </div>
 
@@ -409,11 +459,13 @@ export const AdminDashboardView: React.FC = () => {
         className="flex items-center gap-2 overflow-x-auto pb-1"
       >
         {[
-          { id: 'reconciliation', label: 'Payment Checking (Cashfree)', icon: FileSpreadsheet },
+          { id: 'reconciliation', label: 'Payment Checking', icon: FileSpreadsheet },
+          { id: 'orders', label: 'Order Details', icon: ClipboardList },
+          { id: 'customers', label: 'Customer Details', icon: Users },
           { id: 'analytics', label: 'Analytics & Sales', icon: BarChart3 },
           { id: 'menu', label: 'Menu & Stock', icon: Utensils },
           { id: 'settings', label: 'Slots & Rules', icon: Settings },
-          { id: 'roles', label: 'Staff & Customers', icon: Users },
+          { id: 'roles', label: 'Staff & Portals', icon: KeyRound },
         ].map((tab) => {
           const Icon = tab.icon;
           const active = activeTab === tab.id;
@@ -1695,142 +1747,372 @@ export const AdminDashboardView: React.FC = () => {
               </div>
             </section>
           </div>
+        </div>
+      )}
 
-          {/* 3. Complete Customer Directory & All Customer Details */}
-          <section className="rounded-3xl border border-slate-200 bg-white p-6">
-            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
-              <div>
-                <h2 className="font-display text-lg font-bold text-slate-900">
-                  Customers &amp; Complete Order Details ({customerDirectory.length})
-                </h2>
-                <p className="text-xs text-slate-500">
-                  Full student/faculty profile details, roll/staff ID, college email, total spend, and itemized order history
-                </p>
-              </div>
-
-              <div className="w-full sm:w-72">
-                <input
-                  type="search"
-                  aria-label="Search customers by name, ID or email"
-                  value={customerSearch}
-                  onChange={(e) => setCustomerSearch(e.target.value)}
-                  placeholder="Search name, roll ID, or email..."
-                  className="min-h-[40px] w-full rounded-xl border border-slate-300 px-3.5 py-2 text-xs text-slate-900"
-                />
-              </div>
+      {/* SEPARATE ADMIN TAB: ORDER DETAILS */}
+      {activeTab === 'orders' && (
+        <section
+          aria-label="Admin Order Details"
+          className="space-y-5 rounded-3xl border border-slate-200 bg-white p-6"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
+            <div>
+              <h2 className="font-display text-lg font-bold text-slate-900">
+                Order Details ({filteredAdminOrders.length} shown · {orders.length} loaded)
+              </h2>
+              <p className="text-xs text-slate-500">
+                Itemized canteen pre-orders, pickup slots, payment references, refunds, and student feedback
+              </p>
             </div>
 
-            <div className="mt-4 space-y-4">
-              {customerDirectory.length === 0 ? (
-                <p className="py-8 text-center text-xs text-slate-500">
-                  No matching customers found.
-                </p>
-              ) : (
-                customerDirectory.map((cust) => (
-                  <div
-                    key={cust.uid}
-                    className="rounded-2xl border border-slate-200 bg-slate-50 p-4"
-                  >
-                    <div className="flex flex-wrap items-start justify-between gap-4">
-                      <div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="font-display text-sm font-bold text-slate-900">
-                            {cust.fullName}
-                          </h3>
-                          <span className="rounded-lg bg-white px-2.5 py-0.5 font-mono text-xs font-bold text-slate-800 border border-slate-200">
-                            ID: {cust.studentStaffId}
+            <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+              <input
+                type="search"
+                aria-label="Search orders by token, order ID, student name, ID, email, or dish"
+                value={orderSearch}
+                onChange={(e) => setOrderSearch(e.target.value)}
+                placeholder="Search #token, name, ID, email, dish..."
+                className="min-h-[40px] w-full rounded-xl border border-slate-300 px-3.5 py-2 text-xs text-slate-900 sm:w-72"
+              />
+              {orderSearch && (
+                <button
+                  type="button"
+                  onClick={() => setOrderSearch('')}
+                  className="min-h-[40px] rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="rounded-2xl bg-slate-50 p-3.5">
+              <p className="text-[11px] font-medium text-slate-500">Loaded Orders</p>
+              <p className="mt-1 font-mono text-xl font-bold text-slate-900 tabular-nums">
+                {orders.length}
+              </p>
+            </div>
+            <div className="rounded-2xl bg-amber-50 p-3.5">
+              <p className="text-[11px] font-medium text-amber-800">Active Queue</p>
+              <p className="mt-1 font-mono text-xl font-bold text-amber-950 tabular-nums">
+                {orders.filter((o) => ['placed', 'preparing', 'ready'].includes(o.status)).length}
+              </p>
+            </div>
+            <div className="rounded-2xl bg-emerald-50 p-3.5">
+              <p className="text-[11px] font-medium text-emerald-800">Collected</p>
+              <p className="mt-1 font-mono text-xl font-bold text-emerald-950 tabular-nums">
+                {orders.filter((o) => o.status === 'collected').length}
+              </p>
+            </div>
+            <div className="rounded-2xl bg-red-50 p-3.5">
+              <p className="text-[11px] font-medium text-red-800">Cancelled / Rejected</p>
+              <p className="mt-1 font-mono text-xl font-bold text-red-950 tabular-nums">
+                {
+                  orders.filter((o) => ['cancelled', 'rejected', 'no_show'].includes(o.status))
+                    .length
+                }
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {(
+              [
+                { id: 'all', label: 'All Orders' },
+                { id: 'active', label: 'Active Queue' },
+                { id: 'placed', label: 'Placed' },
+                { id: 'preparing', label: 'Preparing' },
+                { id: 'ready', label: 'Ready' },
+                { id: 'collected', label: 'Collected' },
+                { id: 'exception', label: 'Cancelled / Rejected / No-Show' },
+              ] as const
+            ).map((pill) => {
+              const active = orderStatusFilter === pill.id;
+              return (
+                <button
+                  key={pill.id}
+                  type="button"
+                  onClick={() => setOrderStatusFilter(pill.id)}
+                  className={`min-h-[36px] rounded-xl border px-3 py-1.5 text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                    active ? 'mac-pill-active' : 'mac-pill-inactive'
+                  }`}
+                >
+                  {pill.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {filteredAdminOrders.length === 0 ? (
+            <div className="rounded-2xl border border-slate-100 bg-slate-50 py-10 text-center text-xs text-slate-500">
+              No matching orders found for the current filter.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {filteredAdminOrders.map((ord) => (
+                <article
+                  key={ord.id}
+                  className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 text-xs"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200/80 pb-3">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="rounded-lg bg-slate-900 px-2.5 py-1 font-mono text-xs font-bold text-amber-400 tabular-nums">
+                          Token #{ord.tokenNumber}
+                        </span>
+                        <span
+                          className={`rounded-md px-2 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                            ord.status === 'ready' || ord.status === 'collected'
+                              ? 'bg-emerald-100 text-emerald-900'
+                              : ord.status === 'placed' || ord.status === 'preparing'
+                                ? 'bg-amber-100 text-amber-900'
+                                : 'bg-red-100 text-red-900'
+                          }`}
+                        >
+                          {ord.status.replace('_', ' ')}
+                        </span>
+                        <span className="font-mono text-[11px] text-slate-500">
+                          {ord.dateStr} · Slot {formatTime12Hour(ord.slotTime)} ·{' '}
+                          {ord.orderType === 'dine_in'
+                            ? `Dine-in${ord.tableNumber ? ` (Table ${ord.tableNumber})` : ''}`
+                            : 'Takeaway'}
+                        </span>
+                      </div>
+                      <p className="text-slate-700">
+                        <strong className="text-slate-900">{ord.userName}</strong>{' '}
+                        <span className="font-mono text-slate-500">
+                          ({ord.studentStaffId} · {ord.userEmail})
+                        </span>
+                      </p>
+                      <p className="font-mono text-[10px] text-slate-400">
+                        Order ID: {ord.id} · Payment:{' '}
+                        {ord.paymentMode === 'cashfree' ? 'Cashfree' : 'Test'} ({ord.paymentId})
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-3">
+                      <div className="text-right font-mono tabular-nums">
+                        <p className="text-base font-bold text-slate-900">₹{ord.totalAmount}</p>
+                        {ord.discount > 0 && (
+                          <p className="text-[10px] text-emerald-700">
+                            Subtotal ₹{ord.subtotal} − ₹{ord.discount}
+                          </p>
+                        )}
+                        {ord.refundStatus !== 'none' && (
+                          <p className="text-[10px] font-semibold text-amber-800">
+                            Refund: {ord.refundStatus.toUpperCase()}
+                            {ord.refundId ? ` (${ord.refundId})` : ''}
+                          </p>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setSelectedAdminBillOrderId(ord.id)}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 cursor-pointer whitespace-nowrap"
+                      >
+                        <Printer className="h-3.5 w-3.5 text-amber-600" />
+                        <span>GST Bill</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap gap-1.5">
+                      {ord.items.map((item) => (
+                        <span
+                          key={`${ord.id}-${item.itemId}`}
+                          className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-800"
+                        >
+                          <strong className="font-mono">{item.quantity}×</strong> {item.name} (₹
+                          {item.price * item.quantity})
+                        </span>
+                      ))}
+                    </div>
+
+                    {typeof ord.feedbackRating === 'number' && ord.feedbackRating >= 1 && (
+                      <div className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-900">
+                        <Star className="h-3 w-3 fill-amber-500 text-amber-500" />
+                        <span>{ord.feedbackRating}/5</span>
+                        {ord.feedbackComment && (
+                          <span className="max-w-[200px] truncate italic text-amber-800">
+                            &ldquo;{ord.feedbackComment}&rdquo;
                           </span>
-                          <span className="font-mono text-xs text-slate-600">
-                            {cust.email}
-                          </span>
-                        </div>
-                        <p className="mt-1 text-[11px] text-slate-500">
-                          Account UID: <span className="font-mono">{cust.uid}</span>
-                          {cust.lastOrderToken !== null
-                            ? ` · Latest Token #${cust.lastOrderToken} (${cust.lastOrderStatus?.toUpperCase()})`
-                            : ' · No orders placed yet'}
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {ord.refundReason && (
+                    <p className="mt-2 text-[11px] text-slate-600">
+                      Note: <span className="font-medium">{ord.refundReason}</span>
+                    </p>
+                  )}
+                </article>
+              ))}
+            </div>
+          )}
+
+          {hasMoreOrders && (
+            <div className="flex justify-center pt-2">
+              <button
+                type="button"
+                disabled={loadingMoreOrders}
+                onClick={() => void loadMoreOrders()}
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-slate-300 bg-white px-5 py-2 text-xs font-bold text-slate-900 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${loadingMoreOrders ? 'animate-spin' : ''}`} />
+                <span>{loadingMoreOrders ? 'Loading older orders...' : 'Load Older Orders'}</span>
+              </button>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* SEPARATE ADMIN TAB: CUSTOMER DETAILS */}
+      {activeTab === 'customers' && (
+        <section
+          aria-label="Admin Customer Details"
+          className="space-y-5 rounded-3xl border border-slate-200 bg-white p-6"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
+            <div>
+              <h2 className="font-display text-lg font-bold text-slate-900">
+                Customer Details ({customerDirectory.length})
+              </h2>
+              <p className="text-xs text-slate-500">
+                Student &amp; faculty profile directory, campus ID, college email, cumulative spend, and latest token summary
+              </p>
+            </div>
+
+            <div className="w-full sm:w-72">
+              <input
+                type="search"
+                aria-label="Search customers by name, ID or email"
+                value={customerSearch}
+                onChange={(e) => setCustomerSearch(e.target.value)}
+                placeholder="Search name, roll ID, or email..."
+                className="min-h-[40px] w-full rounded-xl border border-slate-300 px-3.5 py-2 text-xs text-slate-900"
+              />
+            </div>
+          </div>
+
+          {roleMessage && (
+            <div
+              role="status"
+              className="rounded-2xl border border-emerald-200 bg-emerald-50 p-3.5 text-xs font-semibold text-emerald-950"
+            >
+              {roleMessage}
+            </div>
+          )}
+
+          <div className="space-y-3">
+            {customerDirectory.length === 0 ? (
+              <p className="py-8 text-center text-xs text-slate-500">
+                No matching customers found.
+              </p>
+            ) : (
+              customerDirectory.map((cust) => (
+                <div
+                  key={cust.uid}
+                  className="rounded-2xl border border-slate-200 bg-slate-50 p-4"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-4">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="font-display text-sm font-bold text-slate-900">
+                          {cust.fullName}
+                        </h3>
+                        <span className="rounded-lg border border-slate-200 bg-white px-2.5 py-0.5 font-mono text-xs font-bold text-slate-800">
+                          ID: {cust.studentStaffId}
+                        </span>
+                        <span className="rounded-md bg-slate-200/80 px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-slate-700">
+                          {cust.role}
+                        </span>
+                        <span className="font-mono text-xs text-slate-600">{cust.email}</span>
+                      </div>
+                      <p className="mt-1 text-[11px] text-slate-500">
+                        Account UID: <span className="font-mono">{cust.uid}</span>
+                        {cust.lastOrderToken !== null
+                          ? ` · Latest Token #${cust.lastOrderToken} (${cust.lastOrderStatus?.toUpperCase()})`
+                          : ' · No orders in loaded window'}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <div className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-right">
+                        <p className="text-[10px] font-semibold uppercase text-slate-400">
+                          Orders
+                        </p>
+                        <p className="font-mono text-xs font-bold text-slate-900 tabular-nums">
+                          {cust.totalOrdersCount} total ({cust.activeOrdersCount} active ·{' '}
+                          {cust.completedOrdersCount} done)
                         </p>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-3">
-                        <div className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-right">
-                          <p className="text-[10px] font-semibold uppercase text-slate-400">
-                            Orders
-                          </p>
-                          <p className="font-mono text-xs font-bold text-slate-900 tabular-nums">
-                            {cust.totalOrdersCount} total ({cust.activeOrdersCount} active · {cust.completedOrdersCount} done)
-                          </p>
-                        </div>
+                      <div className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-right">
+                        <p className="text-[10px] font-semibold uppercase text-slate-400">
+                          Total Spend
+                        </p>
+                        <p className="font-mono text-xs font-bold text-emerald-700 tabular-nums">
+                          ₹{cust.totalSpent}
+                          {cust.totalDiscountSaved > 0
+                            ? ` (Saved ₹${cust.totalDiscountSaved})`
+                            : ''}
+                        </p>
+                      </div>
 
-                        <div className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-right">
-                          <p className="text-[10px] font-semibold uppercase text-slate-400">
-                            Total Spend
-                          </p>
-                          <p className="font-mono text-xs font-bold text-emerald-700 tabular-nums">
-                            ₹{cust.totalSpent}
-                            {cust.totalDiscountSaved > 0
-                              ? ` (Saved ₹${cust.totalDiscountSaved})`
-                              : ''}
-                          </p>
-                        </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOrderSearch(cust.email);
+                          setOrderStatusFilter('all');
+                          setActiveTab('orders');
+                        }}
+                        className="min-h-[36px] rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-800 hover:bg-slate-100 cursor-pointer"
+                      >
+                        View Orders
+                      </button>
 
+                      {cust.role === 'customer' && (
                         <button
                           type="button"
-                          onClick={() => updateUserRoleByEmail(cust.email, 'kitchen')}
+                          onClick={async () => {
+                            const res = await updateUserRoleByEmail(cust.email, 'kitchen');
+                            setRoleMessage(res.message);
+                          }}
                           className="min-h-[36px] rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
                         >
                           Promote to Kitchen
                         </button>
-                      </div>
+                      )}
                     </div>
-
-                    {/* Customer's Itemized Orders */}
-                    {cust.orders.length > 0 && (
-                      <div className="mt-3 border-t border-slate-200 pt-3">
-                        <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                          Customer Order History ({cust.orders.length})
-                        </p>
-                        <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                          {cust.orders.map((ord) => (
-                            <div
-                              key={ord.id}
-                              className="flex items-center justify-between rounded-xl border border-slate-200 bg-white p-2.5 text-xs"
-                            >
-                              <div className="min-w-0 pr-2">
-                                <p className="font-mono font-bold text-slate-900">
-                                  Token #{ord.tokenNumber} · {ord.status.toUpperCase()}
-                                </p>
-                                <p className="truncate text-[11px] text-slate-600">
-                                  {ord.items.map((i) => `${i.quantity}x ${i.name}`).join(', ')}
-                                </p>
-                                <p className="font-mono text-[10px] text-slate-400">
-                                  Slot {formatTime12Hour(ord.slotTime)} · {ord.orderType}
-                                  {ord.tableNumber ? ` (Table ${ord.tableNumber})` : ''}
-                                </p>
-                              </div>
-                              <div className="text-right font-mono shrink-0">
-                                <p className="font-bold text-slate-900 tabular-nums">
-                                  ₹{ord.totalAmount}
-                                </p>
-                                <p className="text-[10px] text-slate-500">
-                                  {ord.refundStatus !== 'none'
-                                    ? 'Auto Refunded'
-                                    : ord.paymentMode === 'cashfree'
-                                    ? 'Paid · Cashfree'
-                                    : 'Paid · Test'}
-                                </p>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
                   </div>
-                ))
-              )}
+                </div>
+              ))
+            )}
+          </div>
+
+          {hasMoreCustomers && (
+            <div className="flex justify-center pt-2">
+              <button
+                type="button"
+                disabled={loadingMoreCustomers}
+                onClick={() => void loadMoreCustomers()}
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-slate-300 bg-white px-5 py-2 text-xs font-bold text-slate-900 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${loadingMoreCustomers ? 'animate-spin' : ''}`}
+                />
+                <span>
+                  {loadingMoreCustomers ? 'Loading more customers...' : 'Load More Customers'}
+                </span>
+              </button>
             </div>
-          </section>
-        </div>
+          )}
+        </section>
       )}
 
       {/* TAB 5: DAILY CASHFREE RECONCILIATION */}
@@ -1998,6 +2280,13 @@ export const AdminDashboardView: React.FC = () => {
           )}
         </section>
       )}
+
+      {/* Physical 80mm Thermal GST Bill Modal */}
+      <PhysicalGstBillModal
+        order={orders.find((o) => o.id === selectedAdminBillOrderId) || null}
+        onClose={() => setSelectedAdminBillOrderId(null)}
+        contextLabel="Admin Copy · 80mm GST Tax Invoice & Collection Token"
+      />
     </div>
   );
 };

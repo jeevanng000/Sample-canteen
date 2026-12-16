@@ -1000,4 +1000,90 @@ test('SEED_SOUTH_INDIAN_MENU includes all Campus Cafeteria & Canteen Offerings w
   }
 });
 
+test('validateRefundRequest refuses to refund more than the order collected', async () => {
+  const { validateRefundRequest, REFUND_WINDOW_MS } = await import('./canteenLogic');
+  const now = 1_700_000_000_000;
+  const order = {
+    totalAmount: 120,
+    paymentId: '1234567890',
+    createdAtMs: now - 60_000,
+    status: 'placed',
+    refundStatus: 'none',
+  };
+
+  // The legitimate case: the amount asked for matches the amount captured.
+  const ok = validateRefundRequest({ order, requestedAmount: 120, nowMs: now });
+  assert.equal(ok.allowed, true);
+  assert.equal(ok.amount, 120);
+
+  // The attack: ask for a huge refund against a small cheap order.
+  assert.equal(
+    validateRefundRequest({ order, requestedAmount: 100000, nowMs: now }).allowed,
+    false
+  );
+  // Asking for less is equally suspicious — the amount is not the caller's choice.
+  assert.equal(validateRefundRequest({ order, requestedAmount: 1, nowMs: now }).allowed, false);
+
+  // Only live, paid, recent orders are refundable.
+  assert.equal(
+    validateRefundRequest({ order: { ...order, status: 'collected' }, requestedAmount: 120, nowMs: now }).allowed,
+    false
+  );
+  assert.equal(
+    validateRefundRequest({ order: { ...order, refundStatus: 'processed' }, requestedAmount: 120, nowMs: now }).allowed,
+    false
+  );
+  assert.equal(
+    validateRefundRequest({
+      order: { ...order, createdAtMs: now - REFUND_WINDOW_MS - 1 },
+      requestedAmount: 120,
+      nowMs: now,
+    }).allowed,
+    false
+  );
+  assert.equal(
+    validateRefundRequest({ order: { ...order, paymentId: '' }, requestedAmount: 120, nowMs: now }).allowed,
+    false
+  );
+  assert.equal(validateRefundRequest({ order: null, requestedAmount: 120, nowMs: now }).allowed, false);
+
+  // The refundable amount always comes from the order, never the request.
+  const decision = validateRefundRequest({ order, requestedAmount: 120, nowMs: now });
+  assert.equal(decision.amount, order.totalAmount);
+});
+
+test('pagination merge helpers deduplicate overlapping cursor pages and keep live state authoritative', async () => {
+  const { mergePaginatedRecords, mergePaginatedUsers, chunkArray } = await import('./canteenLogic');
+
+  const liveOrders = [
+    { id: 'ord_3', tokenNumber: 103, status: 'preparing' },
+    { id: 'ord_2', tokenNumber: 102, status: 'ready' },
+  ];
+  const olderOrders = [
+    { id: 'ord_2', tokenNumber: 102, status: 'placed' },
+    { id: 'ord_1', tokenNumber: 101, status: 'collected' },
+  ];
+  const mergedOrders = mergePaginatedRecords(liveOrders, olderOrders);
+  assert.deepEqual(
+    mergedOrders.map((o) => `${o.id}:${o.status}`),
+    ['ord_3:preparing', 'ord_2:ready', 'ord_1:collected']
+  );
+
+  const mergedUsers = mergePaginatedUsers(
+    [{ uid: 'u_admin', role: 'admin' }],
+    [
+      { uid: 'u_admin', role: 'customer' },
+      { uid: 'u_s1', role: 'customer' },
+    ],
+    [
+      { uid: 'u_s1', role: 'customer' },
+      { uid: 'u_s2', role: 'customer' },
+    ]
+  );
+  assert.equal(mergedUsers.length, 3);
+  assert.equal(mergedUsers.find((u) => u.uid === 'u_admin')?.role, 'admin');
+
+  const batches = chunkArray([1, 2, 3, 4, 5], 2);
+  assert.deepEqual(batches, [[1, 2], [3, 4], [5]]);
+});
 

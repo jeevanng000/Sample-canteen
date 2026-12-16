@@ -26,6 +26,7 @@ import {
   computeAuthoritativeOrderSnapshot,
   evaluateMenuItemInventory,
   filterAndSortMenuItems,
+  formatTime12Hour,
   getMaxOrderableQuantity,
   resolveMenuItemDietaryBadge,
   type MenuItem,
@@ -47,6 +48,7 @@ const CATEGORIES: Array<'All' | MenuItem['category']> = [
 
 export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlaced }) => {
   const {
+    currentUser,
     menu,
     menuLoading,
     settings,
@@ -83,8 +85,11 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
   const [customPhotoInput, setCustomPhotoInput] = useState<string>('');
   const [photoUploadError, setPhotoUploadError] = useState<string | null>(null);
 
-  // Automatically assign an open slot behind the scenes for token generation
+  // Automatically assign an open slot if none is picked yet or if the picked slot fills up
   useEffect(() => {
+    const currentIsUsable =
+      selectedSlotId && slots.some((s) => s.slotId === selectedSlotId && !s.isFull);
+    if (currentIsUsable) return;
     const preferredSlot =
       slots.find((s) => !s.isFull && s.qualifiesForQuietDiscount) ||
       slots.find((s) => !s.isFull) ||
@@ -93,6 +98,16 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
       setSelectedSlotId(preferredSlot.slotId);
     }
   }, [slots, selectedSlotId]);
+
+  const selectedSlot = useMemo(
+    () =>
+      slots.find((s) => s.slotId === selectedSlotId) ||
+      slots.find((s) => !s.isFull && s.qualifiesForQuietDiscount) ||
+      slots.find((s) => !s.isFull) ||
+      slots[0] ||
+      null,
+    [slots, selectedSlotId]
+  );
 
   const filteredMenu = useMemo(
     () =>
@@ -116,14 +131,16 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
     return counts;
   }, [menu]);
 
+  const activeSlotDiscount = selectedSlot?.discountAmount ?? 0;
+
   const cartSummary = useMemo(
     () =>
       computeAuthoritativeOrderSnapshot(
         cart,
         menu,
-        settings.quietSlotDiscount
+        activeSlotDiscount
       ),
-    [cart, menu, settings.quietSlotDiscount]
+    [cart, menu, activeSlotDiscount]
   );
 
   const totalCartItems = useMemo(
@@ -332,12 +349,16 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
                     Campus Price Offer
                   </span>
                   <p className="font-display text-sm sm:text-base font-bold text-slate-900">
-                    Flat ₹{settings.quietSlotDiscount} OFF Every Order
+                    {activeSlotDiscount > 0 && selectedSlot
+                      ? `₹${activeSlotDiscount} OFF Quiet Slot (${formatTime12Hour(selectedSlot.timeStr)})`
+                      : `Up to ₹${settings.quietSlotDiscount} OFF Quiet Slots`}
                   </p>
                   <p className="text-xs text-slate-600">
                     {totalCartItems > 0
-                      ? `₹${cartSummary.discount} saved! Pay ₹${cartSummary.totalAmount} using the side bubble.`
-                      : `Applied automatically when you add items.`}
+                      ? cartSummary.discount > 0
+                        ? `₹${cartSummary.discount} saved! Pay ₹${cartSummary.totalAmount} using the side bubble.`
+                        : `Selected slot is standard rate · Pay ₹${cartSummary.totalAmount}.`
+                      : `Applied automatically on quiet pickup slots.`}
                   </p>
                 </div>
               </div>
@@ -354,9 +375,9 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
             <div className="mac-glass-card flex w-full items-center justify-between rounded-2xl px-4 py-3.5 sm:rounded-3xl sm:px-5">
               <div>
                 <p className="font-display text-sm font-bold text-slate-900">
-                  Flat ₹{settings.quietSlotDiscount} OFF Active
+                  Up to ₹{settings.quietSlotDiscount} OFF Quiet Slots
                 </p>
-                <p className="text-xs text-slate-500">Applied automatically</p>
+                <p className="text-xs text-slate-500">Applied on off-peak pickup slots</p>
               </div>
               <button
                 type="button"
@@ -660,16 +681,18 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
                         }`}
                       />
 
-                      {/* Quick 1-Tap "Edit Pic" Button on Top-Right of Dish Photo */}
-                      <button
-                        type="button"
-                        onClick={() => openPhotoEditor(item)}
-                        title={`Edit picture for ${item.name}`}
-                        aria-label={`Edit picture for ${item.name}`}
-                        className="absolute top-1.5 right-1.5 z-10 flex h-7 w-7 items-center justify-center rounded-full bg-slate-950/75 text-white shadow-xs hover:bg-slate-950 cursor-pointer"
-                      >
-                        <Camera className="h-3.5 w-3.5" />
-                      </button>
+                      {/* Quick 1-Tap "Edit Pic" Button on Top-Right of Dish Photo (Admin only) */}
+                      {currentUser?.role === 'admin' && (
+                        <button
+                          type="button"
+                          onClick={() => openPhotoEditor(item)}
+                          title={`Edit picture for ${item.name}`}
+                          aria-label={`Edit picture for ${item.name}`}
+                          className="absolute top-1.5 right-1.5 z-10 flex h-7 w-7 items-center justify-center rounded-full bg-slate-950/75 text-white shadow-xs hover:bg-slate-950 cursor-pointer"
+                        >
+                          <Camera className="h-3.5 w-3.5" />
+                        </button>
+                      )}
 
                       {isSoldOut && (
                         <div className="absolute inset-0 flex items-center justify-center bg-slate-950/65">
@@ -751,10 +774,12 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
         )}
       </div>
 
-      {/* 4. FLOATING SIDE CART BUBBLE (Docked on bottom-left on phone so right-side ADD/+/- buttons are never covered!) */}
+      {/* 4. FLOATING SIDE CART BUBBLE (Hidden on mobile when cart is empty so dish cards are never covered) */}
       <aside
         aria-label="Floating Side Cart Bubble"
-        className="fixed bottom-16 left-3 z-40 flex items-center gap-2 sm:right-5 sm:bottom-6 sm:left-auto sm:flex-col sm:items-end"
+        className={`fixed bottom-16 left-3 z-40 items-center gap-2 sm:right-5 sm:bottom-6 sm:left-auto sm:flex sm:flex-col sm:items-end ${
+          totalCartItems > 0 ? 'flex' : 'hidden'
+        }`}
       >
         <button
           type="button"
@@ -785,7 +810,7 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
               {totalCartItems > 0 ? `₹${cartSummary.totalAmount}` : 'Cart'}
             </span>
             {totalCartItems > 0 && (
-              <span className="block text-[10px] font-bold text-emerald-100">
+              <span className="block text-[10px] font-bold text-emerald-800 dark:text-emerald-100">
                 View Cart &rarr;
               </span>
             )}
@@ -943,6 +968,58 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
                     })}
                   </div>
 
+                  {/* Pickup Slot Picker */}
+                  {slots.length > 0 && (
+                    <div className="border-t border-slate-200 pt-3.5">
+                      <div className="flex items-center justify-between">
+                        <label className="block text-xs font-bold uppercase tracking-wider text-slate-500">
+                          Pickup Slot
+                        </label>
+                        {selectedSlot && (
+                          <span className="font-mono text-[11px] font-semibold text-slate-600 tabular-nums">
+                            {formatTime12Hour(selectedSlot.timeStr)} · {Math.max(0, selectedSlot.capacity - selectedSlot.bookedCount)} left
+                          </span>
+                        )}
+                      </div>
+                      <div
+                        role="radiogroup"
+                        aria-label="Choose a pickup time slot"
+                        className="mt-2 grid grid-cols-2 gap-2"
+                      >
+                        {slots.slice(0, 6).map((slot) => {
+                          const isSelected = selectedSlot?.slotId === slot.slotId;
+                          const seatsLeft = Math.max(0, slot.capacity - slot.bookedCount);
+                          return (
+                            <button
+                              key={slot.slotId}
+                              type="button"
+                              role="radio"
+                              aria-checked={isSelected}
+                              disabled={slot.isFull}
+                              data-testid={`pickup-slot-${slot.slotId}`}
+                              onClick={() => setSelectedSlotId(slot.slotId)}
+                              className={`flex min-h-[44px] flex-col items-start justify-center rounded-xl border px-3 py-1.5 text-left transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 ${
+                                isSelected ? 'mac-pill-active' : 'mac-pill-inactive'
+                              }`}
+                            >
+                              <span className="flex w-full items-center justify-between gap-1 font-mono text-xs font-bold tabular-nums">
+                                <span>{formatTime12Hour(slot.timeStr)}</span>
+                                {slot.discountAmount > 0 && !slot.isFull && (
+                                  <span className="rounded bg-emerald-500/20 px-1 py-0.5 text-[9px] font-extrabold text-emerald-800">
+                                    -₹{slot.discountAmount}
+                                  </span>
+                                )}
+                              </span>
+                              <span className="text-[10px] font-medium opacity-80">
+                                {slot.isFull ? 'Slot Full' : `${seatsLeft}/${slot.capacity} seats`}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
                   {/* Takeaway vs Dine-In */}
                   <div className="border-t border-slate-200 pt-3.5">
                     <label className="block text-xs font-bold uppercase tracking-wider text-slate-500">
@@ -1061,35 +1138,41 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
                     </div>
                   </div>
 
-                  {checkoutError && (
-                    <p role="alert" className="text-xs font-semibold text-red-600">
-                      {checkoutError}
-                    </p>
-                  )}
-
-                  <button
-                    type="submit"
-                    disabled={
-                      !settings.isOpen ||
-                      orderRateLimit.isLimitReached ||
-                      placingOrder ||
-                      cartSummary.items.length === 0
-                    }
-                    className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-5 py-3 text-base font-extrabold text-white shadow-md transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-slate-300 cursor-pointer"
-                  >
-                    <span>
-                      {placingOrder
-                        ? 'Placing Order...'
-                        : orderRateLimit.isLimitReached
-                          ? `Kitchen Full (${orderRateLimit.ordersInWindow}/${orderRateLimit.maxOrders})`
-                          : settings.testMode
-                            ? `Pay (test) · ₹${cartSummary.totalAmount}`
-                            : `Pay · ₹${cartSummary.totalAmount}`}
-                    </span>
-                  </button>
                 </form>
               )}
             </div>
+
+            {cartSummary.items.length > 0 && (
+              <div className="border-t border-slate-200 px-5 py-3.5 space-y-2">
+                {checkoutError && (
+                  <p role="alert" className="text-xs font-semibold text-red-600">
+                    {checkoutError}
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  form="side-cart-form"
+                  disabled={
+                    !settings.isOpen ||
+                    orderRateLimit.isLimitReached ||
+                    placingOrder ||
+                    cartSummary.items.length === 0
+                  }
+                  className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-5 py-3 text-base font-extrabold text-white shadow-md transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-slate-300 cursor-pointer"
+                >
+                  <span>
+                    {placingOrder
+                      ? 'Placing Order...'
+                      : orderRateLimit.isLimitReached
+                        ? `Kitchen Full (${orderRateLimit.ordersInWindow}/${orderRateLimit.maxOrders})`
+                        : settings.testMode
+                          ? `Pay (test) · ₹${cartSummary.totalAmount}`
+                          : `Pay · ₹${cartSummary.totalAmount}`}
+                  </span>
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}

@@ -47,6 +47,9 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
   const {
     orders,
     myOrders,
+    hasMoreOrders,
+    loadingMoreOrders,
+    loadMoreOrders,
     ordersLoading,
     ordersSyncing,
     settings,
@@ -101,7 +104,7 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
     if (statusFilter === 'campus_live') {
       return [...orders].sort((a, b) => b.createdAtMs - a.createdAtMs);
     }
-    const sourceList = myOrders.length > 0 ? myOrders : orders;
+    const sourceList = myOrders;
     return sourceList.filter((o) => {
       if (statusFilter === 'active') {
         return o.status === 'placed' || o.status === 'preparing' || o.status === 'ready';
@@ -125,7 +128,7 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
         refund?.refundStatus === 'processed'
           ? `Token #${order.tokenNumber} cancelled${
               refund.refundId ? ` · refund ${refund.refundId}` : ''
-            } of ₹${order.totalAmount} processed.`
+            } · ₹${order.totalAmount} refund requested.`
           : `Token #${order.tokenNumber} cancelled. The refund could not be completed automatically — please show your token at the counter.`
       );
     } catch (err: unknown) {
@@ -582,11 +585,19 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
                               : 'Expired (No-Show after 20m in Ready — No Refund)'}
                         </span>
                       </div>
-                      {order.refundStatus === 'processed' && (
+                      {order.refundStatus === 'processed' ? (
                         <span className="font-mono text-xs font-semibold text-emerald-800">
-                          Cashfree Refund Processed ({order.refundId})
+                          Refund Processed{order.refundId ? ` (${order.refundId})` : ''}
                         </span>
-                      )}
+                      ) : order.refundStatus === 'pending' || order.refundStatus === 'processing' ? (
+                        <span className="font-mono text-xs font-semibold text-amber-800">
+                          Refund Pending · ₹{order.totalAmount}
+                        </span>
+                      ) : order.refundStatus === 'failed' ? (
+                        <span className="font-mono text-xs font-semibold text-red-700">
+                          Refund Needs Counter Check
+                        </span>
+                      ) : null}
                     </div>
                   ) : (
                     <div
@@ -839,7 +850,24 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
                       <span>Physical GST Token Bill prints automatically once Kitchen accepts</span>
                     ) : order.refundStatus === 'processed' ? (
                       <span className="font-medium text-emerald-700">
-                        Refunded ₹{order.totalAmount} via Cashfree API ({order.refundId})
+                        Refunded ₹{order.totalAmount} via Cashfree API
+                        {order.refundId ? ` (${order.refundId})` : ''}
+                      </span>
+                    ) : order.refundStatus === 'pending' || order.refundStatus === 'processing' ? (
+                      <span className="font-medium text-amber-700">
+                        Refund of ₹{order.totalAmount} requested · awaiting settlement confirmation
+                      </span>
+                    ) : order.refundStatus === 'failed' ? (
+                      <span className="font-medium text-red-700">
+                        Automatic refund failed · show Token #{order.tokenNumber} at the counter
+                      </span>
+                    ) : order.status === 'cancelled' ? (
+                      <span className="font-medium text-red-700">Order cancelled before preparation</span>
+                    ) : order.status === 'rejected' ? (
+                      <span className="font-medium text-red-700">Order rejected by kitchen</span>
+                    ) : order.status === 'no_show' ? (
+                      <span className="font-medium text-red-700">
+                        Order expired (no-show after 20 min in Ready)
                       </span>
                     ) : (
                       <span className="font-semibold text-emerald-700">
@@ -919,6 +947,20 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
               </article>
             );
           })}
+
+          {hasMoreOrders && (
+            <div className="flex justify-center pt-2">
+              <button
+                type="button"
+                disabled={loadingMoreOrders}
+                onClick={() => void loadMoreOrders()}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-300 bg-white px-5 py-2 text-xs font-bold text-slate-900 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${loadingMoreOrders ? 'animate-spin' : ''}`} />
+                <span>{loadingMoreOrders ? 'Loading older orders...' : 'Load Older Orders'}</span>
+              </button>
+            </div>
+          )}
         </div>
       )}
         </>

@@ -189,15 +189,17 @@ export const ThemeModeControl: React.FC = () => {
             key={opt.id}
             type="button"
             aria-pressed={active}
+            aria-label={`Switch theme to ${opt.label}`}
+            title={opt.label}
             onClick={() => setThemePreference(opt.id)}
-            className={`inline-flex min-h-[28px] items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold cursor-pointer whitespace-nowrap ${
+            className={`inline-flex min-h-[28px] items-center gap-1 rounded-lg px-1.5 py-1 text-[11px] font-semibold cursor-pointer whitespace-nowrap sm:px-2 ${
               active
                 ? 'mac-pill-active'
                 : 'text-slate-600 hover:bg-white hover:text-slate-900'
             }`}
           >
-            <Icon className="h-3 w-3" />
-            <span>{opt.label}</span>
+            <Icon className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
+            <span className="hidden sm:inline">{opt.label}</span>
           </button>
         );
       })}
@@ -374,7 +376,7 @@ const StudentOrderingWebsite: React.FC<{
   return (
     <div className="ios-ambient-canvas min-h-screen text-slate-900">
       {/* Top Bar Contract: 3 Zones */}
-      <header className="mac-glass-bar sticky top-0 z-30 flex h-14 items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
+      <header className="mac-glass-bar sticky top-0 z-30 flex h-14 items-center justify-between gap-2 px-3 sm:gap-4 sm:px-6 lg:px-8">
         {/* Zone 1: Single text element wordmark */}
         <a
           href="#menu"
@@ -382,7 +384,7 @@ const StudentOrderingWebsite: React.FC<{
             e.preventDefault();
             selectTab('menu');
           }}
-          className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+          className="font-display text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 sm:text-lg"
         >
           Saptien <span className="hidden text-xs font-semibold text-amber-600 sm:inline">· SAPTHAGIRI NPS UNIVERSITY</span>
         </a>
@@ -431,14 +433,14 @@ const StudentOrderingWebsite: React.FC<{
         </nav>
 
         {/* Zone 3: Theme Mode + Class QR Code / Setup Guide */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0 sm:gap-2">
           {isStudentOnlyPreview && !isUrlStudentOnly && (
             <button
               type="button"
               onClick={onExitStudentOnlyPreview}
               className="mac-pill-active inline-flex min-h-[32px] items-center gap-1 rounded-xl px-2.5 py-1 text-[11px] font-bold cursor-pointer whitespace-nowrap"
             >
-              <span>Exit Student-Only Preview</span>
+              <span>Exit Preview</span>
             </button>
           )}
           <StudentsOnlinePill />
@@ -448,11 +450,12 @@ const StudentOrderingWebsite: React.FC<{
             <button
               type="button"
               onClick={onOpenClassQr}
+              title="Class QR (Student-Only)"
               aria-label="Open Classroom Student-Only QR Code"
-              className="mac-pill-inactive inline-flex min-h-[34px] items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
+              className="mac-pill-inactive inline-flex min-h-[34px] items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer sm:px-3"
             >
               <QrCode className="h-3.5 w-3.5 text-amber-600" />
-              <span>Class QR</span>
+              <span className="hidden sm:inline">Class QR</span>
             </button>
           )}
           {!isUrlStudentOnly && (
@@ -585,10 +588,10 @@ const KitchenPortalWebsite: React.FC<{ onOpenGuide: () => void }> = ({ onOpenGui
 
   return (
     <div className="ios-ambient-canvas min-h-screen text-slate-900">
-      <header className="mac-glass-bar sticky top-0 z-30 flex h-14 items-center justify-between gap-8 px-4 sm:px-6 lg:px-8">
+      <header className="mac-glass-bar sticky top-0 z-30 flex h-14 items-center justify-between gap-2 px-3 sm:gap-6 sm:px-6 lg:px-8">
         <a
           href="/?portal=kitchen"
-          className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+          className="font-display text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 sm:text-lg"
         >
           Saptien Kitchen <span className="hidden text-xs font-semibold text-amber-600 sm:inline">· SAPTHAGIRI NPS UNIVERSITY</span>
         </a>
@@ -600,7 +603,7 @@ const KitchenPortalWebsite: React.FC<{ onOpenGuide: () => void }> = ({ onOpenGui
           </span>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0 sm:gap-2">
           <StudentsOnlinePill />
           <SyncStatusPill />
           <ThemeModeControl />
@@ -614,7 +617,9 @@ const KitchenPortalWebsite: React.FC<{ onOpenGuide: () => void }> = ({ onOpenGui
           <button
             type="button"
             onClick={logout}
-            className="mac-pill-inactive inline-flex min-h-[34px] items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold text-slate-800 whitespace-nowrap cursor-pointer"
+            aria-label="Sign Out"
+            title="Sign Out"
+            className="mac-pill-inactive inline-flex min-h-[34px] items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-semibold text-slate-800 whitespace-nowrap cursor-pointer sm:px-3"
           >
             <LogOut className="h-3.5 w-3.5 text-amber-600" />
             <span className="hidden sm:inline">Sign Out</span>
@@ -638,12 +643,12 @@ const AdminAndPaymentWebsite: React.FC<{ onOpenGuide: () => void }> = ({ onOpenG
 
   return (
     <div className="ios-ambient-canvas min-h-screen text-slate-900">
-      <header className="mac-glass-bar sticky top-0 z-30 flex h-14 items-center justify-between gap-8 px-4 sm:px-6 lg:px-8">
+      <header className="mac-glass-bar sticky top-0 z-30 flex h-14 items-center justify-between gap-2 px-3 sm:gap-6 sm:px-6 lg:px-8">
         <a
           href="/?portal=admin"
-          className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+          className="font-display text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 sm:text-lg"
         >
-          Saptien Payment &amp; Admin <span className="hidden text-xs font-semibold text-amber-600 sm:inline">· SAPTHAGIRI NPS UNIVERSITY</span>
+          Saptien <span className="hidden sm:inline">Payment &amp; </span>Admin <span className="hidden text-xs font-semibold text-amber-600 sm:inline">· SAPTHAGIRI NPS UNIVERSITY</span>
         </a>
 
         <div className="hidden items-center gap-3 text-xs font-medium text-slate-600 lg:flex">
@@ -653,7 +658,7 @@ const AdminAndPaymentWebsite: React.FC<{ onOpenGuide: () => void }> = ({ onOpenG
           </span>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0 sm:gap-2">
           <StudentsOnlinePill />
           <SyncStatusPill />
           <ThemeModeControl />
@@ -667,7 +672,9 @@ const AdminAndPaymentWebsite: React.FC<{ onOpenGuide: () => void }> = ({ onOpenG
           <button
             type="button"
             onClick={logout}
-            className="mac-pill-inactive inline-flex min-h-[34px] items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold text-slate-800 whitespace-nowrap cursor-pointer"
+            aria-label="Sign Out"
+            title="Sign Out"
+            className="mac-pill-inactive inline-flex min-h-[34px] items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-semibold text-slate-800 whitespace-nowrap cursor-pointer sm:px-3"
           >
             <LogOut className="h-3.5 w-3.5 text-amber-600" />
             <span className="hidden sm:inline">Sign Out</span>

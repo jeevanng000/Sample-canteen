@@ -9,7 +9,7 @@ export type OrderStatus =
   | 'rejected'
   | 'no_show';
 
-export type RefundStatus = 'none' | 'processing' | 'processed' | 'failed';
+export type RefundStatus = 'none' | 'pending' | 'processing' | 'processed' | 'failed';
 
 export type OrderType = 'takeaway' | 'dine_in';
 
@@ -507,7 +507,13 @@ export function computeAuthoritativeOrderSnapshot(
     });
   }
 
-  const subtotal = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
+  // Everything is an integer in rupees. The security rules recompute
+  // subtotal == sum(price * quantity) and total == subtotal - discount, so a
+  // fractional value here would be rejected at write time, not silently rounded.
+  const subtotal = items.reduce(
+    (sum, item) => sum + Math.round(Number(item.price)) * Math.round(Number(item.quantity)),
+    0
+  );
   const maxPrepTimeMinutes = items.reduce(
     (max, item) => Math.max(max, item.prepTimeMinutes),
     0
@@ -516,7 +522,7 @@ export function computeAuthoritativeOrderSnapshot(
   // and a ₹1 floor on the payable total — exactly what the rules validate.
   const safeDiscount =
     subtotal > 1
-      ? Math.min(subtotal - 1, 500, Math.max(0, Number(serverDiscount) || 0))
+      ? Math.min(subtotal - 1, 500, Math.max(0, Math.round(Number(serverDiscount) || 0)))
       : 0;
   const totalAmount = subtotal - safeDiscount;
 
@@ -1848,6 +1854,72 @@ export function getMaxOrderableQuantity(
   return Math.max(0, Math.min(MAX_ORDERABLE_QTY_PER_ITEM, availableStock));
 }
 
+/** How long after placing an order a refund may still be issued from the app. */
+export const REFUND_WINDOW_MS = 6 * 60 * 60 * 1000;
+
+export interface RefundDecision {
+  allowed: boolean;
+  /** Amount the SERVER will refund — never the amount the caller asked for. */
+  amount: number;
+  reason: string;
+  paymentId: string;
+}
+
+/**
+ * Decide whether a refund may be issued for an order.
+ * Pure helper shared by the server refund route and unit tests.
+ */
+export function validateRefundRequest(args: {
+  order: {
+    totalAmount: number;
+    paymentId: string;
+    createdAtMs: number;
+    status: string;
+    refundStatus?: string;
+  } | null;
+  requestedAmount: number;
+  nowMs: number;
+  maxAgeMs?: number;
+}): RefundDecision {
+  const { order, requestedAmount, nowMs } = args;
+  const maxAgeMs = args.maxAgeMs ?? REFUND_WINDOW_MS;
+  const deny = (reason: string): RefundDecision => ({
+    allowed: false,
+    amount: 0,
+    reason,
+    paymentId: '',
+  });
+
+  if (!order) return deny('Order not found.');
+  if (order.refundStatus === 'processed') return deny('This order has already been refunded.');
+  if (!['placed', 'preparing', 'ready'].includes(order.status)) {
+    return deny(`An order that is "${order.status}" cannot be refunded.`);
+  }
+  const totalAmount = Math.round(Number(order.totalAmount));
+  if (!Number.isFinite(totalAmount) || totalAmount <= 0) {
+    return deny('The stored order has no refundable amount.');
+  }
+  const age = nowMs - Number(order.createdAtMs);
+  if (!Number.isFinite(age) || age < 0 || age > maxAgeMs) {
+    return deny('This order is outside the refund window — raise it at the counter.');
+  }
+  if (!Number.isFinite(requestedAmount) || requestedAmount <= 0) {
+    return deny('refundAmount must be greater than 0.');
+  }
+  if (Math.round(requestedAmount) !== totalAmount) {
+    return deny('Refund amount does not match the amount collected for this order.');
+  }
+  const paymentId = String(order.paymentId || '').trim();
+  if (!paymentId) return deny('This order has no captured payment to refund.');
+
+  return {
+    allowed: true,
+    amount: totalAmount,
+    reason: 'Refund approved',
+    paymentId,
+  };
+}
+
 export function clampCartToMenuInventory(
   cart: Record<string, number>,
   menu: MenuItem[]
@@ -2229,5 +2301,67 @@ export function shouldShowOrdersSkeleton(params: {
     // ignore malformed URL params
   }
   return false;
+}
+
+export const ORDER_PAGE_SIZE = 20;
+export const STAFF_ORDER_PAGE_SIZE = 50;
+export const CUSTOMERS_PAGE_SIZE = 30;
+export const FIRESTORE_BATCH_LIMIT = 400;
+
+/**
+ * Merges a live page of Firestore documents with previously loaded cursor pages,
+ * letting the live snapshot win on duplicate IDs while preserving chronological order.
+ */
+export function mergePaginatedRecords<T extends { id: string }>(
+  livePage: T[],
+  olderPages: T[]
+): T[] {
+  const seen = new Set<string>();
+  const merged: T[] = [];
+  for (const item of livePage) {
+    if (!item || !item.id || seen.has(item.id)) continue;
+    seen.add(item.id);
+    merged.push(item);
+  }
+  for (const item of olderPages) {
+    if (!item || !item.id || seen.has(item.id)) continue;
+    seen.add(item.id);
+    merged.push(item);
+  }
+  return merged;
+}
+
+/**
+ * Merges the live staff roster, first directory page, and cursor-paginated user pages
+ * without duplicate UIDs.
+ */
+export function mergePaginatedUsers<T extends { uid: string }>(
+  staffUsers: T[],
+  livePage: T[],
+  olderPages: T[]
+): T[] {
+  const byUid = new Map<string, T>();
+  for (const user of olderPages) {
+    if (user?.uid) byUid.set(user.uid, user);
+  }
+  for (const user of livePage) {
+    if (user?.uid) byUid.set(user.uid, user);
+  }
+  for (const staff of staffUsers) {
+    if (staff?.uid) byUid.set(staff.uid, staff);
+  }
+  return Array.from(byUid.values());
+}
+
+/**
+ * Splits a list of write operations into safe Firestore WriteBatch chunks (< 500 ops).
+ */
+export function chunkArray<T>(items: T[], chunkSize: number = FIRESTORE_BATCH_LIMIT): T[][] {
+  const safeSize = Math.max(1, Math.min(500, Math.floor(chunkSize)));
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += safeSize) {
+    chunks.push(items.slice(i, i + safeSize));
+  }
+  return chunks;
 }
 

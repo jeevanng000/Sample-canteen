@@ -36,6 +36,9 @@ export const KitchenQueueView: React.FC = () => {
     currentUser,
     navigateToPortal,
     orders,
+    hasMoreOrders,
+    loadingMoreOrders,
+    loadMoreOrders,
     menu,
     settings,
     orderRateLimit,
@@ -919,6 +922,20 @@ export const KitchenQueueView: React.FC = () => {
               </div>
             </div>
           ))}
+
+          {hasMoreOrders && (
+            <div className="flex justify-center pt-2">
+              <button
+                type="button"
+                disabled={loadingMoreOrders}
+                onClick={() => void loadMoreOrders()}
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-slate-300 bg-white px-5 py-2 text-xs font-bold text-slate-900 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+              >
+                <Clock className={`h-3.5 w-3.5 ${loadingMoreOrders ? 'animate-spin' : ''}`} />
+                <span>{loadingMoreOrders ? 'Loading older orders...' : 'Load Older Orders'}</span>
+              </button>
+            </div>
+          )}
         </div>
       )}
 
