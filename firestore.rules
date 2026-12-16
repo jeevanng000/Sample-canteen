@@ -170,12 +170,16 @@ service cloud.firestore {
     function isPaymentModeValid(data) {
       return (
         data.paymentMode == 'test' &&
-        (!exists(/databases/$(database)/documents/settings/global) || settingsDoc().data.testMode == true) &&
+        (!exists(/databases/$(database)/documents/settings/global) || ('testMode' in settingsDoc().data && settingsDoc().data.testMode == true)) &&
         data.paymentId.matches('^test_.*')
       ) || (
         data.paymentMode == 'cashfree' &&
         data.paymentId.size() >= 6 &&
         !data.paymentId.matches('^test_.*')
+      ) || (
+        data.paymentMode == 'saptienpay' &&
+        data.paymentId.size() >= 10 &&
+        data.paymentId.matches('^sp_pay_.*')
       );
     }
 
@@ -223,7 +227,7 @@ service cloud.firestore {
         data.subtotal is number && data.subtotal >= 1 && data.subtotal <= 125000 &&
         data.discount is number && data.discount >= 0 &&
         data.status in ['placed', 'preparing', 'ready', 'collected', 'cancelled', 'rejected', 'no_show'] &&
-        data.paymentMode in ['test', 'cashfree'] &&
+        data.paymentMode in ['test', 'cashfree', 'saptienpay'] &&
         data.paymentId is string && data.paymentId.size() >= 1 && data.paymentId.size() <= 128 &&
         data.refundStatus in ['none', 'pending', 'processing', 'processed', 'failed'] &&
         data.maxPrepTimeMinutes is number && data.maxPrepTimeMinutes >= 1 &&
@@ -388,15 +392,24 @@ service cloud.firestore {
       allow update: if isSignedIn() && isValidId(dateStr) && isValidDailyCounter(incoming()) &&
         (
           (
+            'dateStr' in existing() &&
             incoming().dateStr == existing().dateStr &&
             incoming().diff(existing()).affectedKeys().hasOnly(['lastToken', 'updatedAt']) &&
             incoming().lastToken == existing().lastToken + 1
           ) ||
           (
-            isKitchenOrAdmin() &&
             !('dateStr' in existing()) &&
+            incoming().dateStr == dateStr &&
             incoming().diff(existing()).affectedKeys().hasOnly(['dateStr', 'lastToken', 'updatedAt']) &&
-            incoming().lastToken == existing().lastToken
+            (
+              (isKitchenOrAdmin() && incoming().lastToken == existing().lastToken) ||
+              incoming().lastToken == existing().lastToken + 1
+            )
+          ) ||
+          (
+            isKitchenOrAdmin() &&
+            incoming().dateStr == dateStr &&
+            incoming().lastToken >= 101
           )
         );
       allow delete: if false;
@@ -419,7 +432,7 @@ service cloud.firestore {
         presenceId.matches('^p_' + request.auth.uid + '_.+') &&
         incoming().keys().hasAll(['userId', 'portal', 'role', 'lastSeenMs']) &&
         incoming().keys().hasOnly(['userId', 'portal', 'role', 'lastSeenMs']) &&
-        incoming().portal in ['order', 'kitchen', 'admin'] &&
+        incoming().portal in ['order', 'kitchen', 'admin', 'gateway'] &&
         incoming().role in ['customer', 'kitchen', 'admin'] &&
         incoming().role == expectedUserRole() &&
         incoming().lastSeenMs is number &&

@@ -63,14 +63,24 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
     pushAlertsEnabled,
     enableBrowserPushNotifications,
     togglePushAlertsEnabled,
+    effectiveLayout,
+    layoutMode,
   } = useCanteen();
+
+  const isPhoneLayout = effectiveLayout === 'phone';
 
   const [selectedCategory, setSelectedCategory] = useState<'All' | MenuItem['category']>('All');
   const [dietFilter, setDietFilter] = useState<'all' | 'veg' | 'non_veg'>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Side Cart Bubble Drawer State (never forces the user to scroll down)
+  // Side Cart Bubble Drawer State (Phone Ratio)
   const [isCartDrawerOpen, setIsCartDrawerOpen] = useState(false);
+
+  useEffect(() => {
+    if (!isPhoneLayout && isCartDrawerOpen) {
+      setIsCartDrawerOpen(false);
+    }
+  }, [isPhoneLayout, isCartDrawerOpen]);
   const [orderType, setOrderType] = useState<OrderType>('takeaway');
   const [tableNumber, setTableNumber] = useState('');
   const [selectedSlotId, setSelectedSlotId] = useState<string>('');
@@ -79,6 +89,7 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
   const [showOfferToast, setShowOfferToast] = useState<boolean>(true);
   const [isPaymentTermsOpen, setIsPaymentTermsOpen] = useState<boolean>(false);
   const [acceptedPaymentTerms, setAcceptedPaymentTerms] = useState<boolean>(true);
+  const [paymentChannel, setPaymentChannel] = useState<'saptienpay' | 'test'>('saptienpay');
 
   // Dish Picture Editor Modal State
   const [editingPhotoItem, setEditingPhotoItem] = useState<MenuItem | null>(null);
@@ -225,6 +236,7 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
         orderType,
         tableNumber,
         slotId: fallbackSlotId,
+        paymentChannel: settings.testMode ? paymentChannel : 'saptienpay',
       });
       setIsCartDrawerOpen(false);
       onOrderPlaced();
@@ -249,11 +261,722 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
     togglePushAlertsEnabled(!pushAlertsEnabled);
   };
 
+  const renderMenuSearchAndCategories = () => (
+    <section className="space-y-2.5" aria-label="Menu search and categories">
+      <div className={isPhoneLayout ? 'flex flex-col gap-2.5' : 'flex flex-row items-center gap-2.5'}>
+        {/* Search Box */}
+        <div className="relative flex-1">
+          <label htmlFor="menu-search" className="sr-only">
+            Search menu items
+          </label>
+          <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
+          <input
+            id="menu-search"
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search Benne Dosa, Thatte Idli, Kaapi, Donne Biryani..."
+            className="min-h-[44px] w-full rounded-2xl border border-white/80 pr-9 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-amber-500 focus:outline-hidden"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              aria-label="Clear search"
+              className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-full p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
+        </div>
+
+        {/* Simple Veg / Non-Veg Toggle */}
+        <div
+          role="group"
+          aria-label="Dietary preference filter"
+          className={`mac-pill-inactive rounded-2xl p-1 ${
+            isPhoneLayout ? 'grid grid-cols-3' : 'inline-flex shrink-0'
+          }`}
+        >
+          <button
+            type="button"
+            aria-pressed={dietFilter === 'all'}
+            onClick={() => setDietFilter('all')}
+            className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs sm:text-sm font-bold cursor-pointer whitespace-nowrap ${
+              dietFilter === 'all'
+                ? 'mac-pill-active'
+                : 'text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <span>All</span>
+          </button>
+          <button
+            type="button"
+            aria-pressed={dietFilter === 'veg'}
+            onClick={() => setDietFilter('veg')}
+            className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs sm:text-sm font-bold cursor-pointer whitespace-nowrap ${
+              dietFilter === 'veg'
+                ? 'mac-pill-active'
+                : 'text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <span
+              aria-hidden="true"
+              className="inline-block h-2.5 w-2.5 rounded-xs border border-emerald-700 bg-emerald-600"
+            />
+            <span>Pure Veg</span>
+          </button>
+          <button
+            type="button"
+            aria-pressed={dietFilter === 'non_veg'}
+            onClick={() => setDietFilter('non_veg')}
+            className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs sm:text-sm font-bold cursor-pointer whitespace-nowrap ${
+              dietFilter === 'non_veg'
+                ? 'mac-pill-active'
+                : 'text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <span
+              aria-hidden="true"
+              className="inline-block h-2.5 w-2.5 rounded-xs border border-red-700 bg-red-600"
+            />
+            <span>Non-Veg</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Category Tabs */}
+      <div
+        role="tablist"
+        aria-label="Menu categories"
+        className="flex items-center gap-2 overflow-x-auto pb-1"
+      >
+        {CATEGORIES.map((category) => {
+          const active = selectedCategory === category;
+          const count = categoryCounts[category] ?? 0;
+          return (
+            <button
+              key={category}
+              role="tab"
+              aria-selected={active}
+              type="button"
+              onClick={() => setSelectedCategory(category)}
+              className={`inline-flex min-h-[42px] items-center gap-1.5 rounded-2xl border px-3.5 py-2 text-xs sm:text-sm font-bold cursor-pointer whitespace-nowrap shrink-0 ${
+                active ? 'mac-pill-active' : 'mac-pill-inactive'
+              }`}
+            >
+              <span>{category}</span>
+              <span className="font-mono text-xs opacity-75 tabular-nums">({count})</span>
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
+
+  const renderMenuCardsGrid = () => {
+    const gridColsClass = isPhoneLayout ? 'grid-cols-1 gap-2.5' : 'grid-cols-2 gap-3.5';
+
+    if (menuLoading) {
+      return (
+        <div className={`grid ${gridColsClass}`}>
+          {[1, 2, 3, 4, 5, 6].map((n) => (
+            <div
+              key={n}
+              className="h-36 animate-pulse rounded-3xl border border-slate-200 bg-white p-4"
+            />
+          ))}
+        </div>
+      );
+    }
+
+    if (filteredMenu.length === 0) {
+      return (
+        <div className="rounded-3xl border border-slate-200 bg-white p-10 text-center">
+          <Utensils className="mx-auto h-10 w-10 text-slate-400" />
+          <h3 className="mt-3 font-display text-lg font-bold text-slate-900">
+            No dishes found
+          </h3>
+          <p className="mt-1 text-sm text-slate-500">
+            Try clearing your search or choosing &ldquo;All&rdquo; categories.
+          </p>
+          <button
+            type="button"
+            onClick={resetFilters}
+            className="mt-4 min-h-[44px] rounded-xl bg-slate-900 px-5 py-2 text-sm font-bold text-white hover:bg-slate-800 cursor-pointer"
+          >
+            Show All Dishes
+          </button>
+        </div>
+      );
+    }
+
+    return (
+      <div className={`grid ${gridColsClass}`}>
+        {filteredMenu.map((item) => {
+          const qty = cart[item.id] || 0;
+          const inventoryStatus = evaluateMenuItemInventory(item);
+          const maxOrderableQty = getMaxOrderableQuantity(item);
+          const isSoldOut =
+            !item.available || inventoryStatus.isOutOfStock || maxOrderableQty <= 0;
+          const isAtStockLimit = qty > 0 && qty >= maxOrderableQty;
+          const dietaryBadge = resolveMenuItemDietaryBadge(item);
+
+          const badgeStyleClass =
+            dietaryBadge === 'Vegan'
+              ? 'dietary-badge-vegan'
+              : dietaryBadge === 'High Protein'
+                ? 'dietary-badge-protein'
+                : 'dietary-badge-spicy';
+
+          const BadgeIcon =
+            dietaryBadge === 'Vegan'
+              ? Leaf
+              : dietaryBadge === 'High Protein'
+                ? Zap
+                : Flame;
+
+          return (
+            <article
+              key={item.id}
+              data-testid={`menu-card-${item.id}`}
+              className={`mac-glass-card menu-card-perf flex items-start justify-between gap-3 rounded-2xl sm:rounded-3xl p-3 sm:p-4 ${
+                isSoldOut ? 'opacity-65' : ''
+              }`}
+            >
+              {/* Left Side: Veg/Non-Veg Symbol + Dietary Badge, Dish Title, Price, Description */}
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span
+                    aria-label={item.isVeg ? 'Vegetarian' : 'Non-Vegetarian'}
+                    className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-xs border-2 ${
+                      item.isVeg ? 'border-emerald-600' : 'border-red-600'
+                    }`}
+                  >
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        item.isVeg ? 'bg-emerald-600' : 'bg-red-600'
+                      }`}
+                    />
+                  </span>
+                  <span
+                    className={`text-xs font-bold ${
+                      item.isVeg ? 'text-emerald-700' : 'text-red-700'
+                    }`}
+                  >
+                    {item.isVeg ? 'Veg' : 'Non-Veg'}
+                  </span>
+                  <span aria-hidden="true" className="text-slate-300">
+                    ·
+                  </span>
+                  <span className="inline-flex items-center gap-1 font-mono text-xs text-slate-500 tabular-nums">
+                    <Clock className="h-3 w-3" />
+                    {item.prepTimeMinutes}m
+                  </span>
+                  <span
+                    aria-label={`Dietary badge: ${dietaryBadge}`}
+                    className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold tracking-tight leading-none whitespace-nowrap ${badgeStyleClass}`}
+                  >
+                    <BadgeIcon className="h-2.5 w-2.5 shrink-0" />
+                    <span>{dietaryBadge}</span>
+                  </span>
+                  <span
+                    data-testid={`menu-item-stock-${item.id}`}
+                    className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[10px] font-bold tracking-tight leading-none whitespace-nowrap tabular-nums ${
+                      isSoldOut
+                        ? 'bg-red-100 text-red-700 border border-red-200'
+                        : inventoryStatus.isLowStockWarning
+                          ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                          : 'bg-slate-100 text-slate-600 border border-slate-200'
+                    }`}
+                  >
+                    {inventoryStatus.isLowStockWarning && (
+                      <AlertTriangle className="h-2.5 w-2.5 shrink-0 text-amber-600" />
+                    )}
+                    <span>
+                      {isSoldOut
+                        ? '0 in stock'
+                        : inventoryStatus.isLowStockWarning
+                          ? `Only ${inventoryStatus.inventoryCount} left`
+                          : `${inventoryStatus.inventoryCount} in stock`}
+                    </span>
+                  </span>
+                </div>
+
+                <h3 className="mt-1 font-display text-base sm:text-lg font-bold leading-snug text-slate-900">
+                  {item.name}
+                </h3>
+
+                <p className="mt-0.5 font-mono text-base sm:text-lg font-extrabold text-slate-900 tabular-nums">
+                  ₹{item.price}
+                </p>
+
+                <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-slate-600">
+                  {item.description}
+                </p>
+              </div>
+
+              {/* Right Side: Square Dish Photo + Edit Pic Button + Overlapping ADD / - 1 + */}
+              <div className="relative flex w-26 sm:w-28 shrink-0 flex-col items-center pb-2">
+                <div className="relative h-24 w-26 sm:h-26 sm:w-28 overflow-hidden rounded-2xl border border-slate-200 bg-slate-900">
+                  <img
+                    src={item.photo}
+                    alt={item.name}
+                    loading="lazy"
+                    decoding="async"
+                    referrerPolicy="no-referrer"
+                    className={`h-full w-full object-cover ${
+                      isSoldOut ? 'grayscale' : ''
+                    }`}
+                  />
+
+                  {currentUser?.role === 'admin' && (
+                    <button
+                      type="button"
+                      onClick={() => openPhotoEditor(item)}
+                      title={`Edit picture for ${item.name}`}
+                      aria-label={`Edit picture for ${item.name}`}
+                      className="absolute top-1.5 right-1.5 z-10 flex h-7 w-7 items-center justify-center rounded-full bg-slate-950/75 text-white shadow-xs hover:bg-slate-950 cursor-pointer"
+                    >
+                      <Camera className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+
+                  {isSoldOut && (
+                    <div className="absolute inset-0 flex items-center justify-center bg-slate-950/65">
+                      <span className="rounded-lg bg-red-600 px-2 py-0.5 text-[10px] font-bold uppercase text-white">
+                        Sold Out
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="-mt-3.5 z-10 w-24">
+                  {isSoldOut ? (
+                    <div className="flex min-h-[38px] w-full items-center justify-center rounded-xl border border-slate-300 bg-slate-100 px-2 py-1 text-center text-xs font-bold text-slate-500">
+                      Sold Out
+                    </div>
+                  ) : qty === 0 ? (
+                    <button
+                      type="button"
+                      data-testid={`add-to-cart-${item.id}`}
+                      disabled={!settings.isOpen}
+                      onClick={() => setItemQuantity(item.id, 1)}
+                      aria-label={`Add ${item.name} to cart`}
+                      className="swiggy-add-btn flex min-h-[40px] w-full items-center justify-center gap-1 rounded-xl px-2.5 py-1.5 text-sm font-extrabold tracking-wide disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+                    >
+                      <span>ADD</span>
+                      <Plus className="h-4 w-4 stroke-[2.8]" />
+                    </button>
+                  ) : (
+                    <div className="flex min-h-[40px] w-full items-center justify-between rounded-xl bg-emerald-600 px-1 py-1 text-white shadow-md">
+                      <button
+                        type="button"
+                        data-testid={`decrease-qty-${item.id}`}
+                        onClick={() => setItemQuantity(item.id, qty - 1)}
+                        aria-label={`Decrease quantity of ${item.name}`}
+                        className="flex h-8 w-8 items-center justify-center rounded-lg text-white hover:bg-emerald-700 cursor-pointer"
+                      >
+                        <Minus className="h-4 w-4 stroke-[2.8]" />
+                      </button>
+                      <span
+                        data-testid={`item-qty-${item.id}`}
+                        className="font-mono text-sm sm:text-base font-extrabold tabular-nums"
+                      >
+                        {qty}
+                      </span>
+                      <button
+                        type="button"
+                        data-testid={`increase-qty-${item.id}`}
+                        disabled={qty >= maxOrderableQty}
+                        onClick={() => setItemQuantity(item.id, qty + 1)}
+                        aria-label={`Increase quantity of ${item.name}`}
+                        title={
+                          qty >= maxOrderableQty
+                            ? `Only ${maxOrderableQty} available in stock`
+                            : `Add one more ${item.name}`
+                        }
+                        className="flex h-8 w-8 items-center justify-center rounded-lg text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+                      >
+                        <Plus className="h-4 w-4 stroke-[2.8]" />
+                      </button>
+                    </div>
+                  )}
+                  {isAtStockLimit && (
+                    <p
+                      data-testid={`stock-limit-hint-${item.id}`}
+                      className="mt-1 text-center font-mono text-[10px] font-bold text-amber-700 tabular-nums"
+                    >
+                      {inventoryStatus.inventoryCount <= 9
+                        ? `Max ${maxOrderableQty} in stock`
+                        : `Max ${maxOrderableQty} per order`}
+                    </p>
+                  )}
+                </div>
+              </div>
+            </article>
+          );
+        })}
+      </div>
+    );
+  };
+
+  const renderCartBody = () => {
+    if (cartSummary.items.length === 0) {
+      return (
+        <div className="py-8 text-center">
+          <ShoppingBag className="mx-auto h-10 w-10 text-slate-300" />
+          <p className="mt-3 font-display text-base font-bold text-slate-800">
+            Your cart is empty
+          </p>
+          <p className="mt-1 text-xs text-slate-500">
+            Tap <strong className="text-emerald-700">ADD +</strong> on any dish to start an order.
+          </p>
+          {selectedSlot && (
+            <div className="mt-4 rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-left text-xs">
+              <p className="font-bold uppercase tracking-wider text-slate-500">Next Pickup Slot</p>
+              <p className="mt-1 font-mono font-bold text-slate-900 tabular-nums">
+                {formatTime12Hour(selectedSlot.timeStr)} ·{' '}
+                <span className="text-emerald-700">
+                  {Math.max(0, selectedSlot.capacity - selectedSlot.bookedCount)}/{selectedSlot.capacity} seats left
+                </span>
+              </p>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    return (
+      <form id="side-cart-form" onSubmit={handleCheckoutSubmit} className="space-y-4">
+        <div className="space-y-2.5">
+          {cartSummary.items.map((item) => {
+            const liveMenuItem = menu.find((m) => m.id === item.itemId);
+            const maxCartQty = liveMenuItem
+              ? getMaxOrderableQuantity(liveMenuItem)
+              : item.quantity;
+            const liveStock = liveMenuItem
+              ? evaluateMenuItemInventory(liveMenuItem).inventoryCount
+              : item.quantity;
+            const reachedStockCap = item.quantity >= maxCartQty;
+
+            return (
+              <div
+                key={item.itemId}
+                className="flex items-center justify-between gap-2 rounded-2xl border border-slate-100 bg-slate-50 p-3"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      aria-hidden="true"
+                      className={`inline-block h-2.5 w-2.5 shrink-0 rounded-full ${
+                        item.isVeg ? 'bg-emerald-600' : 'bg-red-600'
+                      }`}
+                    />
+                    <p className="truncate text-sm font-bold text-slate-900">
+                      {item.name}
+                    </p>
+                  </div>
+                  <p className="mt-0.5 pl-4 font-mono text-xs text-slate-500 tabular-nums">
+                    ₹{item.price} each · {liveStock} in stock
+                    {reachedStockCap ? (
+                      <span className="ml-1.5 font-bold text-amber-700">
+                        (Max {maxCartQty})
+                      </span>
+                    ) : null}
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <div className="inline-flex h-9 items-center rounded-xl border border-emerald-600 bg-white px-1">
+                    <button
+                      type="button"
+                      data-testid={`cart-decrease-qty-${item.itemId}`}
+                      onClick={() => setItemQuantity(item.itemId, item.quantity - 1)}
+                      aria-label={`Remove one ${item.name}`}
+                      className="flex h-7 w-7 items-center justify-center rounded-lg font-bold text-emerald-700 hover:bg-emerald-50 cursor-pointer"
+                    >
+                      -
+                    </button>
+                    <span
+                      data-testid={`cart-item-qty-${item.itemId}`}
+                      className="w-6 text-center font-mono text-sm font-extrabold text-slate-900 tabular-nums"
+                    >
+                      {item.quantity}
+                    </span>
+                    <button
+                      type="button"
+                      data-testid={`cart-increase-qty-${item.itemId}`}
+                      disabled={item.quantity >= maxCartQty}
+                      onClick={() => setItemQuantity(item.itemId, item.quantity + 1)}
+                      aria-label={`Add one more ${item.name}`}
+                      className="flex h-7 w-7 items-center justify-center rounded-lg font-bold text-emerald-700 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+                    >
+                      +
+                    </button>
+                  </div>
+
+                  <span className="w-12 text-right font-mono text-sm font-bold text-slate-900 tabular-nums">
+                    ₹{item.price * item.quantity}
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Pickup Slot Picker */}
+        {slots.length > 0 && (
+          <div className="border-t border-slate-200 pt-3.5">
+            <div className="flex items-center justify-between">
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-500">
+                Pickup Slot
+              </label>
+              {selectedSlot && (
+                <span className="font-mono text-[11px] font-semibold text-slate-600 tabular-nums">
+                  {formatTime12Hour(selectedSlot.timeStr)} · {Math.max(0, selectedSlot.capacity - selectedSlot.bookedCount)} left
+                </span>
+              )}
+            </div>
+            <div
+              role="radiogroup"
+              aria-label="Choose a pickup time slot"
+              className="mt-2 grid grid-cols-2 gap-2"
+            >
+              {slots.slice(0, 6).map((slot) => {
+                const isSelected = selectedSlot?.slotId === slot.slotId;
+                const seatsLeft = Math.max(0, slot.capacity - slot.bookedCount);
+                return (
+                  <button
+                    key={slot.slotId}
+                    type="button"
+                    role="radio"
+                    aria-checked={isSelected}
+                    disabled={slot.isFull}
+                    data-testid={`pickup-slot-${slot.slotId}`}
+                    onClick={() => setSelectedSlotId(slot.slotId)}
+                    className={`flex min-h-[44px] flex-col items-start justify-center rounded-xl border px-3 py-1.5 text-left transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 ${
+                      isSelected ? 'mac-pill-active' : 'mac-pill-inactive'
+                    }`}
+                  >
+                    <span className="flex w-full items-center justify-between gap-1 font-mono text-xs font-bold tabular-nums">
+                      <span>{formatTime12Hour(slot.timeStr)}</span>
+                      {slot.discountAmount > 0 && !slot.isFull && (
+                        <span className="rounded bg-emerald-500/20 px-1 py-0.5 text-[9px] font-extrabold text-emerald-800">
+                          -₹{slot.discountAmount}
+                        </span>
+                      )}
+                    </span>
+                    <span className="text-[10px] font-medium opacity-80">
+                      {slot.isFull ? 'Slot Full' : `${seatsLeft}/${slot.capacity} seats`}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Takeaway vs Dine-In */}
+        <div className="border-t border-slate-200 pt-3.5">
+          <label className="block text-xs font-bold uppercase tracking-wider text-slate-500">
+            Order Preference
+          </label>
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              aria-pressed={orderType === 'takeaway'}
+              onClick={() => setOrderType('takeaway')}
+              className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-sm font-bold cursor-pointer ${
+                orderType === 'takeaway'
+                  ? 'mac-pill-active'
+                  : 'mac-pill-inactive'
+              }`}
+            >
+              {orderType === 'takeaway' && <Check className="h-4 w-4 stroke-[2.5]" />}
+              <span>Takeaway</span>
+            </button>
+            <button
+              type="button"
+              aria-pressed={orderType === 'dine_in'}
+              onClick={() => setOrderType('dine_in')}
+              className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-sm font-bold cursor-pointer ${
+                orderType === 'dine_in'
+                  ? 'mac-pill-active'
+                  : 'mac-pill-inactive'
+              }`}
+            >
+              {orderType === 'dine_in' && <Check className="h-4 w-4 stroke-[2.5]" />}
+              <span>Dine-in</span>
+            </button>
+          </div>
+
+          {orderType === 'dine_in' && (
+            <div className="mt-2.5">
+              <label
+                htmlFor="dine-in-table"
+                className="block text-xs font-semibold text-slate-600"
+              >
+                Table Number (Optional)
+              </label>
+              <input
+                id="dine-in-table"
+                type="text"
+                maxLength={16}
+                value={tableNumber}
+                onChange={(e) => setTableNumber(e.target.value)}
+                placeholder="e.g. Table 4"
+                className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 font-mono text-sm text-slate-900 focus:border-slate-900 focus:outline-hidden"
+              />
+            </div>
+          )}
+        </div>
+
+        {/* Simple Bill Summary */}
+        <div className="space-y-1.5 rounded-2xl bg-slate-50 p-4 text-sm">
+          <div className="flex justify-between text-slate-600">
+            <span>Item Total</span>
+            <span className="font-mono font-semibold tabular-nums">
+              ₹{cartSummary.subtotal}
+            </span>
+          </div>
+          {cartSummary.discount > 0 && (
+            <div className="flex justify-between font-semibold text-emerald-700">
+              <span>Campus Offer Discount</span>
+              <span className="font-mono font-bold tabular-nums">
+                -₹{cartSummary.discount}
+              </span>
+            </div>
+          )}
+          <div className="flex justify-between border-t border-slate-200 pt-2 text-base font-extrabold text-slate-900">
+            <span>To Pay</span>
+            <span className="font-mono text-lg tabular-nums">
+              ₹{cartSummary.totalAmount}
+            </span>
+          </div>
+        </div>
+
+        {/* Payment Terms & Conditions Bar with Popup Trigger */}
+        <div className="rounded-2xl border border-slate-200 bg-white/90 p-3 text-xs">
+          <div className="flex items-start justify-between gap-2">
+            <label className="flex items-start gap-2 text-slate-700 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={acceptedPaymentTerms}
+                onChange={(e) => {
+                  setAcceptedPaymentTerms(e.target.checked);
+                  if (e.target.checked) setCheckoutError(null);
+                }}
+                data-testid="cart-payment-terms-checkbox"
+                className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 accent-emerald-600 cursor-pointer"
+              />
+              <span className="leading-snug">
+                I agree to the{' '}
+                <strong className="text-slate-900">
+                  Payment, Cancellation &amp; 20-Min Pickup Terms
+                </strong>{' '}
+                (100% refund while Placed; locked once Preparing).
+              </span>
+            </label>
+          </div>
+          <div className="mt-2 flex items-center justify-between border-t border-slate-100 pt-2">
+            <span className="font-mono text-[11px] text-slate-500">
+              SaptienPay Gateway · 5% GST · Auto-Refunds
+            </span>
+            <button
+              type="button"
+              data-testid="open-payment-terms-cart-btn"
+              onClick={() => setIsPaymentTermsOpen(true)}
+              className="inline-flex items-center gap-1 font-bold text-amber-700 underline hover:text-amber-800 cursor-pointer"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              <span>View T&amp;C Popup</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Payment Gateway Selector */}
+        <div className="rounded-2xl border border-slate-200 bg-white/90 p-3 text-xs">
+          <p className="font-bold text-slate-800">Payment Gateway</p>
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setPaymentChannel('saptienpay')}
+              className={`min-h-[40px] rounded-xl border px-3 py-2 text-left text-xs font-bold transition cursor-pointer ${
+                !settings.testMode || paymentChannel === 'saptienpay'
+                  ? 'border-amber-400 bg-amber-50 text-amber-950'
+                  : 'border-slate-200 bg-slate-50 text-slate-600'
+              }`}
+            >
+              <span className="block">SaptienPay</span>
+              <span className="block text-[10px] font-medium text-slate-500">
+                UPI QR · Card · Bank
+              </span>
+            </button>
+            {settings.testMode && (
+              <button
+                type="button"
+                onClick={() => setPaymentChannel('test')}
+                className={`min-h-[40px] rounded-xl border px-3 py-2 text-left text-xs font-bold transition cursor-pointer ${
+                  paymentChannel === 'test'
+                    ? 'border-emerald-400 bg-emerald-50 text-emerald-950'
+                    : 'border-slate-200 bg-slate-50 text-slate-600'
+                }`}
+              >
+                <span className="block">Instant Test</span>
+                <span className="block text-[10px] font-medium text-slate-500">
+                  Skip gateway popup
+                </span>
+              </button>
+            )}
+          </div>
+        </div>
+      </form>
+    );
+  };
+
+  const renderCartSubmitFooter = () =>
+    cartSummary.items.length > 0 ? (
+      <div className="border-t border-slate-200 px-4 py-3.5 sm:px-5 space-y-2">
+        {checkoutError && (
+          <p role="alert" className="text-xs font-semibold text-red-600">
+            {checkoutError}
+          </p>
+        )}
+
+        <button
+          type="submit"
+          form="side-cart-form"
+          disabled={
+            !settings.isOpen ||
+            orderRateLimit.isLimitReached ||
+            placingOrder ||
+            cartSummary.items.length === 0
+          }
+          className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-5 py-3 text-base font-extrabold text-white shadow-md transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-slate-300 cursor-pointer"
+        >
+          <span>
+            {placingOrder
+              ? 'Opening SaptienPay...'
+              : orderRateLimit.isLimitReached
+                ? `Kitchen Full (${orderRateLimit.ordersInWindow}/${orderRateLimit.maxOrders})`
+                : !settings.testMode || paymentChannel === 'saptienpay'
+                  ? `Pay via SaptienPay · ₹${cartSummary.totalAmount}`
+                  : `Pay (test) · ₹${cartSummary.totalAmount}`}
+          </span>
+        </button>
+      </div>
+    ) : null;
+
   return (
-    <div className="space-y-4 pb-24 pr-0 sm:pr-4">
-      {/* 1. Compact, Phone-Friendly Canteen Header + Price Offer Banner */}
-      <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
-        <div className="mac-glass-card flex flex-col justify-between rounded-2xl p-4 sm:rounded-3xl sm:p-5 lg:col-span-7">
+    <div className={`space-y-4 ${isPhoneLayout ? 'pb-4' : 'pb-4'}`}>
+      {/* 1. Compact Canteen Header + Price Offer Banner */}
+      <div className={isPhoneLayout ? 'grid grid-cols-1 gap-3' : 'grid grid-cols-12 gap-3'}>
+        <div
+          className={`mac-glass-card flex flex-col justify-between rounded-2xl p-3.5 sm:rounded-3xl sm:p-5 ${
+            isPhoneLayout ? '' : 'col-span-7'
+          }`}
+        >
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
             <div className="flex flex-wrap items-center gap-2">
               <span
@@ -332,7 +1055,7 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
         </div>
 
         {/* Simple Price Offer Card */}
-        <div className="flex lg:col-span-5">
+        <div className={`flex ${isPhoneLayout ? '' : 'col-span-5'}`}>
           {showOfferToast ? (
             <aside
               role="status"
@@ -424,755 +1147,150 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
         </div>
       )}
 
-      {/* 2. Simple Search + Veg / Non-Veg Toggle + Large Category Buttons */}
-      <section className="space-y-2.5" aria-label="Menu search and categories">
-        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
-          {/* Search Box */}
-          <div className="relative flex-1">
-            <label htmlFor="menu-search" className="sr-only">
-              Search menu items
-            </label>
-            <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
-            <input
-              id="menu-search"
-              type="search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search Benne Dosa, Thatte Idli, Kaapi, Donne Biryani..."
-              className="min-h-[44px] w-full rounded-2xl border border-white/80 pr-9 pl-10 text-sm sm:text-base text-slate-900 placeholder:text-slate-400 focus:border-amber-500 focus:outline-hidden"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                aria-label="Clear search"
-                className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-full p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+      {/* 2. Separate Phone vs Laptop Layout */}
+      {isPhoneLayout ? (
+        <>
+          {renderMenuSearchAndCategories()}
+          <div data-testid="phone-menu-list">{renderMenuCardsGrid()}</div>
+
+          {/* Floating Side Cart Bubble — Phone Ratio (hidden when empty) */}
+          {totalCartItems > 0 && (
+            <div
+              className={`pointer-events-none fixed bottom-16 z-40 flex items-center gap-2 px-3 ${
+                layoutMode === 'phone'
+                  ? 'left-1/2 w-full max-w-[430px] -translate-x-1/2 justify-start'
+                  : 'left-0'
+              }`}
+            >
+              <aside
+                aria-label="Floating Side Cart Bubble"
+                className="pointer-events-auto flex items-center gap-2"
               >
-                <X className="h-4 w-4" />
-              </button>
-            )}
-          </div>
-
-          {/* Simple Veg / Non-Veg Toggle */}
-          <div
-            role="group"
-            aria-label="Dietary preference filter"
-            className="mac-pill-inactive grid grid-cols-3 sm:inline-flex rounded-2xl p-1"
-          >
-            <button
-              type="button"
-              aria-pressed={dietFilter === 'all'}
-              onClick={() => setDietFilter('all')}
-              className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs sm:text-sm font-bold cursor-pointer whitespace-nowrap ${
-                dietFilter === 'all'
-                  ? 'mac-pill-active'
-                  : 'text-slate-700 hover:bg-slate-100'
-              }`}
-            >
-              <span>All</span>
-            </button>
-            <button
-              type="button"
-              aria-pressed={dietFilter === 'veg'}
-              onClick={() => setDietFilter('veg')}
-              className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs sm:text-sm font-bold cursor-pointer whitespace-nowrap ${
-                dietFilter === 'veg'
-                  ? 'mac-pill-active'
-                  : 'text-slate-700 hover:bg-slate-100'
-              }`}
-            >
-              <span
-                aria-hidden="true"
-                className="inline-block h-2.5 w-2.5 rounded-xs border border-emerald-700 bg-emerald-600"
-              />
-              <span>Pure Veg</span>
-            </button>
-            <button
-              type="button"
-              aria-pressed={dietFilter === 'non_veg'}
-              onClick={() => setDietFilter('non_veg')}
-              className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs sm:text-sm font-bold cursor-pointer whitespace-nowrap ${
-                dietFilter === 'non_veg'
-                  ? 'mac-pill-active'
-                  : 'text-slate-700 hover:bg-slate-100'
-              }`}
-            >
-              <span
-                aria-hidden="true"
-                className="inline-block h-2.5 w-2.5 rounded-xs border border-red-700 bg-red-600"
-              />
-              <span>Non-Veg</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Category Tabs */}
-        <div
-          role="tablist"
-          aria-label="Menu categories"
-          className="flex items-center gap-2 overflow-x-auto pb-1"
-        >
-          {CATEGORIES.map((category) => {
-            const active = selectedCategory === category;
-            const count = categoryCounts[category] ?? 0;
-            return (
-              <button
-                key={category}
-                role="tab"
-                aria-selected={active}
-                type="button"
-                onClick={() => setSelectedCategory(category)}
-                className={`inline-flex min-h-[42px] items-center gap-1.5 rounded-2xl border px-3.5 py-2 text-xs sm:text-sm font-bold cursor-pointer whitespace-nowrap shrink-0 ${
-                  active ? 'mac-pill-active' : 'mac-pill-inactive'
-                }`}
-              >
-                <span>{category}</span>
-                <span className="font-mono text-xs opacity-75 tabular-nums">({count})</span>
-              </button>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* 3. Full-Width Swiggy / Zomato Menu Cards (No Bottom Cart Forcing User to Scroll Down!) */}
-      <div>
-        {menuLoading ? (
-          <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-3">
-            {[1, 2, 3, 4, 5, 6].map((n) => (
-              <div
-                key={n}
-                className="h-36 animate-pulse rounded-3xl border border-slate-200 bg-white p-4"
-              />
-            ))}
-          </div>
-        ) : filteredMenu.length === 0 ? (
-          <div className="rounded-3xl border border-slate-200 bg-white p-10 text-center">
-            <Utensils className="mx-auto h-10 w-10 text-slate-400" />
-            <h3 className="mt-3 font-display text-lg font-bold text-slate-900">
-              No dishes found
-            </h3>
-            <p className="mt-1 text-sm text-slate-500">
-              Try clearing your search or choosing &ldquo;All&rdquo; categories.
-            </p>
-            <button
-              type="button"
-              onClick={resetFilters}
-              className="mt-4 min-h-[44px] rounded-xl bg-slate-900 px-5 py-2 text-sm font-bold text-white hover:bg-slate-800 cursor-pointer"
-            >
-              Show All Dishes
-            </button>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-3">
-            {filteredMenu.map((item) => {
-              const qty = cart[item.id] || 0;
-              const inventoryStatus = evaluateMenuItemInventory(item);
-              const maxOrderableQty = getMaxOrderableQuantity(item);
-              const isSoldOut =
-                !item.available || inventoryStatus.isOutOfStock || maxOrderableQty <= 0;
-              const isAtStockLimit = qty > 0 && qty >= maxOrderableQty;
-              const dietaryBadge = resolveMenuItemDietaryBadge(item);
-
-              const badgeStyleClass =
-                dietaryBadge === 'Vegan'
-                  ? 'dietary-badge-vegan'
-                  : dietaryBadge === 'High Protein'
-                    ? 'dietary-badge-protein'
-                    : 'dietary-badge-spicy';
-
-              const BadgeIcon =
-                dietaryBadge === 'Vegan'
-                  ? Leaf
-                  : dietaryBadge === 'High Protein'
-                    ? Zap
-                    : Flame;
-
-              return (
-                <article
-                  key={item.id}
-                  data-testid={`menu-card-${item.id}`}
-                  className={`mac-glass-card flex items-start justify-between gap-3 rounded-2xl sm:rounded-3xl p-3.5 sm:p-4 ${
-                    isSoldOut ? 'opacity-65' : ''
-                  }`}
-                >
-                  {/* Left Side: Veg/Non-Veg Symbol + Subtle Dietary Badge, Large Dish Title, Bold Price, Short Description */}
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span
-                        aria-label={item.isVeg ? 'Vegetarian' : 'Non-Vegetarian'}
-                        className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-xs border-2 ${
-                          item.isVeg ? 'border-emerald-600' : 'border-red-600'
-                        }`}
-                      >
-                        <span
-                          className={`h-2 w-2 rounded-full ${
-                            item.isVeg ? 'bg-emerald-600' : 'bg-red-600'
-                          }`}
-                        />
-                      </span>
-                      <span
-                        className={`text-xs font-bold ${
-                          item.isVeg ? 'text-emerald-700' : 'text-red-700'
-                        }`}
-                      >
-                        {item.isVeg ? 'Veg' : 'Non-Veg'}
-                      </span>
-                      <span aria-hidden="true" className="text-slate-300">
-                        ·
-                      </span>
-                      <span className="inline-flex items-center gap-1 font-mono text-xs text-slate-500 tabular-nums">
-                        <Clock className="h-3 w-3" />
-                        {item.prepTimeMinutes}m
-                      </span>
-                      <span
-                        aria-label={`Dietary badge: ${dietaryBadge}`}
-                        className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold tracking-tight leading-none whitespace-nowrap ${badgeStyleClass}`}
-                      >
-                        <BadgeIcon className="h-2.5 w-2.5 shrink-0" />
-                        <span>{dietaryBadge}</span>
-                      </span>
-                      <span
-                        data-testid={`menu-item-stock-${item.id}`}
-                        className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[10px] font-bold tracking-tight leading-none whitespace-nowrap tabular-nums ${
-                          isSoldOut
-                            ? 'bg-red-100 text-red-700 border border-red-200'
-                            : inventoryStatus.isLowStockWarning
-                              ? 'bg-amber-100 text-amber-800 border border-amber-300'
-                              : 'bg-slate-100 text-slate-600 border border-slate-200'
-                        }`}
-                      >
-                        {inventoryStatus.isLowStockWarning && (
-                          <AlertTriangle className="h-2.5 w-2.5 shrink-0 text-amber-600" />
-                        )}
-                        <span>
-                          {isSoldOut
-                            ? '0 in stock'
-                            : inventoryStatus.isLowStockWarning
-                              ? `Only ${inventoryStatus.inventoryCount} left`
-                              : `${inventoryStatus.inventoryCount} in stock`}
-                        </span>
-                      </span>
-                    </div>
-
-                    <h3 className="mt-1 font-display text-base sm:text-lg font-bold leading-snug text-slate-900">
-                      {item.name}
-                    </h3>
-
-                    <p className="mt-0.5 font-mono text-base sm:text-lg font-extrabold text-slate-900 tabular-nums">
-                      ₹{item.price}
-                    </p>
-
-                    <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-slate-600">
-                      {item.description}
-                    </p>
-                  </div>
-
-                  {/* Right Side: Square Dish Photo + Edit Pic Button + Overlapping ADD / - 1 + */}
-                  <div className="relative flex w-28 sm:w-30 shrink-0 flex-col items-center pb-2">
-                    <div className="relative h-26 w-28 sm:h-28 sm:w-30 overflow-hidden rounded-2xl border border-slate-200 bg-slate-900">
-                      <img
-                        src={item.photo}
-                        alt={item.name}
-                        loading="lazy"
-                        decoding="async"
-                        referrerPolicy="no-referrer"
-                        className={`h-full w-full object-cover ${
-                          isSoldOut ? 'grayscale' : ''
-                        }`}
-                      />
-
-                      {/* Quick 1-Tap "Edit Pic" Button on Top-Right of Dish Photo (Admin only) */}
-                      {currentUser?.role === 'admin' && (
-                        <button
-                          type="button"
-                          onClick={() => openPhotoEditor(item)}
-                          title={`Edit picture for ${item.name}`}
-                          aria-label={`Edit picture for ${item.name}`}
-                          className="absolute top-1.5 right-1.5 z-10 flex h-7 w-7 items-center justify-center rounded-full bg-slate-950/75 text-white shadow-xs hover:bg-slate-950 cursor-pointer"
-                        >
-                          <Camera className="h-3.5 w-3.5" />
-                        </button>
-                      )}
-
-                      {isSoldOut && (
-                        <div className="absolute inset-0 flex items-center justify-center bg-slate-950/65">
-                          <span className="rounded-lg bg-red-600 px-2 py-0.5 text-[10px] font-bold uppercase text-white">
-                            Sold Out
-                          </span>
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Swiggy / Zomato Overlapping ADD or - 1 + Stepper */}
-                    <div className="-mt-3.5 z-10 w-24 sm:w-26">
-                      {isSoldOut ? (
-                        <div className="flex min-h-[38px] w-full items-center justify-center rounded-xl border border-slate-300 bg-slate-100 px-2 py-1 text-center text-xs font-bold text-slate-500">
-                          Sold Out
-                        </div>
-                      ) : qty === 0 ? (
-                        <button
-                          type="button"
-                          data-testid={`add-to-cart-${item.id}`}
-                          disabled={!settings.isOpen}
-                          onClick={() => setItemQuantity(item.id, 1)}
-                          aria-label={`Add ${item.name} to cart`}
-                          className="swiggy-add-btn flex min-h-[40px] w-full items-center justify-center gap-1 rounded-xl px-2.5 py-1.5 text-sm font-extrabold tracking-wide disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
-                        >
-                          <span>ADD</span>
-                          <Plus className="h-4 w-4 stroke-[2.8]" />
-                        </button>
-                      ) : (
-                        <div className="flex min-h-[40px] w-full items-center justify-between rounded-xl bg-emerald-600 px-1 py-1 text-white shadow-md">
-                          <button
-                            type="button"
-                            data-testid={`decrease-qty-${item.id}`}
-                            onClick={() => setItemQuantity(item.id, qty - 1)}
-                            aria-label={`Decrease quantity of ${item.name}`}
-                            className="flex h-8 w-8 items-center justify-center rounded-lg text-white hover:bg-emerald-700 cursor-pointer"
-                          >
-                            <Minus className="h-4 w-4 stroke-[2.8]" />
-                          </button>
-                          <span
-                            data-testid={`item-qty-${item.id}`}
-                            className="font-mono text-sm sm:text-base font-extrabold tabular-nums"
-                          >
-                            {qty}
-                          </span>
-                          <button
-                            type="button"
-                            data-testid={`increase-qty-${item.id}`}
-                            disabled={qty >= maxOrderableQty}
-                            onClick={() => setItemQuantity(item.id, qty + 1)}
-                            aria-label={`Increase quantity of ${item.name}`}
-                            title={
-                              qty >= maxOrderableQty
-                                ? `Only ${maxOrderableQty} available in stock`
-                                : `Add one more ${item.name}`
-                            }
-                            className="flex h-8 w-8 items-center justify-center rounded-lg text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
-                          >
-                            <Plus className="h-4 w-4 stroke-[2.8]" />
-                          </button>
-                        </div>
-                      )}
-                      {isAtStockLimit && (
-                        <p
-                          data-testid={`stock-limit-hint-${item.id}`}
-                          className="mt-1 text-center font-mono text-[10px] font-bold text-amber-700 tabular-nums"
-                        >
-                          {inventoryStatus.inventoryCount <= 9
-                            ? `Max ${maxOrderableQty} in stock`
-                            : `Max ${maxOrderableQty} per order`}
-                        </p>
-                      )}
-                    </div>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      {/* 4. FLOATING SIDE CART BUBBLE (Hidden on mobile when cart is empty so dish cards are never covered) */}
-      <aside
-        aria-label="Floating Side Cart Bubble"
-        className={`fixed bottom-16 left-3 z-40 items-center gap-2 sm:right-5 sm:bottom-6 sm:left-auto sm:flex sm:flex-col sm:items-end ${
-          totalCartItems > 0 ? 'flex' : 'hidden'
-        }`}
-      >
-        <button
-          type="button"
-          onClick={() => setIsCartDrawerOpen(true)}
-          aria-label={
-            totalCartItems > 0
-              ? `Open Cart Bubble: ${totalCartItems} items, ₹${cartSummary.totalAmount}`
-              : 'Open Cart Bubble (0 items)'
-          }
-          className={`group relative flex items-center gap-2.5 rounded-full px-4 py-2.5 text-left transition-transform sm:flex-col sm:justify-center sm:rounded-3xl sm:px-4 sm:py-3 sm:text-center cursor-pointer ${
-            totalCartItems > 0 ? 'side-cart-bubble' : 'side-cart-bubble-empty'
-          }`}
-        >
-          {/* Item Count Badge */}
-          <span
-            className={`flex h-6 min-w-[24px] items-center justify-center rounded-full px-1.5 font-mono text-xs font-extrabold shadow-xs tabular-nums sm:absolute sm:-top-2 sm:-left-2 sm:h-7 sm:min-w-[28px] ${
-              totalCartItems > 0
-                ? 'bg-amber-400 text-slate-950 ring-2 ring-white'
-                : 'bg-slate-700 text-slate-200'
-            }`}
-          >
-            {totalCartItems}
-          </span>
-
-          <ShoppingBag className="h-5 w-5 shrink-0 stroke-[2.2] sm:h-6 sm:w-6" />
-          <div className="leading-tight">
-            <span className="block font-display text-xs font-extrabold tracking-tight">
-              {totalCartItems > 0 ? `₹${cartSummary.totalAmount}` : 'Cart'}
-            </span>
-            {totalCartItems > 0 && (
-              <span className="block text-[10px] font-bold text-emerald-800 dark:text-emerald-100">
-                View Cart &rarr;
-              </span>
-            )}
-          </div>
-        </button>
-
-        {/* Direct 1-Tap Pay Pill next to / under the Side Cart Bubble when items are added */}
-        {totalCartItems > 0 && (
-          <button
-            type="button"
-            disabled={!settings.isOpen || orderRateLimit.isLimitReached || placingOrder}
-            onClick={() => void executeOrderPlacement()}
-            className="mac-pill-active flex min-h-[42px] items-center justify-center gap-1 rounded-full px-4 py-2 text-xs font-extrabold shadow-lg sm:min-h-[38px] sm:rounded-2xl sm:px-3.5 sm:py-1.5 disabled:opacity-50 cursor-pointer"
-          >
-            <span>
-              {placingOrder
-                ? 'Paying...'
-                : settings.testMode
-                  ? `Pay (test) · ₹${cartSummary.totalAmount}`
-                  : `Pay · ₹${cartSummary.totalAmount}`}
-            </span>
-          </button>
-        )}
-      </aside>
-
-      {/* 5. SLIDE-OVER / POPOVER CART DRAWER (Opens from the Side Bubble without scrolling) */}
-      {isCartDrawerOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-end justify-end bg-slate-950/45 backdrop-blur-sm sm:items-center sm:p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Your Food Cart Drawer"
-          onClick={() => setIsCartDrawerOpen(false)}
-        >
-          <div
-            className="ios-glass-drawer animate-drawer-up flex max-h-[88vh] w-full flex-col overflow-hidden rounded-t-3xl sm:max-w-md sm:rounded-3xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Drawer Header */}
-            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
-              <div className="flex items-center gap-2.5">
-                <ShoppingBag className="h-5 w-5 text-emerald-600" />
-                <h2 className="font-display text-lg font-bold text-slate-900">
-                  Your Food Cart ({totalCartItems})
-                </h2>
-              </div>
-              <div className="flex items-center gap-2">
-                {totalCartItems > 0 && (
-                  <button
-                    type="button"
-                    onClick={clearCart}
-                    className="rounded-lg px-2 py-1 text-xs font-bold text-red-600 hover:bg-red-50 cursor-pointer"
-                  >
-                    Clear
-                  </button>
-                )}
                 <button
                   type="button"
-                  onClick={() => setIsCartDrawerOpen(false)}
-                  aria-label="Close cart drawer"
-                  className="flex h-9 w-9 items-center justify-center rounded-full bg-slate-100 text-slate-600 hover:bg-slate-200 cursor-pointer"
+                  onClick={() => setIsCartDrawerOpen(true)}
+                  aria-label={`Open Cart Bubble: ${totalCartItems} items, ₹${cartSummary.totalAmount}`}
+                  className="side-cart-bubble group relative flex items-center gap-2.5 rounded-full px-4 py-2.5 text-left cursor-pointer"
                 >
-                  <X className="h-5 w-5" />
+                  <span className="flex h-6 min-w-[24px] items-center justify-center rounded-full bg-amber-400 px-1.5 font-mono text-xs font-extrabold text-slate-950 shadow-xs ring-2 ring-white tabular-nums">
+                    {totalCartItems}
+                  </span>
+
+                  <ShoppingBag className="h-5 w-5 shrink-0 stroke-[2.2]" />
+                  <div className="leading-tight">
+                    <span className="block font-display text-xs font-extrabold tracking-tight">
+                      ₹{cartSummary.totalAmount}
+                    </span>
+                    <span className="block text-[10px] font-bold text-emerald-800 dark:text-emerald-100">
+                      View Cart &rarr;
+                    </span>
+                  </div>
                 </button>
-              </div>
-            </div>
-
-            {/* Drawer Body */}
-            <div className="flex-1 overflow-y-auto p-5">
-              {cartSummary.items.length === 0 ? (
-                <div className="py-10 text-center">
-                  <ShoppingBag className="mx-auto h-10 w-10 text-slate-300" />
-                  <p className="mt-3 font-display text-base font-bold text-slate-800">
-                    Your cart is empty
-                  </p>
-                  <p className="mt-1 text-sm text-slate-500">
-                    Tap <strong className="text-emerald-700">ADD +</strong> on any dish to add it here.
-                  </p>
-                </div>
-              ) : (
-                <form id="side-cart-form" onSubmit={handleCheckoutSubmit} className="space-y-4">
-                  <div className="space-y-2.5">
-                    {cartSummary.items.map((item) => {
-                      const liveMenuItem = menu.find((m) => m.id === item.itemId);
-                      const maxCartQty = liveMenuItem
-                        ? getMaxOrderableQuantity(liveMenuItem)
-                        : item.quantity;
-                      const liveStock = liveMenuItem
-                        ? evaluateMenuItemInventory(liveMenuItem).inventoryCount
-                        : item.quantity;
-                      const reachedStockCap = item.quantity >= maxCartQty;
-
-                      return (
-                        <div
-                          key={item.itemId}
-                          className="flex items-center justify-between gap-2 rounded-2xl border border-slate-100 bg-slate-50 p-3"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5">
-                              <span
-                                aria-hidden="true"
-                                className={`inline-block h-2.5 w-2.5 shrink-0 rounded-full ${
-                                  item.isVeg ? 'bg-emerald-600' : 'bg-red-600'
-                                }`}
-                              />
-                              <p className="truncate text-sm font-bold text-slate-900">
-                                {item.name}
-                              </p>
-                            </div>
-                            <p className="mt-0.5 pl-4 font-mono text-xs text-slate-500 tabular-nums">
-                              ₹{item.price} each · {liveStock} in stock
-                              {reachedStockCap ? (
-                                <span className="ml-1.5 font-bold text-amber-700">
-                                  (Max {maxCartQty})
-                                </span>
-                              ) : null}
-                            </p>
-                          </div>
-
-                          <div className="flex items-center gap-2">
-                            <div className="inline-flex h-9 items-center rounded-xl border border-emerald-600 bg-white px-1">
-                              <button
-                                type="button"
-                                data-testid={`cart-decrease-qty-${item.itemId}`}
-                                onClick={() => setItemQuantity(item.itemId, item.quantity - 1)}
-                                aria-label={`Remove one ${item.name}`}
-                                className="flex h-7 w-7 items-center justify-center rounded-lg font-bold text-emerald-700 hover:bg-emerald-50 cursor-pointer"
-                              >
-                                -
-                              </button>
-                              <span
-                                data-testid={`cart-item-qty-${item.itemId}`}
-                                className="w-6 text-center font-mono text-sm font-extrabold text-slate-900 tabular-nums"
-                              >
-                                {item.quantity}
-                              </span>
-                              <button
-                                type="button"
-                                data-testid={`cart-increase-qty-${item.itemId}`}
-                                disabled={item.quantity >= maxCartQty}
-                                onClick={() => setItemQuantity(item.itemId, item.quantity + 1)}
-                                aria-label={`Add one more ${item.name}`}
-                                className="flex h-7 w-7 items-center justify-center rounded-lg font-bold text-emerald-700 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
-                              >
-                                +
-                              </button>
-                            </div>
-
-                            <span className="w-12 text-right font-mono text-sm font-bold text-slate-900 tabular-nums">
-                              ₹{item.price * item.quantity}
-                            </span>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  {/* Pickup Slot Picker */}
-                  {slots.length > 0 && (
-                    <div className="border-t border-slate-200 pt-3.5">
-                      <div className="flex items-center justify-between">
-                        <label className="block text-xs font-bold uppercase tracking-wider text-slate-500">
-                          Pickup Slot
-                        </label>
-                        {selectedSlot && (
-                          <span className="font-mono text-[11px] font-semibold text-slate-600 tabular-nums">
-                            {formatTime12Hour(selectedSlot.timeStr)} · {Math.max(0, selectedSlot.capacity - selectedSlot.bookedCount)} left
-                          </span>
-                        )}
-                      </div>
-                      <div
-                        role="radiogroup"
-                        aria-label="Choose a pickup time slot"
-                        className="mt-2 grid grid-cols-2 gap-2"
-                      >
-                        {slots.slice(0, 6).map((slot) => {
-                          const isSelected = selectedSlot?.slotId === slot.slotId;
-                          const seatsLeft = Math.max(0, slot.capacity - slot.bookedCount);
-                          return (
-                            <button
-                              key={slot.slotId}
-                              type="button"
-                              role="radio"
-                              aria-checked={isSelected}
-                              disabled={slot.isFull}
-                              data-testid={`pickup-slot-${slot.slotId}`}
-                              onClick={() => setSelectedSlotId(slot.slotId)}
-                              className={`flex min-h-[44px] flex-col items-start justify-center rounded-xl border px-3 py-1.5 text-left transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 ${
-                                isSelected ? 'mac-pill-active' : 'mac-pill-inactive'
-                              }`}
-                            >
-                              <span className="flex w-full items-center justify-between gap-1 font-mono text-xs font-bold tabular-nums">
-                                <span>{formatTime12Hour(slot.timeStr)}</span>
-                                {slot.discountAmount > 0 && !slot.isFull && (
-                                  <span className="rounded bg-emerald-500/20 px-1 py-0.5 text-[9px] font-extrabold text-emerald-800">
-                                    -₹{slot.discountAmount}
-                                  </span>
-                                )}
-                              </span>
-                              <span className="text-[10px] font-medium opacity-80">
-                                {slot.isFull ? 'Slot Full' : `${seatsLeft}/${slot.capacity} seats`}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Takeaway vs Dine-In */}
-                  <div className="border-t border-slate-200 pt-3.5">
-                    <label className="block text-xs font-bold uppercase tracking-wider text-slate-500">
-                      Order Preference
-                    </label>
-                    <div className="mt-2 grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        aria-pressed={orderType === 'takeaway'}
-                        onClick={() => setOrderType('takeaway')}
-                        className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-sm font-bold cursor-pointer ${
-                          orderType === 'takeaway'
-                            ? 'mac-pill-active'
-                            : 'mac-pill-inactive'
-                        }`}
-                      >
-                        {orderType === 'takeaway' && <Check className="h-4 w-4 stroke-[2.5]" />}
-                        <span>Takeaway</span>
-                      </button>
-                      <button
-                        type="button"
-                        aria-pressed={orderType === 'dine_in'}
-                        onClick={() => setOrderType('dine_in')}
-                        className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-sm font-bold cursor-pointer ${
-                          orderType === 'dine_in'
-                            ? 'mac-pill-active'
-                            : 'mac-pill-inactive'
-                        }`}
-                      >
-                        {orderType === 'dine_in' && <Check className="h-4 w-4 stroke-[2.5]" />}
-                        <span>Dine-in</span>
-                      </button>
-                    </div>
-
-                    {orderType === 'dine_in' && (
-                      <div className="mt-2.5">
-                        <label
-                          htmlFor="dine-in-table"
-                          className="block text-xs font-semibold text-slate-600"
-                        >
-                          Table Number (Optional)
-                        </label>
-                        <input
-                          id="dine-in-table"
-                          type="text"
-                          maxLength={16}
-                          value={tableNumber}
-                          onChange={(e) => setTableNumber(e.target.value)}
-                          placeholder="e.g. Table 4"
-                          className="mt-1 min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 font-mono text-sm text-slate-900 focus:border-slate-900 focus:outline-hidden"
-                        />
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Simple Bill Summary */}
-                  <div className="space-y-1.5 rounded-2xl bg-slate-50 p-4 text-sm">
-                    <div className="flex justify-between text-slate-600">
-                      <span>Item Total</span>
-                      <span className="font-mono font-semibold tabular-nums">
-                        ₹{cartSummary.subtotal}
-                      </span>
-                    </div>
-                    {cartSummary.discount > 0 && (
-                      <div className="flex justify-between font-semibold text-emerald-700">
-                        <span>Campus Offer Discount</span>
-                        <span className="font-mono font-bold tabular-nums">
-                          -₹{cartSummary.discount}
-                        </span>
-                      </div>
-                    )}
-                    <div className="flex justify-between border-t border-slate-200 pt-2 text-base font-extrabold text-slate-900">
-                      <span>To Pay</span>
-                      <span className="font-mono text-lg tabular-nums">
-                        ₹{cartSummary.totalAmount}
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Payment Terms & Conditions Bar with Popup Trigger */}
-                  <div className="rounded-2xl border border-slate-200 bg-white/90 p-3 text-xs">
-                    <div className="flex items-start justify-between gap-2">
-                      <label className="flex items-start gap-2 text-slate-700 cursor-pointer select-none">
-                        <input
-                          type="checkbox"
-                          checked={acceptedPaymentTerms}
-                          onChange={(e) => {
-                            setAcceptedPaymentTerms(e.target.checked);
-                            if (e.target.checked) setCheckoutError(null);
-                          }}
-                          data-testid="cart-payment-terms-checkbox"
-                          className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 accent-emerald-600 cursor-pointer"
-                        />
-                        <span className="leading-snug">
-                          I agree to the{' '}
-                          <strong className="text-slate-900">
-                            Payment, Cancellation &amp; 20-Min Pickup Terms
-                          </strong>{' '}
-                          (100% refund while Placed; locked once Preparing).
-                        </span>
-                      </label>
-                    </div>
-                    <div className="mt-2 flex items-center justify-between border-t border-slate-100 pt-2">
-                      <span className="font-mono text-[11px] text-slate-500">
-                        Cashfree · 5% GST · Auto-Refunds
-                      </span>
-                      <button
-                        type="button"
-                        data-testid="open-payment-terms-cart-btn"
-                        onClick={() => setIsPaymentTermsOpen(true)}
-                        className="inline-flex items-center gap-1 font-bold text-amber-700 underline hover:text-amber-800 cursor-pointer"
-                      >
-                        <ShieldCheck className="h-3.5 w-3.5" />
-                        <span>View T&amp;C Popup</span>
-                      </button>
-                    </div>
-                  </div>
-
-                </form>
-              )}
-            </div>
-
-            {cartSummary.items.length > 0 && (
-              <div className="border-t border-slate-200 px-5 py-3.5 space-y-2">
-                {checkoutError && (
-                  <p role="alert" className="text-xs font-semibold text-red-600">
-                    {checkoutError}
-                  </p>
-                )}
 
                 <button
-                  type="submit"
-                  form="side-cart-form"
-                  disabled={
-                    !settings.isOpen ||
-                    orderRateLimit.isLimitReached ||
-                    placingOrder ||
-                    cartSummary.items.length === 0
-                  }
-                  className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-5 py-3 text-base font-extrabold text-white shadow-md transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-slate-300 cursor-pointer"
+                  type="button"
+                  disabled={!settings.isOpen || orderRateLimit.isLimitReached || placingOrder}
+                  onClick={() => void executeOrderPlacement()}
+                  className="mac-pill-active flex min-h-[42px] items-center justify-center gap-1 rounded-full px-4 py-2 text-xs font-extrabold shadow-lg disabled:opacity-50 cursor-pointer"
                 >
                   <span>
                     {placingOrder
-                      ? 'Placing Order...'
-                      : orderRateLimit.isLimitReached
-                        ? `Kitchen Full (${orderRateLimit.ordersInWindow}/${orderRateLimit.maxOrders})`
-                        : settings.testMode
-                          ? `Pay (test) · ₹${cartSummary.totalAmount}`
-                          : `Pay · ₹${cartSummary.totalAmount}`}
+                      ? 'Authorizing...'
+                      : !settings.testMode || paymentChannel === 'saptienpay'
+                        ? `Pay · ₹${cartSummary.totalAmount}`
+                        : `Pay (test) · ₹${cartSummary.totalAmount}`}
                   </span>
                 </button>
+              </aside>
+            </div>
+          )}
+
+          {/* Slide-Over Cart Drawer (Phone Ratio) */}
+          {isCartDrawerOpen && (
+            <div
+              className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Your Food Cart Drawer"
+              onClick={() => setIsCartDrawerOpen(false)}
+            >
+              <div
+                className="ios-glass-drawer animate-drawer-up flex max-h-[88vh] w-full max-w-[430px] flex-col overflow-hidden rounded-t-3xl"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
+                  <div className="flex items-center gap-2.5">
+                    <ShoppingBag className="h-5 w-5 text-emerald-600" />
+                    <h2 className="font-display text-lg font-bold text-slate-900">
+                      Your Food Cart ({totalCartItems})
+                    </h2>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {totalCartItems > 0 && (
+                      <button
+                        type="button"
+                        onClick={clearCart}
+                        className="rounded-lg px-2 py-1 text-xs font-bold text-red-600 hover:bg-red-50 cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setIsCartDrawerOpen(false)}
+                      aria-label="Close cart drawer"
+                      className="flex h-9 w-9 items-center justify-center rounded-full bg-slate-100 text-slate-600 hover:bg-slate-200 cursor-pointer"
+                    >
+                      <X className="h-5 w-5" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex-1 overflow-y-auto p-5">{renderCartBody()}</div>
+
+                {renderCartSubmitFooter()}
               </div>
-            )}
+            </div>
+          )}
+        </>
+      ) : (
+        /* Widescreen Laptop Ratio: Persistent 8-col Menu + 4-col Sticky Inline Cart */
+        <div className="overflow-x-auto pb-2 lg:overflow-visible">
+          <div className="grid min-w-[840px] grid-cols-12 items-start gap-5 lg:min-w-0">
+            <div className="col-span-8 min-w-0 space-y-4">
+              {renderMenuSearchAndCategories()}
+              <div data-testid="laptop-menu-grid">{renderMenuCardsGrid()}</div>
+            </div>
+
+            <aside
+              data-testid="laptop-cart-sidebar"
+              aria-label="Inline Food Cart Sidebar"
+              className="col-span-4 sticky top-18"
+            >
+              <div className="mac-glass-card flex max-h-[calc(100vh-5.5rem)] flex-col overflow-hidden rounded-3xl">
+                <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
+                  <div className="flex items-center gap-2.5">
+                    <ShoppingBag className="h-5 w-5 text-emerald-600" />
+                    <h2 className="font-display text-base font-bold text-slate-900">
+                      Your Food Cart ({totalCartItems})
+                    </h2>
+                  </div>
+                  {totalCartItems > 0 && (
+                    <button
+                      type="button"
+                      onClick={clearCart}
+                      className="rounded-lg px-2 py-1 text-xs font-bold text-red-600 hover:bg-red-50 cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex-1 overflow-y-auto p-4">{renderCartBody()}</div>
+
+                {renderCartSubmitFooter()}
+              </div>
+            </aside>
           </div>
         </div>
       )}
@@ -1180,7 +1298,7 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
       {/* 6. EDIT ITEM PICTURE MODAL (Upload Photo, Paste Image URL, or Choose Preset) */}
       {editingPhotoItem && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
           role="dialog"
           aria-modal="true"
           aria-label={`Edit picture for ${editingPhotoItem.name}`}

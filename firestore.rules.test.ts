@@ -164,8 +164,11 @@ function evaluateFirestoreRuleBehavior(
       const prevToken = Number(existing.lastToken);
       const nextToken = Number(incoming.lastToken);
       if (!Number.isFinite(prevToken) || !Number.isFinite(nextToken)) return false;
-      if (isKitchenOrAdmin && !('dateStr' in existing)) return nextToken === prevToken;
-      return nextToken === prevToken + 1;
+      if (!('dateStr' in existing)) {
+        return (isKitchenOrAdmin && nextToken === prevToken) || nextToken === prevToken + 1;
+      }
+      if (isKitchenOrAdmin && incoming.dateStr === ctx.id && nextToken >= 101) return true;
+      return incoming.dateStr === existing.dateStr && nextToken === prevToken + 1;
     }
     if (operation === 'delete') return false;
   }
@@ -195,7 +198,8 @@ function evaluateFirestoreRuleBehavior(
     const paymentId = String(incoming.paymentId ?? '');
     const validPayment =
       (paymentMode === 'test' && /^test_/.test(paymentId)) ||
-      (paymentMode === 'cashfree' && paymentId.length >= 6 && !/^test_/.test(paymentId));
+      (paymentMode === 'cashfree' && paymentId.length >= 6 && !/^test_/.test(paymentId)) ||
+      (paymentMode === 'saptienpay' && paymentId.length >= 10 && /^sp_pay_/.test(paymentId));
     const validMoneyMath =
       allLinesValid &&
       subtotal >= 1 &&
@@ -619,7 +623,7 @@ test('presence rules keep the online counter honest and owner-scoped', () => {
     'A device may only write its own presence heartbeat'
   );
   assert.ok(
-    rules.includes("incoming().portal in ['order', 'kitchen', 'admin']"),
+    rules.includes("incoming().portal in ['order', 'kitchen', 'admin', 'gateway']"),
     'Presence portal values must be constrained'
   );
   assert.ok(
@@ -832,7 +836,7 @@ test('every order line is validated, not just the first', () => {
   );
 });
 
-test('token counters cannot be reset or deleted by a client', () => {
+test('token counters cannot be reset or deleted by a client, while missing-dateStr repair works monotonically', () => {
   const counter = { dateStr: '2026-12-10', lastToken: 140 };
   assert.equal(
     evaluateFirestoreRuleBehavior('counters', 'update', {
@@ -840,6 +844,25 @@ test('token counters cannot be reset or deleted by a client', () => {
       id: '2026-12-10',
       existing: counter,
       incoming: { ...counter, lastToken: 141 },
+    }),
+    true
+  );
+  assert.equal(
+    evaluateFirestoreRuleBehavior('counters', 'update', {
+      auth: { uid: 'u1', role: 'customer' },
+      id: '2026-12-10',
+      existing: counter,
+      incoming: { ...counter, lastToken: 101 },
+    }),
+    false
+  );
+  // Legacy counter doc missing dateStr can still advance monotonically by +1 during an order
+  assert.equal(
+    evaluateFirestoreRuleBehavior('counters', 'update', {
+      auth: { uid: 'u1', role: 'customer' },
+      id: '2026-12-10',
+      existing: { lastToken: 140 },
+      incoming: { dateStr: '2026-12-10', lastToken: 141 },
     }),
     true
   );
@@ -884,6 +907,8 @@ test('payments cannot be bypassed by labelling an order "test"', () => {
   // confused with one that was never charged.
   assert.equal(create({ paymentMode: 'test', paymentId: 'test_ledger_123' }), true);
   assert.equal(create({ paymentMode: 'cashfree', paymentId: 'cf_pay_999' }), true);
+  assert.equal(create({ paymentMode: 'saptienpay', paymentId: 'sp_pay_999abc' }), true);
+  assert.equal(create({ paymentMode: 'saptienpay', paymentId: 'fake_id_123' }), false);
 
   // The subtotal must be the real sum of the lines, and the order can never be free.
   assert.equal(

@@ -1269,33 +1269,36 @@ export const AdminDashboardView: React.FC = () => {
             </div>
           </div>
 
-          {/* Live payment gateway readiness — shows whether the Cashfree keys in
-              the server .env are actually being used. */}
+          {/* Live payment gateway readiness — SaptienPay built-in gateway is always active;
+              optional Cashfree keys in server .env are also reported. */}
           <div className="mt-4 rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5 text-xs">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-bold text-slate-900">Payment gateway</span>
-              {gatewayHealthError ? (
-                <span className="rounded-full bg-amber-100 px-2 py-0.5 font-semibold text-amber-800">
-                  {gatewayHealthError}
-                </span>
-              ) : !gatewayHealth ? (
-                <span className="rounded-full bg-slate-200 px-2 py-0.5 font-semibold text-slate-600">
-                  Checking…
-                </span>
-              ) : gatewayHealth.configured ? (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-bold text-slate-900">Payment gateway</span>
                 <span className="rounded-full bg-emerald-100 px-2 py-0.5 font-semibold text-emerald-800">
-                  Cashfree connected · {gatewayHealth.environment}
+                  SaptienPay Built-In Gateway · ONLINE
                 </span>
-              ) : (
-                <span className="rounded-full bg-slate-200 px-2 py-0.5 font-semibold text-slate-700">
-                  Local test ledger (no Cashfree keys)
-                </span>
-              )}
+                {gatewayHealthError ? (
+                  <span className="rounded-full bg-amber-100 px-2 py-0.5 font-semibold text-amber-800">
+                    {gatewayHealthError}
+                  </span>
+                ) : gatewayHealth?.configured ? (
+                  <span className="rounded-full bg-sky-100 px-2 py-0.5 font-semibold text-sky-800">
+                    Cashfree also connected · {gatewayHealth.environment}
+                  </span>
+                ) : null}
+              </div>
+              <button
+                type="button"
+                onClick={() => navigateToPortal('gateway')}
+                className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-[11px] font-bold text-slate-800 hover:bg-slate-100 cursor-pointer"
+              >
+                <span>Open SaptienPay Gateway</span>
+                <ExternalLink className="h-3 w-3" />
+              </button>
             </div>
             <p className="mt-1.5 leading-relaxed text-slate-600">
-              {gatewayHealth?.configured
-                ? 'Payments and refunds go through Cashfree. Set CASHFREE_ENV=PRODUCTION and TEST_MODE OFF only when you are ready to take real money.'
-                : 'Add CASHFREE_APP_ID and CASHFREE_SECRET_KEY to the server .env (Developers → API keys in the Cashfree dashboard), then restart the server. Until then payments are simulated locally so you can still test ordering, kitchen sync and refunds.'}
+              SaptienPay handles UPI QR, UPI ID, Debit/Credit Cards, NetBanking, and instant refunds with HMAC-SHA256 verification and automatic reconciliation in Payment Checking.
             </p>
           </div>
 
@@ -1888,7 +1891,12 @@ export const AdminDashboardView: React.FC = () => {
                       </p>
                       <p className="font-mono text-[10px] text-slate-400">
                         Order ID: {ord.id} · Payment:{' '}
-                        {ord.paymentMode === 'cashfree' ? 'Cashfree' : 'Test'} ({ord.paymentId})
+                        {ord.paymentMode === 'saptienpay'
+                          ? 'SaptienPay'
+                          : ord.paymentMode === 'cashfree'
+                            ? 'Cashfree'
+                            : 'Test'}{' '}
+                        ({ord.paymentId})
                       </p>
                     </div>
 

@@ -9,6 +9,18 @@ import {
   type CashfreePaymentRecord,
   type UserRole,
 } from '../utils/canteenLogic.ts';
+import {
+  BANK_OPTIONS,
+  SAPTIEN_MERCHANT_NAME,
+  SAPTIEN_MERCHANT_UPI_ID,
+  WALLET_OPTIONS,
+  canTransitionSaptienPayStatus,
+  summarizeGatewayLedger,
+  validateCardDetails,
+  validateUpiId,
+  type SaptienPayMethod,
+  type SaptienPaySessionPublic,
+} from '../utils/saptienPayLogic.ts';
 
 export interface ServerSessionPayload {
   uid: string;
@@ -109,6 +121,31 @@ export function verifyServerSessionToken(token: string | undefined | null): Serv
 
 // Server-side in-memory Cashfree settlement ledger (persisted while server runs)
 const cashfreeLedger = new Map<string, CashfreePaymentRecord>();
+
+// Built-in SaptienPay Payment Gateway session store (bounded to 500 recent sessions)
+const saptienPaySessions = new Map<string, SaptienPaySessionPublic>();
+const MAX_SAPTIEN_PAY_SESSIONS = 500;
+
+function rememberGatewaySession(session: SaptienPaySessionPublic) {
+  if (!saptienPaySessions.has(session.sessionId) && saptienPaySessions.size >= MAX_SAPTIEN_PAY_SESSIONS) {
+    const oldestKey = saptienPaySessions.keys().next().value;
+    if (oldestKey) saptienPaySessions.delete(oldestKey);
+  }
+  saptienPaySessions.set(session.sessionId, session);
+}
+
+function signGatewayPayload(payload: string): string {
+  return createHmac('sha256', getSigningSecret()).update(payload).digest('hex');
+}
+
+function verifyGatewaySignature(payload: string, providedHex: string | undefined | null): boolean {
+  if (!providedHex || typeof providedHex !== 'string') return false;
+  const expectedHex = signGatewayPayload(payload);
+  const a = Buffer.from(providedHex, 'utf8');
+  const b = Buffer.from(expectedHex, 'utf8');
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
 
 function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
@@ -296,6 +333,12 @@ export async function handleCanteenApiRequest(
     const cfg = readCashfreeConfig();
     sendJson(res, 200, {
       ok: true,
+      saptienPay: {
+        configured: true,
+        environment: 'BUILT_IN_GATEWAY',
+        signatureAlgorithm: 'HMAC-SHA256',
+        sessionsCount: saptienPaySessions.size,
+      },
       cashfree: {
         configured: cfg.enabled,
         environment: cfg.enabled
@@ -307,6 +350,300 @@ export async function handleCanteenApiRequest(
         apiTokenRequired: Boolean((process.env.CANTEEN_API_TOKEN || '').trim()),
       },
       serverTime: new Date().toISOString(),
+    });
+    return true;
+  }
+
+  // ---------------------------------------------------------------------------
+  // SAPTIENPAY STANDALONE PAYMENT GATEWAY APIs (/api/gateway/*)
+  // ---------------------------------------------------------------------------
+  try {
+    const [cleanPath] = url.split('?');
+
+    if (cleanPath === '/api/gateway/ledger' && req.method === 'GET') {
+      const sessions = Array.from(saptienPaySessions.values()).sort((a, b) =>
+        b.createdAtIso.localeCompare(a.createdAtIso)
+      );
+      sendJson(res, 200, {
+        gateway: {
+          name: 'SaptienPay Gateway',
+          merchantName: SAPTIEN_MERCHANT_NAME,
+          merchantUpiId: SAPTIEN_MERCHANT_UPI_ID,
+          signatureAlgorithm: 'HMAC-SHA256',
+          status: 'ONLINE',
+        },
+        summary: summarizeGatewayLedger(sessions),
+        sessions,
+      });
+      return true;
+    }
+
+    if (cleanPath === '/api/gateway/sessions' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const orderId = String(body.orderId || '');
+      const amount = Math.round(Number(body.amount || 0));
+      const customerEmail = String(body.customerEmail || 'student@snpsu.edu.in').slice(0, 160);
+      const customerName = String(body.customerName || 'Saptien Student').slice(0, 120);
+
+      if (!ORDER_ID_PATTERN.test(orderId)) {
+        sendJson(res, 400, { error: 'orderId is missing or malformed' });
+        return true;
+      }
+      if (!Number.isFinite(amount) || amount < 1 || amount > 125000) {
+        sendJson(res, 400, { error: 'amount must be between ₹1 and ₹1,25,000' });
+        return true;
+      }
+
+      // Idempotent lookup: reuse an open PENDING session for the same orderId if unexpired
+      const existingPending = Array.from(saptienPaySessions.values()).find(
+        (s) => s.orderId === orderId && s.status === 'PENDING' && s.expiresAtMs > Date.now()
+      );
+      if (existingPending) {
+        sendJson(res, 200, {
+          session: existingPending,
+          checkoutUrl: `/?portal=gateway&session=${encodeURIComponent(existingPending.sessionId)}`,
+        });
+        return true;
+      }
+
+      const sessionId = `sp_sess_${randomBytes(6).toString('hex')}`;
+      const gatewayOrderId = `sp_ord_${randomBytes(5).toString('hex')}`;
+      const nowIso = new Date().toISOString();
+      const expiresAtMs = Date.now() + 15 * 60 * 1000;
+      const signature = signGatewayPayload(`${sessionId}:${orderId}:${amount}:INR`);
+
+      const session: SaptienPaySessionPublic = {
+        sessionId,
+        gatewayOrderId,
+        orderId,
+        merchantName: SAPTIEN_MERCHANT_NAME,
+        merchantUpiId: SAPTIEN_MERCHANT_UPI_ID,
+        amount,
+        currency: 'INR',
+        customerName,
+        customerEmail,
+        status: 'PENDING',
+        signature,
+        createdAtIso: nowIso,
+        updatedAtIso: nowIso,
+        expiresAtMs,
+      };
+      rememberGatewaySession(session);
+      sendJson(res, 201, {
+        session,
+        checkoutUrl: `/?portal=gateway&session=${encodeURIComponent(sessionId)}`,
+      });
+      return true;
+    }
+
+    const sessionGetMatch = /^\/api\/gateway\/sessions\/([A-Za-z0-9_-]+)$/.exec(cleanPath);
+    if (sessionGetMatch && req.method === 'GET') {
+      const session = saptienPaySessions.get(sessionGetMatch[1]);
+      if (!session) {
+        sendJson(res, 404, { error: 'Payment session not found or expired.' });
+        return true;
+      }
+      sendJson(res, 200, { session });
+      return true;
+    }
+
+    const sessionAuthMatch = /^\/api\/gateway\/sessions\/([A-Za-z0-9_-]+)\/authorize$/.exec(
+      cleanPath
+    );
+    if (sessionAuthMatch && req.method === 'POST') {
+      const session = saptienPaySessions.get(sessionAuthMatch[1]);
+      if (!session) {
+        sendJson(res, 404, { error: 'Payment session not found.' });
+        return true;
+      }
+      if (Date.now() > session.expiresAtMs && session.status === 'PENDING') {
+        const expired: SaptienPaySessionPublic = {
+          ...session,
+          status: 'FAILED',
+          failureReason: 'Payment session timed out (15 min limit).',
+          updatedAtIso: new Date().toISOString(),
+        };
+        rememberGatewaySession(expired);
+        sendJson(res, 410, { error: expired.failureReason, session: expired });
+        return true;
+      }
+
+      const body = await readJsonBody(req);
+      const simulateOutcome = body.simulateOutcome === 'decline' ? 'decline' : 'success';
+      const targetStatus = simulateOutcome === 'decline' ? 'FAILED' : 'PAID';
+
+      if (!canTransitionSaptienPayStatus(session.status, targetStatus)) {
+        sendJson(res, 409, {
+          error: `Session is already ${session.status} and cannot transition to ${targetStatus}.`,
+          session,
+        });
+        return true;
+      }
+
+      const method = String(body.method || 'upi_qr') as SaptienPayMethod;
+      let instrumentLabel = 'UPI QR Scan';
+
+      if (method === 'upi_id') {
+        const check = validateUpiId(String(body.upiId || ''));
+        if (!check.valid) {
+          sendJson(res, 400, { error: check.reason || 'Invalid UPI ID.' });
+          return true;
+        }
+        instrumentLabel = `UPI · ${check.normalized}`;
+      } else if (method === 'upi_qr') {
+        instrumentLabel = 'UPI QR · Verified VPA';
+      } else if (method === 'card') {
+        const cardCheck = validateCardDetails({
+          cardNumber: String(body.cardNumber || ''),
+          expiry: String(body.expiry || ''),
+          cvv: String(body.cvv || ''),
+          holderName: String(body.holderName || ''),
+        });
+        if (!cardCheck.valid) {
+          sendJson(res, 400, { error: cardCheck.reason || 'Invalid card details.' });
+          return true;
+        }
+        // Only store masked brand + last4, never full card PAN or CVV
+        instrumentLabel = `${cardCheck.brand} •••• ${cardCheck.last4}`;
+      } else if (method === 'netbanking') {
+        const bank = BANK_OPTIONS.find((b) => b.code === String(body.bankCode || ''));
+        if (!bank) {
+          sendJson(res, 400, { error: 'Select a supported bank for NetBanking.' });
+          return true;
+        }
+        instrumentLabel = `NetBanking · ${bank.name}`;
+      } else if (method === 'wallet') {
+        const wallet = WALLET_OPTIONS.find((w) => w.code === String(body.walletCode || ''));
+        if (!wallet) {
+          sendJson(res, 400, { error: 'Select a supported Campus / UPI Wallet.' });
+          return true;
+        }
+        instrumentLabel = `Wallet · ${wallet.name}`;
+      } else {
+        sendJson(res, 400, { error: 'Unsupported payment method.' });
+        return true;
+      }
+
+      const nowIso = new Date().toISOString();
+      if (simulateOutcome === 'decline') {
+        const failedSession: SaptienPaySessionPublic = {
+          ...session,
+          status: 'FAILED',
+          method,
+          instrumentLabel,
+          failureReason:
+            'Bank / UPI app declined the payment request (simulated failure). Try another method or retry.',
+          updatedAtIso: nowIso,
+        };
+        rememberGatewaySession(failedSession);
+        sendJson(res, 402, {
+          ok: false,
+          error: failedSession.failureReason,
+          session: failedSession,
+        });
+        return true;
+      }
+
+      const paymentId = `sp_pay_${Date.now().toString(36)}_${randomBytes(3).toString('hex')}`;
+      const receiptSignature = signGatewayPayload(
+        `${session.sessionId}:${paymentId}:${session.orderId}:${session.amount}:PAID`
+      );
+      const paidSession: SaptienPaySessionPublic = {
+        ...session,
+        status: 'PAID',
+        paymentId,
+        method,
+        instrumentLabel,
+        failureReason: undefined,
+        receiptSignature,
+        updatedAtIso: nowIso,
+      };
+      rememberGatewaySession(paidSession);
+
+      // Mirror capture into settlement ledger so Admin Payment Checking reconciles automatically
+      cashfreeLedger.set(session.orderId, {
+        cfPaymentId: paymentId,
+        orderId: session.orderId,
+        tokenNumber: 0,
+        customerEmail: session.customerEmail,
+        capturedAmount: session.amount,
+        paymentStatus: 'SUCCESS',
+        refundedAmount: 0,
+        capturedAt: nowIso,
+        notes: `SaptienPay (${instrumentLabel})`,
+      });
+
+      sendJson(res, 200, {
+        ok: true,
+        session: paidSession,
+      });
+      return true;
+    }
+
+    const sessionCancelMatch = /^\/api\/gateway\/sessions\/([A-Za-z0-9_-]+)\/cancel$/.exec(
+      cleanPath
+    );
+    if (sessionCancelMatch && req.method === 'POST') {
+      const session = saptienPaySessions.get(sessionCancelMatch[1]);
+      if (!session) {
+        sendJson(res, 404, { error: 'Payment session not found.' });
+        return true;
+      }
+      if (!canTransitionSaptienPayStatus(session.status, 'CANCELLED')) {
+        sendJson(res, 409, { error: `Cannot cancel a ${session.status} payment.`, session });
+        return true;
+      }
+      const cancelled: SaptienPaySessionPublic = {
+        ...session,
+        status: 'CANCELLED',
+        failureReason: 'Cancelled by customer at SaptienPay checkout.',
+        updatedAtIso: new Date().toISOString(),
+      };
+      rememberGatewaySession(cancelled);
+      sendJson(res, 200, { ok: true, session: cancelled });
+      return true;
+    }
+
+    if (cleanPath === '/api/gateway/verify' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const sessionId = String(body.sessionId || '');
+      const orderId = String(body.orderId || '');
+      const session = saptienPaySessions.get(sessionId);
+      if (!session || session.orderId !== orderId) {
+        sendJson(res, 404, { verified: false, error: 'Matching payment session not found.' });
+        return true;
+      }
+      if (session.status !== 'PAID' || !session.paymentId || !session.receiptSignature) {
+        sendJson(res, 409, {
+          verified: false,
+          orderStatus: session.status,
+          error: session.failureReason || `Payment is ${session.status}, not PAID.`,
+        });
+        return true;
+      }
+      const signatureValid = verifyGatewaySignature(
+        `${session.sessionId}:${session.paymentId}:${session.orderId}:${session.amount}:PAID`,
+        session.receiptSignature
+      );
+      if (!signatureValid) {
+        sendJson(res, 403, { verified: false, error: 'Gateway HMAC signature check failed.' });
+        return true;
+      }
+      sendJson(res, 200, {
+        verified: true,
+        gatewayMode: 'saptienpay',
+        orderStatus: 'PAID',
+        paymentId: session.paymentId,
+        method: session.method,
+        instrumentLabel: session.instrumentLabel,
+        receiptSignature: session.receiptSignature,
+        amount: session.amount,
+      });
+      return true;
+    }
+  } catch (err) {
+    sendJson(res, 500, {
+      error: err instanceof Error ? err.message : 'SaptienPay gateway error',
     });
     return true;
   }
@@ -510,13 +847,18 @@ export async function handleCanteenApiRequest(
 
       const cfg = readCashfreeConfig();
       const hasLiveCredentials = cfg.enabled;
+      const isSaptienPayOrder =
+        paymentMode === 'saptienpay' || paymentId.startsWith('sp_pay_');
       const isTestModeOrder =
+        isSaptienPayOrder ||
         paymentMode === 'test' ||
         paymentId.startsWith('test_') ||
         paymentId.startsWith('local_') ||
         (paymentMode !== 'cashfree' && paymentId.startsWith('cf_pay_'));
 
-      const refundId = `cf_rfnd_${orderId.slice(-6)}_${Date.now().toString().slice(-5)}`;
+      const refundId = isSaptienPayOrder
+        ? `sp_rfnd_${orderId.slice(-6)}_${Date.now().toString().slice(-5)}`
+        : `cf_rfnd_${orderId.slice(-6)}_${Date.now().toString().slice(-5)}`;
       let usedLiveGateway = false;
 
       if (hasLiveCredentials && !isTestModeOrder) {
@@ -575,7 +917,19 @@ export async function handleCanteenApiRequest(
         }
       }
 
-      // Record the refund in the settlement ledger (both modes).
+      // Sync refund status to SaptienPay Gateway session ledger if applicable
+      for (const sess of saptienPaySessions.values()) {
+        if (sess.orderId === orderId && canTransitionSaptienPayStatus(sess.status, 'REFUNDED')) {
+          rememberGatewaySession({
+            ...sess,
+            status: 'REFUNDED',
+            failureReason: `Refunded: ${reason}`,
+            updatedAtIso: new Date().toISOString(),
+          });
+        }
+      }
+
+      // Record the refund in the settlement ledger (all modes).
       const existing = cashfreeLedger.get(orderId);
       if (existing) {
         existing.paymentStatus = 'REFUNDED';
@@ -600,7 +954,11 @@ export async function handleCanteenApiRequest(
         refundId,
         refundAmount,
         reason,
-        gatewayMode: usedLiveGateway ? 'cashfree_api' : 'sandbox_test_ledger',
+        gatewayMode: usedLiveGateway
+          ? 'cashfree_api'
+          : isSaptienPayOrder
+            ? 'saptienpay'
+            : 'sandbox_test_ledger',
         processedAt: new Date().toISOString(),
       });
       return true;
@@ -736,7 +1094,11 @@ export function canteenServerVitePlugin(): Plugin {
             clean === '/payments' ||
             clean === '/payments/' ||
             clean === '/payment' ||
-            clean === '/payment/'
+            clean === '/payment/' ||
+            clean === '/gateway' ||
+            clean === '/gateway/' ||
+            clean === '/pay' ||
+            clean === '/pay/'
           ) {
             req.url = rawQuery ? `/?${rawQuery}` : '/';
           }

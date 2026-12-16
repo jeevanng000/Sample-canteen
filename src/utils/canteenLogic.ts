@@ -86,7 +86,7 @@ export interface CanteenOrder {
   discount: number;
   totalAmount: number;
   status: OrderStatus;
-  paymentMode: 'test' | 'cashfree';
+  paymentMode: 'test' | 'cashfree' | 'saptienpay';
   paymentId: string;
   refundStatus: RefundStatus;
   refundId?: string;
@@ -798,7 +798,7 @@ export function calculateOrderEtaAndProgress(
   };
 }
 
-export type CanteenPortal = 'order' | 'kitchen' | 'admin';
+export type CanteenPortal = 'order' | 'kitchen' | 'admin' | 'gateway';
 
 /**
  * Checks whether the current URL is in "Student Website Only" classroom mode
@@ -873,6 +873,17 @@ export function resolvePortalFromPath(
   const cleanHash = (hash || '').replace(/^#\/?/, '').split('?')[0].toLowerCase();
 
   if (
+    queryPortal === 'gateway' ||
+    queryPortal === 'saptienpay' ||
+    cleanHash === 'gateway' ||
+    cleanHash === 'saptienpay' ||
+    cleanPath.startsWith('/gateway') ||
+    cleanPath === '/pay' ||
+    cleanPath.startsWith('/pay/')
+  ) {
+    return 'gateway';
+  }
+  if (
     queryPortal === 'kitchen' ||
     cleanHash === 'kitchen' ||
     cleanPath.startsWith('/kitchen')
@@ -899,6 +910,7 @@ export function resolvePortalFromPath(
  * static proxy, CDN, or service worker ever returns a 404 on deep reload.
  */
 export function buildPortalRelativeUrl(portal: CanteenPortal): string {
+  if (portal === 'gateway') return '/?portal=gateway';
   if (portal === 'kitchen') return '/?portal=kitchen';
   if (portal === 'admin') return '/?portal=admin';
   return '/';
@@ -914,12 +926,16 @@ export function buildPortalShareUrl(origin: string, portal: CanteenPortal): stri
 }
 
 /**
- * Enforces strict role isolation across the 3 separate websites:
+ * Enforces strict role isolation across the 3 separate websites and public gateway:
  * - Ordering website ('order'): accessible to customers (and campus staff)
  * - Kitchen website ('kitchen'): strictly restricted to 'kitchen' and 'admin' roles
  * - Payment & Admin website ('admin'): strictly restricted to 'admin' role
+ * - Standalone Gateway ('gateway'): payment processor portal accessible across roles
  */
 export function canUserAccessPortal(portal: CanteenPortal, role: UserRole): boolean {
+  if (portal === 'gateway') {
+    return true;
+  }
   if (portal === 'admin') {
     return role === 'admin';
   }
@@ -1537,9 +1553,11 @@ export function generateGstTaxBill(order: CanteenOrder): PhysicalGstTokenBill {
       : 'COUNTER TAKEAWAY';
 
   const paymentModeLabel =
-    order.paymentMode === 'cashfree'
-      ? 'CASHFREE UPI / GATEWAY (PAID)'
-      : 'CAMPUS PRE-PAID WALLET / UPI (PAID)';
+    order.paymentMode === 'saptienpay'
+      ? 'SAPTIENPAY GATEWAY (PAID)'
+      : order.paymentMode === 'cashfree'
+        ? 'CASHFREE UPI / GATEWAY (PAID)'
+        : 'CAMPUS PRE-PAID WALLET / UPI (PAID)';
 
   return {
     isIssued,
@@ -2365,3 +2383,13 @@ export function chunkArray<T>(items: T[], chunkSize: number = FIRESTORE_BATCH_LI
   return chunks;
 }
 
+export type LayoutRatioMode = 'auto' | 'phone' | 'laptop';
+
+export function resolveEffectiveLayoutRatio(
+  mode: LayoutRatioMode,
+  viewportWidth: number
+): 'phone' | 'laptop' {
+  if (mode === 'phone') return 'phone';
+  if (mode === 'laptop') return 'laptop';
+  return Number.isFinite(viewportWidth) && viewportWidth < 1024 ? 'phone' : 'laptop';
+}

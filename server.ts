@@ -25,7 +25,7 @@ app.use(express.static(distPath));
 // as the Vite dev server does, so deep links work in production too.
 const PORTAL_PATHS = new Set([
   '/kitchen', '/admin', '/order', '/customer', '/menu', '/orders', '/profile',
-  '/payments', '/payment',
+  '/payments', '/payment', '/gateway', '/pay',
 ]);
 app.get('*', (req, res) => {
   const clean = (req.path || '/').toLowerCase().replace(/\/$/, '') || '/';

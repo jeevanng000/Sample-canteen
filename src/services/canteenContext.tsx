@@ -28,6 +28,7 @@ import {
   type QueryDocumentSnapshot,
 } from 'firebase/firestore';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../firebase';
+import type { SaptienPaySessionPublic } from '../utils/saptienPayLogic';
 import { INITIAL_CANTEEN_SETTINGS, SEED_SOUTH_INDIAN_MENU } from '../data/seedMenu';
 import {
   BOOTSTRAPPED_ADMIN_EMAIL,
@@ -62,6 +63,7 @@ import {
   getTodayDateStr,
   isOrderExpiredNoShow,
   isValidCollegeEmail,
+  resolveEffectiveLayoutRatio,
   resolveEffectiveTheme,
   resolvePortalFromPath,
   shouldTriggerOrderReadyPushNotification,
@@ -69,6 +71,7 @@ import {
   type CanteenOrder,
   type CanteenPortal,
   type CanteenSettings,
+  type LayoutRatioMode,
   type MenuItem,
   type OrderRateLimitStatus,
   type OrderStatus,
@@ -99,6 +102,11 @@ interface CanteenContextValue {
   themePreference: ThemePreference;
   effectiveTheme: 'light' | 'dark';
   setThemePreference: (theme: ThemePreference) => void;
+
+  // Layout Ratio Mode (Auto, Phone 9:16, Laptop Widescreen Split)
+  layoutMode: LayoutRatioMode;
+  effectiveLayout: 'phone' | 'laptop';
+  setLayoutMode: (mode: LayoutRatioMode) => void;
 
   // Portal Routing (3 Separate Websites)
   activePortal: CanteenPortal;
@@ -168,6 +176,11 @@ interface CanteenContextValue {
   slotBookings: Record<string, number>;
   orderRateLimit: OrderRateLimitStatus;
 
+  // SaptienPay Built-in Payment Gateway Checkout Modal State
+  pendingGatewaySession: SaptienPaySessionPublic | null;
+  completePendingGatewaySession: (paidSession: SaptienPaySessionPublic) => void;
+  cancelPendingGatewaySession: () => void;
+
   // Cart & Ordering
   cart: Record<string, number>;
   setItemQuantity: (itemId: string, qty: number) => void;
@@ -177,6 +190,7 @@ interface CanteenContextValue {
     orderType: OrderType;
     tableNumber: string;
     slotId: string;
+    paymentChannel?: 'saptienpay' | 'cashfree' | 'test';
   }) => Promise<CanteenOrder>;
 
   // Orders, Kitchen Queue & Browser Push Notifications
@@ -223,6 +237,7 @@ const CanteenContext = createContext<CanteenContextValue | null>(null);
 
 const STORAGE_KEYS = {
   THEME: 'saptien_theme_pref_v1',
+  LAYOUT_MODE: 'saptien_layout_mode_v1',
   PUSH_ENABLED: 'saptien_push_enabled_v1',
   USERS_LIST: 'saptien_users_v10',
   MENU: 'saptien_menu_v10',
@@ -343,6 +358,48 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setThemePreferenceState(theme);
   };
 
+  // Layout Ratio Preference: 'auto' | 'phone' | 'laptop'
+  const [layoutMode, setLayoutModeState] = useState<LayoutRatioMode>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.LAYOUT_MODE);
+      if (saved === 'auto' || saved === 'phone' || saved === 'laptop') {
+        return saved;
+      }
+    } catch {
+      // ignore
+    }
+    return 'auto';
+  });
+
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1280
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mql = window.matchMedia('(max-width: 1023px)');
+    const syncWidth = () => setViewportWidth(window.innerWidth);
+    mql.addEventListener('change', syncWidth);
+    return () => mql.removeEventListener('change', syncWidth);
+  }, []);
+
+  const effectiveLayout = useMemo(
+    () => resolveEffectiveLayoutRatio(layoutMode, viewportWidth),
+    [layoutMode, viewportWidth]
+  );
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.LAYOUT_MODE, layoutMode);
+    } catch {
+      // ignore
+    }
+  }, [layoutMode]);
+
+  const setLayoutMode = (mode: LayoutRatioMode) => {
+    setLayoutModeState(mode);
+  };
+
   const [registeredUsers, setRegisteredUsers] = useState<UserProfile[]>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEYS.USERS_LIST);
@@ -403,6 +460,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     order: null,
     kitchen: null,
     admin: null,
+    gateway: null,
   }));
 
   // The real Firebase profile (null in demo mode). Single source of truth for identity.
@@ -518,6 +576,31 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [cart, setCart] = useState<Record<string, number>>({});
   const [readyBannerOrder, setReadyBannerOrder] = useState<CanteenOrder | null>(null);
   const previousStatusMapRef = useRef<Record<string, OrderStatus>>({});
+
+  // SaptienPay Checkout Modal promise bridge
+  const [pendingGatewaySession, setPendingGatewaySession] = useState<SaptienPaySessionPublic | null>(
+    null
+  );
+  const gatewayCheckoutResolverRef = useRef<{
+    resolve: (session: SaptienPaySessionPublic) => void;
+    reject: (err: Error) => void;
+  } | null>(null);
+
+  const completePendingGatewaySession = (paidSession: SaptienPaySessionPublic) => {
+    setPendingGatewaySession(null);
+    const resolver = gatewayCheckoutResolverRef.current;
+    gatewayCheckoutResolverRef.current = null;
+    resolver?.resolve(paidSession);
+  };
+
+  const cancelPendingGatewaySession = () => {
+    setPendingGatewaySession(null);
+    const resolver = gatewayCheckoutResolverRef.current;
+    gatewayCheckoutResolverRef.current = null;
+    resolver?.reject(
+      new Error('Payment cancelled — you have not been charged and no order was placed.')
+    );
+  };
   const notifiedReadyOrderIdsRef = useRef<Set<string>>(new Set());
   const promptedFeedbackOrderIdsRef = useRef<Set<string>>(new Set());
   const [clockTick, setClockTick] = useState<number>(Date.now());
@@ -723,7 +806,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
       const profile = await loadOrCreateFirebaseProfile(fbUser);
       setFirebaseProfile(profile);
-      setPortalUsers({ order: null, kitchen: null, admin: null });
+      setPortalUsers({ order: null, kitchen: null, admin: null, gateway: null });
       setIsFirebaseConnectedUser(true);
     });
     return () => unsub();
@@ -1447,7 +1530,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setSyncError(null);
     // Clear every demo session and the local data mirrors so a shared device
     // never leaks the previous user's orders/slots to the next person.
-    setPortalUsers({ order: null, kitchen: null, admin: null });
+    setPortalUsers({ order: null, kitchen: null, admin: null, gateway: null });
     liveOrdersPageRef.current = [];
     olderOrdersPageRef.current = [];
     ordersCursorRef.current = null;
@@ -1801,19 +1884,76 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
   };
 
+  const authorizeSaptienPayPayment = async (params: {
+    orderId: string;
+    amount: number;
+    customerEmail: string;
+    customerName: string;
+  }): Promise<{ paymentId: string; gatewayMode: 'saptienpay' }> => {
+    const createRes = await fetch('/api/gateway/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        orderId: params.orderId,
+        amount: params.amount,
+        customerEmail: params.customerEmail,
+        customerName: params.customerName,
+      }),
+    });
+    const created = await createRes.json().catch(() => ({}));
+    if (!createRes.ok || !created.session) {
+      throw new Error(
+        typeof created.error === 'string' && created.error
+          ? created.error
+          : 'Could not initialize SaptienPay Gateway session.'
+      );
+    }
+
+    const paidSession = await new Promise<SaptienPaySessionPublic>((resolve, reject) => {
+      gatewayCheckoutResolverRef.current = { resolve, reject };
+      setPendingGatewaySession(created.session as SaptienPaySessionPublic);
+    });
+
+    // Never trust client callback alone: verify HMAC signature + PAID status with gateway server
+    const verifyRes = await fetch('/api/gateway/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: paidSession.sessionId,
+        orderId: params.orderId,
+      }),
+    });
+    const verified = await verifyRes.json().catch(() => ({}));
+    if (!verifyRes.ok || !verified.verified || !verified.paymentId) {
+      throw new Error(
+        typeof verified.error === 'string' && verified.error
+          ? verified.error
+          : 'SaptienPay could not verify the payment signature.'
+      );
+    }
+
+    return {
+      paymentId: String(verified.paymentId),
+      gatewayMode: 'saptienpay',
+    };
+  };
+
   const placeOrder = async ({
     orderType,
     tableNumber,
     slotId,
+    paymentChannel,
   }: {
     orderType: OrderType;
     tableNumber: string;
     slotId: string;
+    paymentChannel?: 'saptienpay' | 'cashfree' | 'test';
   }): Promise<CanteenOrder> => {
     if (!currentUser) {
       throw new Error('Please sign in to place an order.');
     }
-    if (!isFirebaseConnectedUser || !auth.currentUser) {
+    const isDemoSession = !isFirebaseConnectedUser || !auth.currentUser;
+    if (isDemoSession && paymentChannel !== 'saptienpay') {
       throw new Error(
         'Demo mode keeps orders on this device only. Sign up or log in with your campus account so the kitchen sees your order instantly on every phone.'
       );
@@ -1841,8 +1981,6 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const resolvedSlotId = targetSlot.slotId;
 
     // 1. Server-authoritative quiet-slot discount via /api/calculate-discount.
-    // The server's verdict wins — including "0 = no quiet slot" — we only fall
-    // back to the locally computed value when the server is unreachable.
     let serverDiscount = targetSlot.discountAmount;
     try {
       const discRes = await fetch('/api/calculate-discount', {
@@ -1886,15 +2024,25 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const orderId = `ord_${nowMs}_${Math.random().toString(36).slice(2, 6)}`;
     const paymentId = `test_pay_${nowMs.toString().slice(-6)}`;
 
-    // 0. Money first, after the slot is resolved so an already-full slot is
-    // never charged. With live Cashfree (TEST_MODE off) the payment must be
-    // captured BEFORE the order document exists: a cancelled or failed payment
-    // throws here, so the kitchen never sees an unpaid order.
+    // 0. Money first, after the slot is resolved so an already-full slot is never charged.
     let settledPaymentId = paymentId;
-    let settledPaymentMode: 'test' | 'cashfree' = settings.testMode ? 'test' : 'cashfree';
+    let settledPaymentMode: 'test' | 'cashfree' | 'saptienpay' = settings.testMode
+      ? 'test'
+      : 'saptienpay';
     let paymentWasCaptured = false;
-    const needsGatewayPayment = !settings.testMode;
-    if (needsGatewayPayment) {
+    const requestedChannel = paymentChannel || (settings.testMode ? 'test' : 'saptienpay');
+
+    if (requestedChannel === 'saptienpay') {
+      const spAuth = await authorizeSaptienPayPayment({
+        orderId,
+        amount: snapshot.totalAmount,
+        customerEmail: currentUser.email,
+        customerName: currentUser.fullName,
+      });
+      settledPaymentId = spAuth.paymentId;
+      settledPaymentMode = 'saptienpay';
+      paymentWasCaptured = true;
+    } else if (requestedChannel === 'cashfree' && !settings.testMode) {
       const authPayment = await authorizeCashfreePayment({
         orderId,
         amount: snapshot.totalAmount,
@@ -1906,8 +2054,48 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       paymentWasCaptured = true;
     }
 
+    // In Demo Mode with SaptienPay Gateway, keep order local to this device after real gateway capture
+    if (isDemoSession) {
+      const demoToken = 101 + orders.length;
+      const demoOrder: CanteenOrder = {
+        id: orderId,
+        userId: currentUser.uid,
+        userEmail: currentUser.email,
+        userName: currentUser.fullName,
+        studentStaffId: currentUser.studentStaffId,
+        tokenNumber: demoToken,
+        dateStr,
+        orderType: orderType === 'dine_in' ? 'dine_in' : 'takeaway',
+        tableNumber: orderType === 'dine_in' ? tableNumber.trim().slice(0, 32) : '',
+        slotTime: targetSlot.timeStr,
+        slotId: resolvedSlotId,
+        items: snapshot.items,
+        subtotal: Math.round(snapshot.subtotal),
+        discount: Math.round(snapshot.discount),
+        totalAmount: Math.round(snapshot.subtotal) - Math.round(snapshot.discount),
+        status: 'placed',
+        paymentMode: settledPaymentMode,
+        paymentId: settledPaymentId,
+        refundStatus: 'none',
+        maxPrepTimeMinutes: Math.max(1, Math.round(snapshot.maxPrepTimeMinutes)),
+        createdAtMs: nowMs,
+        updatedAtMs: nowMs,
+      };
+      setMenu((prev) => deductOrderItemsFromMenuInventory(prev, snapshot.items));
+      setSlotBookings((prev) => ({
+        ...prev,
+        [resolvedSlotId]: (prev[resolvedSlotId] || 0) + 1,
+      }));
+      setOrders((prev) => [demoOrder, ...prev]);
+      previousStatusMapRef.current[orderId] = 'placed';
+      setCart({});
+      return demoOrder;
+    }
+
 
     let assignedToken = 101;
+
+    const slotDateStr = targetSlot.dateStr || dateStr;
 
     // 3. Atomic transaction: slot booking + daily token (#101, #102…) + order
     // creation in ONE commit. This is the only path that writes orders, and the
@@ -1923,43 +2111,58 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
           tx.get(counterRef),
         ]);
 
+        const isStaffBooking =
+          currentUser.role === 'admin' || currentUser.role === 'kitchen';
         const existingSlotData = slotSnap.exists() ? slotSnap.data() : null;
         const currentBooked = existingSlotData
           ? Math.max(0, Math.floor(Number(existingSlotData.bookedCount || 0)))
           : 0;
 
         const existingCap =
-          existingSlotData && Number(existingSlotData.capacity) >= 1
+          existingSlotData &&
+          Number(existingSlotData.capacity) >= 1 &&
+          Number(existingSlotData.capacity) <= 100
             ? Math.floor(Number(existingSlotData.capacity))
             : 0;
-        const configuredCap = Math.max(1, Math.floor(Number(settings.ordersPerSlot || 4)));
-        const slotCapacity = Math.min(100, Math.max(1, configuredCap, existingCap));
+        const configuredCap = Math.min(
+          100,
+          Math.max(1, Math.floor(Number(settings.ordersPerSlot || 4)))
+        );
+        // Non-staff customers must honour existing slot capacity (rules keep capacity immutable for customers),
+        // while staff can expand an older slot's capacity if settings.ordersPerSlot increased.
+        const slotCapacity =
+          existingCap > 0
+            ? isStaffBooking
+              ? Math.max(existingCap, configuredCap)
+              : existingCap
+            : configuredCap;
         if (currentBooked >= slotCapacity) {
           throw new Error('Slot just filled up! Another student took the last place.');
         }
 
         // Daily counter restarts at 101 every day (rules enforce first create
         // == 101 and each update == previous + 1).
-        const rawLastToken = counterSnap.exists()
-          ? Math.floor(Number(counterSnap.data().lastToken || 100))
-          : 100;
-        const lastToken = Math.max(100, rawLastToken);
-        assignedToken = lastToken + 1;
-        if (assignedToken > 99999) {
-          throw new Error('Daily token limit reached — please contact the canteen counter.');
-        }
+        const existingCounterData = counterSnap.exists() ? counterSnap.data() : null;
+        const rawLastToken = existingCounterData
+          ? Math.floor(Number(existingCounterData.lastToken || 0))
+          : 0;
 
         // Seat accounting must be a MERGE, never a whole-document overwrite: two
         // students booking the same slot simultaneously would otherwise each write
-        // their own bookedCount and one seat would vanish. The rules only let a
-        // customer move bookedCount by exactly one and leave capacity untouched, so
-        // capacity/timeStr are written on create (first booking) only.
+        // their own bookedCount and one seat would vanish.
         if (existingSlotData) {
-          tx.update(slotRef, { bookedCount: currentBooked + 1, updatedAt: nowMs });
+          const slotUpdatePatch: Record<string, unknown> = {
+            bookedCount: currentBooked + 1,
+            updatedAt: nowMs,
+          };
+          if (isStaffBooking && slotCapacity !== existingCap) {
+            slotUpdatePatch.capacity = slotCapacity;
+          }
+          tx.update(slotRef, slotUpdatePatch);
         } else {
           tx.set(slotRef, {
             slotId: resolvedSlotId,
-            dateStr,
+            dateStr: slotDateStr,
             timeStr: targetSlot.timeStr,
             bookedCount: 1,
             capacity: slotCapacity,
@@ -1967,17 +2170,51 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
           });
         }
 
-        if (counterSnap.exists() && typeof counterSnap.data().dateStr === 'string') {
+        if (!existingCounterData) {
+          assignedToken = 101;
+          tx.set(counterRef, {
+            dateStr,
+            lastToken: 101,
+            updatedAt: nowMs,
+          });
+        } else if (
+          typeof existingCounterData.dateStr === 'string' &&
+          rawLastToken >= 100 &&
+          rawLastToken < 99999
+        ) {
+          assignedToken = rawLastToken + 1;
           tx.update(counterRef, {
             lastToken: assignedToken,
             updatedAt: nowMs,
           });
-        } else {
+        } else if (
+          !existingCounterData.dateStr &&
+          rawLastToken >= 100 &&
+          rawLastToken < 99999
+        ) {
+          assignedToken = rawLastToken + 1;
           tx.set(counterRef, {
             dateStr,
             lastToken: assignedToken,
             updatedAt: nowMs,
           });
+        } else if (isStaffBooking) {
+          assignedToken = Math.min(99999, Math.max(101, rawLastToken + 1));
+          tx.set(counterRef, {
+            dateStr,
+            lastToken: assignedToken,
+            updatedAt: nowMs,
+          });
+        } else {
+          assignedToken = Math.min(99999, Math.max(101, rawLastToken + 1));
+          tx.update(counterRef, {
+            lastToken: assignedToken,
+            updatedAt: nowMs,
+          });
+        }
+
+        if (assignedToken > 99999) {
+          throw new Error('Daily token limit reached — please contact the canteen counter.');
         }
 
         const safeUserEmail =
@@ -2018,30 +2255,44 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         tx.set(orderRef, newOrderDoc);
       });
     } catch (err) {
-      if (err instanceof Error && err.message.includes('Slot just filled up')) {
-        throw err;
+      const isSlotRace = err instanceof Error && err.message.includes('Slot just filled up');
+      if (!isSlotRace) {
+        console.error('Order transaction failed:', err);
+        logFirestoreFailure(
+          err,
+          OperationType.WRITE,
+          `orders/${orderId} (slot=${resolvedSlotId}, counter=${dateStr}, mode=${settledPaymentMode})`
+        );
       }
-      // Never fake a local order: if it did not commit to Firestore, the
-      // kitchen would never see it. Surface a clear, honest error instead.
-      console.error('Order transaction failed:', err);
 
       // Money was already captured but the order could not be saved (lost
       // connection, slot race). Refund immediately instead of keeping the cash.
       if (paymentWasCaptured) {
+        const refundReason = isSlotRace
+          ? 'Selected pickup slot just filled up after payment — automatic refund'
+          : 'Order could not be saved after payment — automatic refund';
         const refund = await triggerServerCashfreeRefund(
           {
             id: orderId,
             tokenNumber: 0,
             userEmail: currentUser.email,
             totalAmount: snapshot.totalAmount,
+            paymentMode: settledPaymentMode,
+            paymentId: settledPaymentId,
           } as CanteenOrder,
-          'Order could not be saved after payment — automatic refund'
+          refundReason
         );
         throw new Error(
           refund.refundStatus === 'processed'
-            ? `Your payment of ₹${snapshot.totalAmount} was refunded (${refund.refundId}) because the order could not be saved. Please try again.`
+            ? `Your payment of ₹${snapshot.totalAmount} was refunded (${refund.refundId}) because ${
+                isSlotRace ? 'that pickup slot just filled up' : 'the order could not be saved'
+              }. Please pick another slot and try again.`
             : `Your payment of ₹${snapshot.totalAmount} could not be refunded automatically (${refund.refundReason}). Please show this message at the counter.`
         );
+      }
+
+      if (isSlotRace) {
+        throw err;
       }
 
       const code = (err as { code?: string })?.code || '';
@@ -2055,12 +2306,17 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       );
     }
 
+    const fbUser = auth.currentUser;
+    if (!fbUser) {
+      throw new Error('Authentication session expired. Please sign in again.');
+    }
+
     const safeOrderEmail =
-      (currentUser.email || auth.currentUser.email || 'student@snpsu.edu.in')
+      (currentUser.email || fbUser.email || 'student@snpsu.edu.in')
         .trim()
         .slice(0, 160) || 'student@snpsu.edu.in';
     const safeOrderName =
-      (currentUser.fullName || auth.currentUser.displayName || 'Campus Student')
+      (currentUser.fullName || fbUser.displayName || 'Campus Student')
         .trim()
         .slice(0, 120) || 'Campus Student';
     const safeOrderStaffId =
@@ -2068,7 +2324,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const createdOrder: CanteenOrder = {
       id: orderId,
-      userId: auth.currentUser.uid,
+      userId: fbUser.uid,
       userEmail: safeOrderEmail,
       userName: safeOrderName,
       studentStaffId: safeOrderStaffId,
@@ -2152,7 +2408,10 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     reason: string
   ): Promise<{ refundStatus: 'processed' | 'failed'; refundId: string; refundReason: string }> => {
     const fallbackRefundId = `cf_rfnd_${(order.id || 'order').slice(-6)}_${Date.now().toString().slice(-5)}`;
+    const isSaptienPayOrder =
+      order.paymentMode === 'saptienpay' || order.paymentId?.startsWith('sp_pay_');
     const isTestOrder =
+      isSaptienPayOrder ||
       order.paymentMode === 'test' ||
       settings.testMode ||
       !order.paymentId ||
@@ -2165,10 +2424,12 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           orderId: order.id,
-          ...(/^\d+$/.test(order.paymentId) || order.paymentId?.startsWith('test_')
+          ...(/^\d+$/.test(order.paymentId) ||
+          order.paymentId?.startsWith('test_') ||
+          order.paymentId?.startsWith('sp_pay_')
             ? { paymentId: order.paymentId }
             : {}),
-          paymentMode: order.paymentMode || (settings.testMode ? 'test' : 'cashfree'),
+          paymentMode: order.paymentMode || (settings.testMode ? 'test' : 'saptienpay'),
           tokenNumber: order.tokenNumber,
           customerEmail: order.userEmail,
           refundAmount: order.totalAmount,
@@ -2768,6 +3029,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       order: prev.order?.uid === uid ? null : prev.order,
       kitchen: prev.kitchen?.uid === uid ? null : prev.kitchen,
       admin: prev.admin?.uid === uid ? null : prev.admin,
+      gateway: prev.gateway?.uid === uid ? null : prev.gateway,
     }));
 
     return {
@@ -3100,6 +3362,9 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         themePreference,
         effectiveTheme,
         setThemePreference,
+        layoutMode,
+        effectiveLayout,
+        setLayoutMode,
         activePortal,
         navigateToPortal,
         currentUser,
@@ -3139,6 +3404,9 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         rushMeter,
         slotBookings,
         orderRateLimit,
+        pendingGatewaySession,
+        completePendingGatewaySession,
+        cancelPendingGatewaySession,
         cart,
         setItemQuantity,
         clearCart,

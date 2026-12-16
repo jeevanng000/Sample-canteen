@@ -1087,3 +1087,16 @@ test('pagination merge helpers deduplicate overlapping cursor pages and keep liv
   assert.deepEqual(batches, [[1, 2], [3, 4], [5]]);
 });
 
+test('resolveEffectiveLayoutRatio separates Phone and Laptop layout modes accurately', async () => {
+  const { resolveEffectiveLayoutRatio } = await import('./canteenLogic');
+
+  // Auto adapts cleanly at the 1024px breakpoint
+  assert.equal(resolveEffectiveLayoutRatio('auto', 390), 'phone');
+  assert.equal(resolveEffectiveLayoutRatio('auto', 768), 'phone');
+  assert.equal(resolveEffectiveLayoutRatio('auto', 1024), 'laptop');
+  assert.equal(resolveEffectiveLayoutRatio('auto', 1440), 'laptop');
+
+  // Explicit ratio overrides viewport width cleanly
+  assert.equal(resolveEffectiveLayoutRatio('phone', 1440), 'phone');
+  assert.equal(resolveEffectiveLayoutRatio('laptop', 390), 'laptop');
+});

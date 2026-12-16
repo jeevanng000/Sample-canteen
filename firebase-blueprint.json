@@ -279,7 +279,7 @@
         },
         "paymentMode": {
           "type": "string",
-          "enum": ["test", "cashfree"]
+          "enum": ["test", "cashfree", "saptienpay"]
         },
         "paymentId": {
           "type": "string",

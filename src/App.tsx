@@ -9,6 +9,8 @@ import {
   BellRing,
   ChefHat,
   ClipboardList,
+  CreditCard,
+  Laptop,
   Layers,
   LogOut,
   Monitor,
@@ -16,6 +18,7 @@ import {
   QrCode,
   ShieldCheck,
   ShoppingBag,
+  Smartphone,
   Sun,
   User,
   Users,
@@ -30,6 +33,7 @@ import {
   PROTOTYPE_PORTALS,
   PROTOTYPE_UNIFIED_MODE,
   type CanteenPortal,
+  type LayoutRatioMode,
   type ThemePreference,
 } from './utils/canteenLogic';
 import { AuthScreen } from './components/AuthScreen';
@@ -41,13 +45,17 @@ import { OrderFeedbackModal } from './components/OrderFeedbackModal';
 
 import { ClassroomQrModal } from './components/ClassroomQrModal';
 import { LiveOrderBottomTracker } from './components/LiveOrderBottomTracker';
+import { SaptienPayCheckoutModal } from './components/SaptienPayCheckoutModal';
 
-// Code-split the heavy kitchen/admin portals so the student ordering app loads fast.
+// Code-split the heavy kitchen/admin/gateway portals so the student ordering app loads fast.
 const KitchenQueueView = lazy(() =>
   import('./components/KitchenQueueView').then((m) => ({ default: m.KitchenQueueView }))
 );
 const AdminDashboardView = lazy(() =>
   import('./components/AdminDashboardView').then((m) => ({ default: m.AdminDashboardView }))
+);
+const SaptienPayGatewayView = lazy(() =>
+  import('./components/SaptienPayGatewayView').then((m) => ({ default: m.SaptienPayGatewayView }))
 );
 
 type CustomerTab = 'menu' | 'orders' | 'profile';
@@ -105,7 +113,7 @@ const PrototypeUnifiedSwitcherBar: React.FC<{
           </button>
         </div>
 
-        <div className="grid w-full grid-cols-3 gap-1.5 sm:flex sm:w-auto sm:items-center">
+        <div className="grid w-full grid-cols-4 gap-1 sm:flex sm:w-auto sm:items-center sm:gap-1.5">
           {PROTOTYPE_PORTALS.map((portal) => {
             const active = activePortal === portal.id;
             const Icon =
@@ -128,7 +136,7 @@ const PrototypeUnifiedSwitcherBar: React.FC<{
                 type="button"
                 aria-current={active ? 'page' : undefined}
                 onClick={() => handlePortalSwitch(portal.id)}
-                className={`inline-flex min-h-[34px] items-center justify-center gap-1.5 rounded-xl px-3 py-1 text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                className={`inline-flex min-h-[34px] items-center justify-center gap-1 rounded-xl px-2 py-1 text-[11px] font-semibold cursor-pointer whitespace-nowrap sm:gap-1.5 sm:px-3 sm:text-xs ${
                   active ? 'mac-pill-active' : 'mac-pill-inactive'
                 }`}
               >
@@ -153,6 +161,19 @@ const PrototypeUnifiedSwitcherBar: React.FC<{
               </button>
             );
           })}
+
+          <button
+            type="button"
+            aria-current={activePortal === 'gateway' ? 'page' : undefined}
+            onClick={() => handlePortalSwitch('gateway')}
+            className={`inline-flex min-h-[34px] items-center justify-center gap-1 rounded-xl px-2 py-1 text-[11px] font-semibold cursor-pointer whitespace-nowrap sm:gap-1.5 sm:px-3 sm:text-xs ${
+              activePortal === 'gateway' ? 'mac-pill-active' : 'mac-pill-inactive'
+            }`}
+          >
+            <CreditCard className="h-3.5 w-3.5 shrink-0" />
+            <span className="sm:hidden">4. Pay</span>
+            <span className="hidden sm:inline">4. SaptienPay</span>
+          </button>
         </div>
       </div>
     </div>
@@ -162,7 +183,7 @@ const PrototypeUnifiedSwitcherBar: React.FC<{
 /**
  * Standalone Light / Dark / System Theme Switcher (Default: System)
  */
-export const ThemeModeControl: React.FC = () => {
+export const ThemeModeControl: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
   const { themePreference, setThemePreference } = useCanteen();
 
   const themeOptions: {
@@ -179,7 +200,9 @@ export const ThemeModeControl: React.FC = () => {
     <div
       role="group"
       aria-label="Theme mode"
-      className="mac-pill-inactive inline-flex items-center gap-0.5 rounded-2xl p-1"
+      className={`mac-pill-inactive inline-flex items-center gap-0.5 rounded-2xl ${
+        compact ? 'p-0.5' : 'p-0.5 sm:p-1'
+      }`}
     >
       {themeOptions.map((opt) => {
         const Icon = opt.icon;
@@ -192,14 +215,76 @@ export const ThemeModeControl: React.FC = () => {
             aria-label={`Switch theme to ${opt.label}`}
             title={opt.label}
             onClick={() => setThemePreference(opt.id)}
-            className={`inline-flex min-h-[28px] items-center gap-1 rounded-lg px-1.5 py-1 text-[11px] font-semibold cursor-pointer whitespace-nowrap sm:px-2 ${
+            className={`inline-flex min-h-[28px] items-center gap-1 rounded-lg py-1 text-[11px] font-semibold cursor-pointer whitespace-nowrap ${
+              compact ? 'px-1.5' : 'px-1.5 sm:px-2'
+            } ${
               active
                 ? 'mac-pill-active'
                 : 'text-slate-600 hover:bg-white hover:text-slate-900'
             }`}
           >
-            <Icon className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
-            <span className="hidden sm:inline">{opt.label}</span>
+            <Icon className={compact ? 'h-3.5 w-3.5' : 'h-3.5 w-3.5 sm:h-3 sm:w-3'} />
+            {!compact && <span className="hidden lg:inline">{opt.label}</span>}
+          </button>
+        );
+      })}
+    </div>
+  );
+};
+
+/**
+ * Separate Phone (9:16) vs Laptop (16:9 Split) Layout Ratio Switcher
+ */
+export const LayoutRatioControl: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
+  const { layoutMode, effectiveLayout, setLayoutMode } = useCanteen();
+
+  const ratioOptions: {
+    id: LayoutRatioMode;
+    label: string;
+    icon: React.FC<{ className?: string }> | null;
+  }[] = [
+    { id: 'auto', label: 'Auto', icon: null },
+    { id: 'phone', label: 'Phone', icon: Smartphone },
+    { id: 'laptop', label: 'Laptop', icon: Laptop },
+  ];
+
+  return (
+    <div
+      role="group"
+      aria-label="Screen layout ratio"
+      title={`Current layout: ${effectiveLayout === 'phone' ? 'Phone 9:16' : 'Laptop Split'}`}
+      className={`mac-pill-inactive inline-flex items-center gap-0.5 rounded-2xl ${
+        compact ? 'p-0.5' : 'p-0.5 sm:p-1'
+      }`}
+    >
+      {ratioOptions.map((opt) => {
+        const Icon = opt.icon;
+        const active = layoutMode === opt.id;
+        return (
+          <button
+            key={opt.id}
+            type="button"
+            data-testid={`layout-mode-${opt.id}`}
+            aria-pressed={active}
+            aria-label={`Use ${opt.label} layout ratio`}
+            title={`${opt.label} layout ratio`}
+            onClick={() => setLayoutMode(opt.id)}
+            className={`inline-flex min-h-[28px] items-center gap-1 rounded-lg py-1 text-[10px] font-bold cursor-pointer whitespace-nowrap ${
+              compact ? 'px-1.5' : 'px-1.5 sm:px-2 sm:text-[11px]'
+            } ${
+              active
+                ? 'mac-pill-active'
+                : 'text-slate-600 hover:bg-white hover:text-slate-900'
+            }`}
+          >
+            {Icon ? (
+              <>
+                <Icon className={compact ? 'h-3.5 w-3.5' : 'h-3.5 w-3.5 sm:h-3 sm:w-3'} />
+                {!compact && <span className="hidden lg:inline">{opt.label}</span>}
+              </>
+            ) : (
+              <span>Auto</span>
+            )}
           </button>
         );
       })}
@@ -212,7 +297,7 @@ export const ThemeModeControl: React.FC = () => {
  * device is connected to the shared Firebase data (orders visible everywhere)
  * or running an isolated demo session.
  */
-export const SyncStatusPill: React.FC = () => {
+export const SyncStatusPill: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
   const { syncStatus, syncMessage } = useCanteen();
   if (syncStatus === 'signed-out') return null;
   const config =
@@ -236,10 +321,10 @@ export const SyncStatusPill: React.FC = () => {
   return (
     <span
       title={config.title}
-      className="mac-pill-inactive inline-flex min-h-[28px] items-center gap-1.5 rounded-xl px-2.5 text-[11px] font-semibold text-slate-600"
+      className="mac-pill-inactive inline-flex min-h-[28px] items-center gap-1.5 rounded-xl px-2 text-[11px] font-semibold text-slate-600 sm:px-2.5"
     >
       <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${config.dot}`} />
-      <span className="hidden whitespace-nowrap sm:inline">{config.text}</span>
+      {!compact && <span className="hidden whitespace-nowrap sm:inline">{config.text}</span>}
     </span>
   );
 };
@@ -249,7 +334,7 @@ export const SyncStatusPill: React.FC = () => {
  * website (heartbeat presence docs, stale tabs excluded). Kitchen/admin tabs are
  * not counted because they cannot place orders.
  */
-export const StudentsOnlinePill: React.FC = () => {
+export const StudentsOnlinePill: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
   const { studentsOnline, syncStatus } = useCanteen();
   const [pulse, setPulse] = useState(false);
 
@@ -270,7 +355,7 @@ export const StudentsOnlinePill: React.FC = () => {
     <span
       title="People on the ordering website right now. Counted from live heartbeats on this device network."
       aria-live="polite"
-      className={`inline-flex min-h-[28px] items-center gap-1.5 rounded-xl px-2.5 text-[11px] font-semibold transition-colors ${
+      className={`inline-flex min-h-[28px] items-center gap-1.5 rounded-xl px-2 text-[11px] font-semibold transition-colors sm:px-2.5 ${
         pulse
           ? 'border border-emerald-300/70 bg-emerald-50/80 text-emerald-800'
           : 'mac-pill-inactive text-slate-600'
@@ -278,8 +363,14 @@ export const StudentsOnlinePill: React.FC = () => {
     >
       <Users className="h-3 w-3 text-emerald-600" aria-hidden="true" />
       <span className="whitespace-nowrap tabular-nums">
-        <span className="sm:hidden">{studentsOnline}</span>
-        <span className="hidden sm:inline">{label}</span>
+        {compact ? (
+          <span>{studentsOnline}</span>
+        ) : (
+          <>
+            <span className="sm:hidden">{studentsOnline}</span>
+            <span className="hidden sm:inline">{label}</span>
+          </>
+        )}
       </span>
     </span>
   );
@@ -348,7 +439,8 @@ const StudentOrderingWebsite: React.FC<{
   isStudentOnlyPreview,
   onExitStudentOnlyPreview,
 }) => {
-  const { myOrders, readyBannerOrder, dismissReadyBanner } = useCanteen();
+  const { myOrders, readyBannerOrder, dismissReadyBanner, effectiveLayout, layoutMode } = useCanteen();
+  const isPhoneLayout = effectiveLayout === 'phone';
   const [customerTab, setCustomerTab] = useState<CustomerTab>(() => {
     if (typeof window !== 'undefined') {
       const h = window.location.hash.replace(/^#\/?/, '').toLowerCase();
@@ -374,9 +466,17 @@ const StudentOrderingWebsite: React.FC<{
     : null;
 
   return (
-    <div className="ios-ambient-canvas min-h-screen text-slate-900">
+    <div
+      data-testid="student-website-shell"
+      data-layout-ratio={effectiveLayout}
+      className="ios-ambient-canvas min-h-screen text-slate-900"
+    >
       {/* Top Bar Contract: 3 Zones */}
-      <header className="mac-glass-bar sticky top-0 z-30 flex h-14 items-center justify-between gap-2 px-3 sm:gap-4 sm:px-6 lg:px-8">
+      <header
+        className={`mac-glass-bar sticky top-0 z-30 flex h-14 items-center justify-between ${
+          isPhoneLayout ? 'gap-1 px-2.5' : 'gap-3 px-5 lg:px-8'
+        }`}
+      >
         {/* Zone 1: Single text element wordmark */}
         <a
           href="#menu"
@@ -384,85 +484,97 @@ const StudentOrderingWebsite: React.FC<{
             e.preventDefault();
             selectTab('menu');
           }}
-          className="font-display text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 sm:text-lg"
+          className={`font-display font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 ${
+            isPhoneLayout ? 'text-base' : 'text-base sm:text-lg'
+          }`}
         >
-          Saptien <span className="hidden text-xs font-semibold text-amber-600 sm:inline">· SAPTHAGIRI NPS UNIVERSITY</span>
+          Saptien{' '}
+          {!isPhoneLayout && (
+            <span className="hidden text-xs font-semibold text-amber-600 lg:inline">
+              · SAPTHAGIRI NPS UNIVERSITY
+            </span>
+          )}
         </a>
 
-        {/* Zone 2: Clean single-line text navigation links */}
-        <nav
-          aria-label="Customer ordering navigation"
-          className="hidden items-center gap-6 text-sm font-medium text-slate-600 md:flex"
-        >
-          <button
-            type="button"
-            aria-current={customerTab === 'menu' ? 'page' : undefined}
-            onClick={() => selectTab('menu')}
-            className={`min-h-[36px] border-b-2 px-1 py-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-              customerTab === 'menu'
-                ? 'border-amber-500 font-bold text-slate-900'
-                : 'border-transparent text-slate-600 hover:border-slate-300 hover:text-slate-900'
-            }`}
+        {/* Zone 2: Laptop / Desktop Top Navigation Links */}
+        {!isPhoneLayout && (
+          <nav
+            aria-label="Customer ordering navigation"
+            className="flex items-center gap-5 text-sm font-medium text-slate-600"
           >
-            Menu
-          </button>
-          <button
-            type="button"
-            aria-current={customerTab === 'orders' ? 'page' : undefined}
-            onClick={() => selectTab('orders')}
-            className={`min-h-[36px] border-b-2 px-1 py-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-              customerTab === 'orders'
-                ? 'border-amber-500 font-bold text-slate-900'
-                : 'border-transparent text-slate-600 hover:border-slate-300 hover:text-slate-900'
-            }`}
-          >
-            My Orders ({myOrders.length})
-          </button>
-          <button
-            type="button"
-            aria-current={customerTab === 'profile' ? 'page' : undefined}
-            onClick={() => selectTab('profile')}
-            className={`min-h-[36px] border-b-2 px-1 py-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-              customerTab === 'profile'
-                ? 'border-amber-500 font-bold text-slate-900'
-                : 'border-transparent text-slate-600 hover:border-slate-300 hover:text-slate-900'
-            }`}
-          >
-            Profile
-          </button>
-        </nav>
+            <button
+              type="button"
+              aria-current={customerTab === 'menu' ? 'page' : undefined}
+              onClick={() => selectTab('menu')}
+              className={`min-h-[36px] border-b-2 px-1 py-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                customerTab === 'menu'
+                  ? 'border-amber-500 font-bold text-slate-900'
+                  : 'border-transparent text-slate-600 hover:border-slate-300 hover:text-slate-900'
+              }`}
+            >
+              Menu
+            </button>
+            <button
+              type="button"
+              aria-current={customerTab === 'orders' ? 'page' : undefined}
+              onClick={() => selectTab('orders')}
+              className={`min-h-[36px] border-b-2 px-1 py-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                customerTab === 'orders'
+                  ? 'border-amber-500 font-bold text-slate-900'
+                  : 'border-transparent text-slate-600 hover:border-slate-300 hover:text-slate-900'
+              }`}
+            >
+              My Orders ({myOrders.length})
+            </button>
+            <button
+              type="button"
+              aria-current={customerTab === 'profile' ? 'page' : undefined}
+              onClick={() => selectTab('profile')}
+              className={`min-h-[36px] border-b-2 px-1 py-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                customerTab === 'profile'
+                  ? 'border-amber-500 font-bold text-slate-900'
+                  : 'border-transparent text-slate-600 hover:border-slate-300 hover:text-slate-900'
+              }`}
+            >
+              Profile
+            </button>
+          </nav>
+        )}
 
-        {/* Zone 3: Theme Mode + Class QR Code / Setup Guide */}
-        <div className="flex items-center gap-1.5 shrink-0 sm:gap-2">
+        {/* Zone 3: Presence + Ratio Toggle + Theme Mode + Class QR */}
+        <div className={`flex items-center shrink-0 ${isPhoneLayout ? 'gap-1' : 'gap-1.5'}`}>
           {isStudentOnlyPreview && !isUrlStudentOnly && (
             <button
               type="button"
               onClick={onExitStudentOnlyPreview}
-              className="mac-pill-active inline-flex min-h-[32px] items-center gap-1 rounded-xl px-2.5 py-1 text-[11px] font-bold cursor-pointer whitespace-nowrap"
+              className="mac-pill-active inline-flex min-h-[30px] items-center gap-1 rounded-xl px-2 py-1 text-[11px] font-bold cursor-pointer whitespace-nowrap"
             >
               <span>Exit Preview</span>
             </button>
           )}
-          <StudentsOnlinePill />
-          <SyncStatusPill />
-          <ThemeModeControl />
+          <StudentsOnlinePill compact={isPhoneLayout} />
+          <SyncStatusPill compact={isPhoneLayout} />
+          <LayoutRatioControl compact={isPhoneLayout} />
+          <ThemeModeControl compact={isPhoneLayout} />
           {!isUrlStudentOnly && (
             <button
               type="button"
               onClick={onOpenClassQr}
               title="Class QR (Student-Only)"
               aria-label="Open Classroom Student-Only QR Code"
-              className="mac-pill-inactive inline-flex min-h-[34px] items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer sm:px-3"
+              className={`mac-pill-inactive inline-flex items-center gap-1 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer ${
+                isPhoneLayout ? 'min-h-[30px] px-2 py-1' : 'min-h-[34px] px-2.5 py-1'
+              }`}
             >
               <QrCode className="h-3.5 w-3.5 text-amber-600" />
-              <span className="hidden sm:inline">Class QR</span>
+              {!isPhoneLayout && <span className="hidden lg:inline">Class QR</span>}
             </button>
           )}
-          {!isUrlStudentOnly && (
+          {!isUrlStudentOnly && !isPhoneLayout && (
             <button
               type="button"
               onClick={onOpenGuide}
-              className="mac-pill-inactive hidden min-h-[34px] rounded-xl px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer lg:inline-flex lg:items-center"
+              className="mac-pill-inactive hidden min-h-[34px] rounded-xl px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer xl:inline-flex xl:items-center"
             >
               Setup Guide
             </button>
@@ -470,7 +582,7 @@ const StudentOrderingWebsite: React.FC<{
         </div>
       </header>
 
-      {/* Global iOS-Style Push Notification Banner when an order transitions from 'preparing' -> 'ready' */}
+      {/* Global Push Notification Banner when an order transitions from 'preparing' -> 'ready' */}
       {readyBannerOrder && readyPushPayload && customerTab !== 'orders' && (
         <div
           role="alert"
@@ -516,7 +628,13 @@ const StudentOrderingWebsite: React.FC<{
       <LiveOrderBottomTracker onOpenOrders={() => selectTab('orders')} />
 
       {/* Main Content Container */}
-      <main className="mx-auto max-w-7xl px-4 pt-4 sm:px-6 lg:px-8">
+      <main
+        className={`mx-auto pt-4 ${
+          isPhoneLayout
+            ? 'max-w-[430px] px-3 pb-24'
+            : 'max-w-[1380px] px-4 pb-10 sm:px-6 lg:px-8'
+        }`}
+      >
         <div key={customerTab} className="animate-view-enter">
           {customerTab === 'menu' && (
             <CustomerMenuView onOrderPlaced={() => selectTab('orders')} />
@@ -533,48 +651,54 @@ const StudentOrderingWebsite: React.FC<{
         </div>
       </main>
 
-      {/* Fixed Bottom Navigation Bar — Strictly 3 Customer Tabs (Menu, Orders, Profile) */}
-      <nav
-        aria-label="Mobile customer navigation"
-        className="ios-bottom-tabbar fixed right-0 bottom-0 left-0 z-40 px-2 py-1 md:hidden"
-      >
-        <div className="grid h-13 grid-cols-3 items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => selectTab('menu')}
-            className={`flex min-h-[44px] flex-col items-center justify-center rounded-xl cursor-pointer ${
-              customerTab === 'menu' ? 'mac-pill-active' : 'text-slate-500'
-            }`}
-          >
-            <UtensilsCrossed className="h-4 w-4" />
-            <span className="mt-0.5 text-[10px] tracking-tight whitespace-nowrap">Menu</span>
-          </button>
+      {/* Fixed Bottom Navigation Bar — Shown exclusively in Phone Layout (Menu, Orders, Profile) */}
+      {isPhoneLayout && (
+        <nav
+          aria-label="Mobile customer navigation"
+          className={`ios-bottom-tabbar fixed bottom-0 z-40 px-2 py-1 ${
+            layoutMode === 'phone'
+              ? 'left-1/2 w-full max-w-[430px] -translate-x-1/2'
+              : 'right-0 left-0'
+          }`}
+        >
+          <div className="grid h-13 grid-cols-3 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => selectTab('menu')}
+              className={`flex min-h-[44px] flex-col items-center justify-center rounded-xl cursor-pointer ${
+                customerTab === 'menu' ? 'mac-pill-active' : 'text-slate-500'
+              }`}
+            >
+              <UtensilsCrossed className="h-4 w-4" />
+              <span className="mt-0.5 text-[10px] tracking-tight whitespace-nowrap">Menu</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => selectTab('orders')}
-            className={`relative flex min-h-[44px] flex-col items-center justify-center rounded-xl cursor-pointer ${
-              customerTab === 'orders' ? 'mac-pill-active' : 'text-slate-500'
-            }`}
-          >
-            <ClipboardList className="h-4 w-4" />
-            <span className="mt-0.5 text-[10px] tracking-tight whitespace-nowrap">
-              Orders{readyCustomerCount > 0 ? ' (!)' : ''}
-            </span>
-          </button>
+            <button
+              type="button"
+              onClick={() => selectTab('orders')}
+              className={`relative flex min-h-[44px] flex-col items-center justify-center rounded-xl cursor-pointer ${
+                customerTab === 'orders' ? 'mac-pill-active' : 'text-slate-500'
+              }`}
+            >
+              <ClipboardList className="h-4 w-4" />
+              <span className="mt-0.5 text-[10px] tracking-tight whitespace-nowrap">
+                Orders{readyCustomerCount > 0 ? ' (!)' : ''}
+              </span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => selectTab('profile')}
-            className={`flex min-h-[44px] flex-col items-center justify-center rounded-xl cursor-pointer ${
-              customerTab === 'profile' ? 'mac-pill-active' : 'text-slate-500'
-            }`}
-          >
-            <User className="h-4 w-4" />
-            <span className="mt-0.5 text-[10px] tracking-tight whitespace-nowrap">Profile</span>
-          </button>
-        </div>
-      </nav>
+            <button
+              type="button"
+              onClick={() => selectTab('profile')}
+              className={`flex min-h-[44px] flex-col items-center justify-center rounded-xl cursor-pointer ${
+                customerTab === 'profile' ? 'mac-pill-active' : 'text-slate-500'
+              }`}
+            >
+              <User className="h-4 w-4" />
+              <span className="mt-0.5 text-[10px] tracking-tight whitespace-nowrap">Profile</span>
+            </button>
+          </div>
+        </nav>
+      )}
     </div>
   );
 };
@@ -606,6 +730,7 @@ const KitchenPortalWebsite: React.FC<{ onOpenGuide: () => void }> = ({ onOpenGui
         <div className="flex items-center gap-1.5 shrink-0 sm:gap-2">
           <StudentsOnlinePill />
           <SyncStatusPill />
+          <LayoutRatioControl />
           <ThemeModeControl />
           <button
             type="button"
@@ -661,6 +786,7 @@ const AdminAndPaymentWebsite: React.FC<{ onOpenGuide: () => void }> = ({ onOpenG
         <div className="flex items-center gap-1.5 shrink-0 sm:gap-2">
           <StudentsOnlinePill />
           <SyncStatusPill />
+          <LayoutRatioControl />
           <ThemeModeControl />
           <button
             type="button"
@@ -697,6 +823,8 @@ const MainShell: React.FC = () => {
     feedbackPromptOrder,
     closeOrderFeedbackModal,
     submitOrderFeedback,
+    effectiveLayout,
+    layoutMode,
   } = useCanteen();
   const [isGuideOpen, setIsGuideOpen] = useState(false);
   const [isClassQrOpen, setIsClassQrOpen] = useState<boolean>(() => {
@@ -734,15 +862,18 @@ const MainShell: React.FC = () => {
   // Browser tab title follows the active portal (modern multi-portal UX).
   useEffect(() => {
     document.title =
-      effectivePortal === 'kitchen'
-        ? 'Saptien Kitchen · SAPTHAGIRI NPS UNIVERSITY'
-        : effectivePortal === 'admin'
-          ? 'Saptien Payment & Admin · SAPTHAGIRI NPS UNIVERSITY'
-          : 'Saptien · SAPTHAGIRI NPS UNIVERSITY';
+      effectivePortal === 'gateway'
+        ? 'SaptienPay · Standalone Payment Gateway'
+        : effectivePortal === 'kitchen'
+          ? 'Saptien Kitchen · SAPTHAGIRI NPS UNIVERSITY'
+          : effectivePortal === 'admin'
+            ? 'Saptien Payment & Admin · SAPTHAGIRI NPS UNIVERSITY'
+            : 'Saptien · SAPTHAGIRI NPS UNIVERSITY';
   }, [effectivePortal]);
 
   const isAuthorizedForCurrentWebsite =
-    currentUser !== null && canUserAccessPortal(effectivePortal, currentUser.role);
+    effectivePortal === 'gateway' ||
+    (currentUser !== null && canUserAccessPortal(effectivePortal, currentUser.role));
 
   const handleToggleStudentOnlyPreview = (nextVal: boolean) => {
     setIsStudentOnlyPreview(nextVal);
@@ -751,6 +882,8 @@ const MainShell: React.FC = () => {
     }
   };
 
+  const isForcedPhoneShell = effectiveLayout === 'phone' && layoutMode === 'phone';
+
   return (
     <div>
       <PrototypeUnifiedSwitcherBar
@@ -758,33 +891,69 @@ const MainShell: React.FC = () => {
         onOpenClassQr={() => setIsClassQrOpen(true)}
       />
       <SyncErrorBanner />
-      <Suspense
-        fallback={
-          <div className="flex min-h-[60vh] items-center justify-center">
-            <div
-              role="status"
-              aria-label="Loading"
-              className="h-8 w-8 animate-spin rounded-full border-2 border-slate-300 border-t-amber-500"
-            />
-          </div>
+      <div
+        className={
+          isForcedPhoneShell
+            ? 'mx-auto min-h-screen max-w-[430px] overflow-x-clip border-x border-slate-200/90 shadow-2xl dark:border-white/15'
+            : 'w-full'
         }
       >
-        {!isAuthorizedForCurrentWebsite ? (
-          <AuthScreen onOpenGuide={() => setIsGuideOpen(true)} />
-        ) : effectivePortal === 'kitchen' ? (
-          <KitchenPortalWebsite onOpenGuide={() => setIsGuideOpen(true)} />
-        ) : effectivePortal === 'admin' ? (
-          <AdminAndPaymentWebsite onOpenGuide={() => setIsGuideOpen(true)} />
-        ) : (
-          <StudentOrderingWebsite
-            onOpenGuide={() => setIsGuideOpen(true)}
-            onOpenClassQr={() => setIsClassQrOpen(true)}
-            isUrlStudentOnly={isUrlStudentOnly}
-            isStudentOnlyPreview={isStudentOnlyPreview}
-            onExitStudentOnlyPreview={() => setIsStudentOnlyPreview(false)}
-          />
-        )}
-      </Suspense>
+        <Suspense
+          fallback={
+            <div className="flex min-h-[60vh] items-center justify-center">
+              <div
+                role="status"
+                aria-label="Loading"
+                className="h-8 w-8 animate-spin rounded-full border-2 border-slate-300 border-t-amber-500"
+              />
+            </div>
+          }
+        >
+          {!isAuthorizedForCurrentWebsite ? (
+            <AuthScreen onOpenGuide={() => setIsGuideOpen(true)} />
+          ) : effectivePortal === 'gateway' ? (
+            <div className="ios-ambient-canvas min-h-screen text-slate-900">
+              <header className="mac-glass-bar sticky top-0 z-30 flex h-14 items-center justify-between gap-2 px-3 sm:gap-6 sm:px-6 lg:px-8">
+                <a
+                  href="/?portal=gateway"
+                  className="font-display text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 sm:text-lg"
+                >
+                  SaptienPay{' '}
+                  <span className="hidden text-xs font-semibold text-amber-600 sm:inline">
+                    · Payment Gateway
+                  </span>
+                </a>
+                <div className="flex items-center gap-1.5 sm:gap-2">
+                  <LayoutRatioControl compact={effectiveLayout === 'phone'} />
+                  <ThemeModeControl compact={effectiveLayout === 'phone'} />
+                  <button
+                    type="button"
+                    onClick={() => setIsGuideOpen(true)}
+                    className="mac-pill-inactive hidden min-h-[34px] rounded-xl px-3 py-1.5 text-xs font-semibold whitespace-nowrap cursor-pointer sm:inline-flex sm:items-center"
+                  >
+                    Setup Guide
+                  </button>
+                </div>
+              </header>
+              <main className="animate-view-enter mx-auto max-w-7xl px-4 pt-5 sm:px-6 lg:px-8">
+                <SaptienPayGatewayView />
+              </main>
+            </div>
+          ) : effectivePortal === 'kitchen' ? (
+            <KitchenPortalWebsite onOpenGuide={() => setIsGuideOpen(true)} />
+          ) : effectivePortal === 'admin' ? (
+            <AdminAndPaymentWebsite onOpenGuide={() => setIsGuideOpen(true)} />
+          ) : (
+            <StudentOrderingWebsite
+              onOpenGuide={() => setIsGuideOpen(true)}
+              onOpenClassQr={() => setIsClassQrOpen(true)}
+              isUrlStudentOnly={isUrlStudentOnly}
+              isStudentOnlyPreview={isStudentOnlyPreview}
+              onExitStudentOnlyPreview={() => setIsStudentOnlyPreview(false)}
+            />
+          )}
+        </Suspense>
+      </div>
 
       <ClassroomQrModal
         isOpen={isClassQrOpen}
@@ -794,6 +963,8 @@ const MainShell: React.FC = () => {
       />
 
       <FirebaseGuideModal isOpen={isGuideOpen} onClose={() => setIsGuideOpen(false)} />
+
+      <SaptienPayCheckoutModal />
 
       {/* Post-order rating modal (auto-prompted when an order turns 'ready') */}
       <OrderFeedbackModal
