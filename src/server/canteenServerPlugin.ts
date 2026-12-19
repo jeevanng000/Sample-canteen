@@ -26,6 +26,9 @@ import {
   type SaptienPayMethod,
   type SaptienPaySessionPublic,
 } from '../utils/saptienPayLogic.ts';
+import { durableServerStore } from './durableStore.ts';
+
+export type ApiTokenScope = 'health:read' | 'reconcile:run';
 
 export interface ServerSessionPayload {
   uid: string;
@@ -53,10 +56,36 @@ export interface VerifiedCallerContext {
   email: string;
   role: UserRole;
   emailVerified: boolean;
+  rawIdToken?: string;
+  scopes?: ApiTokenScope[];
+  customClaimRole?: UserRole;
 }
 
 export interface HandleCanteenApiOptions {
   verifyCaller?: (req: IncomingMessage) => Promise<VerifiedCallerContext | null>;
+  readFirestoreDoc?: (
+    docPath: string,
+    rawIdToken: string | null
+  ) => Promise<Record<string, unknown> | null>;
+  /**
+   * Optional override for authoritative canteen testMode lookup in unit tests.
+   * When omitted, the server reads `settings/global` from Firestore REST (or
+   * falls back strictly per env rules below).
+   */
+  resolveCanteenSettings?: (
+    caller: VerifiedCallerContext
+  ) => Promise<ServerCanteenSettings | null>;
+}
+
+export interface ServerCanteenSettings {
+  isOpen: boolean;
+  testMode: boolean;
+  ordersPerSlot: number;
+  quietSlotDiscount: number;
+  merchantName: string;
+  merchantUpiId: string;
+  liveUpiEnabled: boolean;
+  requireUtrOnLiveUpi: boolean;
 }
 
 const ANONYMOUS_CALLER: VerifiedCallerContext = {
@@ -68,15 +97,90 @@ const ANONYMOUS_CALLER: VerifiedCallerContext = {
   emailVerified: false,
 };
 
-const BOOTSTRAPPED_ADMIN_EMAIL = 'jeevankingdimpu@gmail.com';
-const BOOTSTRAPPED_KITCHEN_EMAIL = 'chef.murugan@snpsu.edu.in';
+// ---------------------------------------------------------------------------
+// Env-configurable secrets, bootstrap emails & email domain allowlist
+// ---------------------------------------------------------------------------
 
-const EPHEMERAL_SIGNING_KEY = randomBytes(32).toString('hex');
+const EPHEMERAL_DEV_SIGNING_KEY = randomBytes(32).toString('hex');
+let warnedAboutMissingSecret = false;
 
-/** HMAC key for staff session tokens: configured secret, else an ephemeral key. */
+function isProductionEnv(): boolean {
+  return (process.env.NODE_ENV || '').trim().toLowerCase() === 'production';
+}
+
+function isLocalDemoModeEnabled(): boolean {
+  return (process.env.SAPTIEN_LOCAL_DEMO_MODE || '').trim().toLowerCase() === 'true';
+}
+
+function getBootstrappedAdminEmail(): string {
+  return (process.env.SAPTIEN_ADMIN_EMAIL || '').trim().toLowerCase();
+}
+
+function getBootstrappedKitchenEmail(): string {
+  return (process.env.SAPTIEN_KITCHEN_EMAIL || '').trim().toLowerCase();
+}
+
+export function getAllowedEmailDomains(): string[] {
+  const configured = (process.env.ALLOWED_EMAIL_DOMAINS || 'snpsu.edu.in,.edu,.ac.in')
+    .split(',')
+    .map((d) => d.trim().toLowerCase())
+    .filter(Boolean);
+  return configured.length > 0 ? configured : ['snpsu.edu.in', '.edu', '.ac.in'];
+}
+
+export function isAllowedCampusEmail(email: string): boolean {
+  const normalized = email.trim().toLowerCase();
+  const atIdx = normalized.lastIndexOf('@');
+  if (atIdx <= 0 || atIdx === normalized.length - 1) return false;
+  const domain = normalized.slice(atIdx + 1);
+  if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(domain)) return false;
+
+  const adminBootstrap = getBootstrappedAdminEmail();
+  const kitchenBootstrap = getBootstrappedKitchenEmail();
+  if (adminBootstrap && normalized === adminBootstrap) return true;
+  if (kitchenBootstrap && normalized === kitchenBootstrap) return true;
+
+  const allowlist = getAllowedEmailDomains();
+  return allowlist.some((entry) => {
+    if (entry.startsWith('.')) {
+      const suffix = entry.slice(1);
+      return domain === suffix || domain.endsWith(entry);
+    }
+    return domain === entry || domain.endsWith(`.${entry}`);
+  });
+}
+
+class HttpRequestError extends Error {
+  statusCode: number;
+  constructor(statusCode: number, message: string) {
+    super(message);
+    this.statusCode = statusCode;
+  }
+}
+
+/**
+ * HMAC key for session tokens and payment receipt signatures.
+ * In production, fails closed (HTTP 503) if SAPTIEN_PAYMENT_API_SECRET is missing
+ * or shorter than 16 characters.
+ */
 function getSigningSecret(): string {
   const configured = (process.env.SAPTIEN_PAYMENT_API_SECRET || '').trim();
-  return configured.length >= 16 ? configured : EPHEMERAL_SIGNING_KEY;
+  if (configured.length >= 16) {
+    return configured;
+  }
+  if (isProductionEnv()) {
+    throw new HttpRequestError(
+      503,
+      'Server misconfiguration: SAPTIEN_PAYMENT_API_SECRET (min 16 chars) is required in production.'
+    );
+  }
+  if (!warnedAboutMissingSecret) {
+    warnedAboutMissingSecret = true;
+    console.warn(
+      '[Saptien Security Warning] SAPTIEN_PAYMENT_API_SECRET is unset or < 16 chars. Using an ephemeral dev key. Set SAPTIEN_PAYMENT_API_SECRET before production deployment.'
+    );
+  }
+  return EPHEMERAL_DEV_SIGNING_KEY;
 }
 
 export function hashPasswordScrypt(
@@ -125,10 +229,14 @@ export function verifyServerSessionToken(token: string | undefined | null): Serv
   const [encodedPayload, providedSig] = parts;
   if (!encodedPayload || !providedSig) return null;
 
-  const expectedSig = createHmac('sha256', getSigningSecret())
-    .update(encodedPayload)
-    .digest('base64url');
+  let secret: string;
+  try {
+    secret = getSigningSecret();
+  } catch {
+    return null;
+  }
 
+  const expectedSig = createHmac('sha256', secret).update(encodedPayload).digest('base64url');
   const sigBufA = Buffer.from(providedSig);
   const sigBufB = Buffer.from(expectedSig);
   if (sigBufA.length !== sigBufB.length || !timingSafeEqual(sigBufA, sigBufB)) {
@@ -146,7 +254,7 @@ export function verifyServerSessionToken(token: string | undefined | null): Serv
 }
 
 // ---------------------------------------------------------------------------
-// Firebase ID Token RS256 Verifier (Public Google x509 certs — zero IAM needed)
+// Firebase ID Token RS256 Verifier & Firestore REST Helper (Zero IAM needed)
 // ---------------------------------------------------------------------------
 interface FirebaseRuntimeConfig {
   projectId: string;
@@ -201,53 +309,133 @@ async function getGoogleSecureTokenCerts(): Promise<Record<string, string>> {
   return certs;
 }
 
+function decodeFirestoreValue(val: Record<string, unknown> | undefined): unknown {
+  if (!val || typeof val !== 'object') return undefined;
+  if ('stringValue' in val) return val.stringValue;
+  if ('booleanValue' in val) return Boolean(val.booleanValue);
+  if ('integerValue' in val) return Number(val.integerValue);
+  if ('doubleValue' in val) return Number(val.doubleValue);
+  if ('nullValue' in val) return null;
+  if ('mapValue' in val && val.mapValue && typeof val.mapValue === 'object') {
+    const fields = (val.mapValue as { fields?: Record<string, Record<string, unknown>> }).fields || {};
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(fields)) {
+      out[k] = decodeFirestoreValue(v);
+    }
+    return out;
+  }
+  if ('arrayValue' in val && val.arrayValue && typeof val.arrayValue === 'object') {
+    const values = (val.arrayValue as { values?: Record<string, unknown>[] }).values || [];
+    return values.map((entry) => decodeFirestoreValue(entry));
+  }
+  return undefined;
+}
+
+async function fetchFirestoreDocAsCaller(
+  docPath: string,
+  rawIdToken: string | null,
+  options?: HandleCanteenApiOptions
+): Promise<Record<string, unknown> | null> {
+  if (options?.readFirestoreDoc) {
+    return options.readFirestoreDoc(docPath, rawIdToken);
+  }
+  if (!rawIdToken) return null;
+
+  const { projectId, firestoreDatabaseId } = getFirebaseRuntimeConfig();
+  if (!projectId) return null;
+
+  const cleanSegments = docPath
+    .split('/')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((s) => encodeURIComponent(s))
+    .join('/');
+  if (!cleanSegments) return null;
+
+  try {
+    const docUrl =
+      `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}` +
+      `/databases/${encodeURIComponent(firestoreDatabaseId)}/documents/${cleanSegments}`;
+    const resp = await fetch(docUrl, {
+      headers: { Authorization: `Bearer ${rawIdToken}` },
+    });
+    if (!resp.ok) return null;
+    const raw = (await resp.json().catch(() => ({}))) as {
+      fields?: Record<string, Record<string, unknown>>;
+    };
+    if (!raw.fields || typeof raw.fields !== 'object') return null;
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(raw.fields)) {
+      out[k] = decodeFirestoreValue(v);
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveServerCanteenSettings(
+  caller: VerifiedCallerContext,
+  options?: HandleCanteenApiOptions
+): Promise<ServerCanteenSettings | null> {
+  if (options?.resolveCanteenSettings) {
+    return options.resolveCanteenSettings(caller);
+  }
+  const doc = await fetchFirestoreDocAsCaller('settings/global', caller.rawIdToken || null, options);
+  if (!doc) return null;
+
+  return {
+    isOpen: doc.isOpen !== false,
+    testMode: doc.testMode === true,
+    ordersPerSlot: Math.min(100, Math.max(1, Number(doc.ordersPerSlot || 4))),
+    quietSlotDiscount: Math.min(500, Math.max(0, Number(doc.quietSlotDiscount ?? 3))),
+    merchantName: sanitizeUpiAscii(String(doc.merchantName || SAPTIEN_MERCHANT_NAME), 80),
+    merchantUpiId: String(doc.merchantUpiId || '').trim(),
+    liveUpiEnabled: doc.liveUpiEnabled === true,
+    requireUtrOnLiveUpi: doc.requireUtrOnLiveUpi !== false,
+  };
+}
+
 async function resolveFirebaseUserRole(
   uid: string,
   email: string,
   emailVerified: boolean,
-  rawIdToken: string
+  rawIdToken: string,
+  customClaimRole?: UserRole
 ): Promise<UserRole> {
+  // 1. Prefer verified Firebase custom claims set by a trusted admin backend.
+  if (customClaimRole === 'admin' || customClaimRole === 'kitchen') {
+    return customClaimRole;
+  }
+
+  // 2. Env-configured bootstrap emails (only when email_verified is true).
   const normalizedEmail = email.trim().toLowerCase();
-  if (normalizedEmail === BOOTSTRAPPED_ADMIN_EMAIL && emailVerified) {
+  const adminBootstrap = getBootstrappedAdminEmail();
+  const kitchenBootstrap = getBootstrappedKitchenEmail();
+  if (adminBootstrap && normalizedEmail === adminBootstrap && emailVerified) {
     return 'admin';
   }
-  if (normalizedEmail === BOOTSTRAPPED_KITCHEN_EMAIL && emailVerified) {
+  if (kitchenBootstrap && normalizedEmail === kitchenBootstrap && emailVerified) {
     return 'kitchen';
   }
 
+  // 3. Mirror role from Firestore users/{uid} (admin-owned field).
   const cached = cachedUserRoles.get(uid);
   if (cached && Date.now() < cached.expiresAtMs) {
     return cached.role;
   }
 
-  const { projectId, firestoreDatabaseId } = getFirebaseRuntimeConfig();
-  if (!projectId) return 'customer';
+  const profileDoc = await fetchFirestoreDocAsCaller(`users/${uid}`, rawIdToken);
+  const rawRole = profileDoc?.role;
+  const role: UserRole =
+    rawRole === 'admin' || rawRole === 'kitchen' || rawRole === 'customer' ? rawRole : 'customer';
 
-  try {
-    const docUrl =
-      `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}` +
-      `/databases/${encodeURIComponent(firestoreDatabaseId)}/documents/users/${encodeURIComponent(uid)}`;
-    const resp = await fetch(docUrl, {
-      headers: { Authorization: `Bearer ${rawIdToken}` },
-    });
-    if (!resp.ok) return 'customer';
-    const data = (await resp.json().catch(() => ({}))) as {
-      fields?: { role?: { stringValue?: string } };
-    };
-    const rawRole = data?.fields?.role?.stringValue;
-    const role: UserRole =
-      rawRole === 'admin' || rawRole === 'kitchen' || rawRole === 'customer'
-        ? rawRole
-        : 'customer';
-    cachedUserRoles.set(uid, { role, expiresAtMs: Date.now() + 30_000 });
-    if (cachedUserRoles.size > 1000) {
-      const oldest = cachedUserRoles.keys().next().value;
-      if (oldest) cachedUserRoles.delete(oldest);
-    }
-    return role;
-  } catch {
-    return 'customer';
+  cachedUserRoles.set(uid, { role, expiresAtMs: Date.now() + 30_000 });
+  if (cachedUserRoles.size > 1000) {
+    const oldest = cachedUserRoles.keys().next().value;
+    if (oldest) cachedUserRoles.delete(oldest);
   }
+  return role;
 }
 
 export async function verifyFirebaseIdToken(
@@ -271,6 +459,8 @@ export async function verifyFirebaseIdToken(
     auth_time?: number;
     email?: string;
     email_verified?: boolean;
+    role?: string;
+    admin?: boolean;
   };
 
   try {
@@ -320,7 +510,22 @@ export async function verifyFirebaseIdToken(
 
   const email = typeof payload.email === 'string' ? payload.email : '';
   const emailVerified = payload.email_verified === true;
-  const role = await resolveFirebaseUserRole(payload.sub, email, emailVerified, rawToken);
+  const customClaimRole: UserRole | undefined =
+    payload.admin === true || payload.role === 'admin'
+      ? 'admin'
+      : payload.role === 'kitchen'
+        ? 'kitchen'
+        : payload.role === 'customer'
+          ? 'customer'
+          : undefined;
+
+  const role = await resolveFirebaseUserRole(
+    payload.sub,
+    email,
+    emailVerified,
+    rawToken,
+    customClaimRole
+  );
 
   return {
     authenticated: true,
@@ -329,6 +534,8 @@ export async function verifyFirebaseIdToken(
     email,
     role,
     emailVerified,
+    rawIdToken: rawToken,
+    customClaimRole,
   };
 }
 
@@ -338,6 +545,10 @@ function timingSafeStringMatch(a: string, b: string): boolean {
   const bufB = Buffer.from(b, 'utf8');
   if (bufA.length !== bufB.length) return false;
   return timingSafeEqual(bufA, bufB);
+}
+
+function hasApiScope(caller: VerifiedCallerContext, scope: ApiTokenScope): boolean {
+  return caller.kind === 'api_token' && Array.isArray(caller.scopes) && caller.scopes.includes(scope);
 }
 
 async function resolveCallerAuthContext(
@@ -358,15 +569,43 @@ async function resolveCallerAuthContext(
     return ANONYMOUS_CALLER;
   }
 
+  // Scoped server-to-server tokens — NEVER grant full admin role!
+  const reconcileToken = (process.env.CANTEEN_RECONCILE_TOKEN || '').trim();
+  if (reconcileToken && timingSafeStringMatch(bearerToken, reconcileToken)) {
+    return {
+      authenticated: true,
+      kind: 'api_token',
+      uid: 'svc_reconcile',
+      email: 'reconcile-svc@saptien.internal',
+      role: 'customer',
+      emailVerified: true,
+      scopes: ['reconcile:run'],
+    };
+  }
+
+  const healthToken = (process.env.CANTEEN_HEALTH_TOKEN || '').trim();
+  if (healthToken && timingSafeStringMatch(bearerToken, healthToken)) {
+    return {
+      authenticated: true,
+      kind: 'api_token',
+      uid: 'svc_health',
+      email: 'health-svc@saptien.internal',
+      role: 'customer',
+      emailVerified: true,
+      scopes: ['health:read'],
+    };
+  }
+
   const expectedApiToken = (process.env.CANTEEN_API_TOKEN || '').trim();
   if (expectedApiToken && timingSafeStringMatch(bearerToken, expectedApiToken)) {
     return {
       authenticated: true,
       kind: 'api_token',
-      uid: 'api_token_service',
-      email: 'service@saptien',
-      role: 'admin',
+      uid: 'svc_canteen_api',
+      email: 'service@saptien.internal',
+      role: 'customer',
       emailVerified: true,
+      scopes: ['health:read', 'reconcile:run'],
     };
   }
 
@@ -391,32 +630,151 @@ async function resolveCallerAuthContext(
 }
 
 // ---------------------------------------------------------------------------
-// Server State Stores & Security Rate Limiter
+// Server-authoritative cart pricing helper
 // ---------------------------------------------------------------------------
 
-// Server-side in-memory Cashfree settlement ledger + owner index
-const cashfreeLedger = new Map<string, CashfreePaymentRecord>();
-const cashfreeOrderOwners = new Map<string, string>();
+interface QuoteLineInput {
+  itemId: string;
+  quantity: number;
+}
 
-// Built-in SaptienPay Payment Gateway session store (bounded to 500 recent sessions)
-const saptienPaySessions = new Map<string, SaptienPaySessionPublic>();
-const saptienPaySessionOwners = new Map<string, string | null>();
-// Prevent Live UPI UTR replay across distinct orders
-const liveUpiUtrToOrderId = new Map<string, string>();
-const MAX_SAPTIEN_PAY_SESSIONS = 500;
+interface AuthoritativeQuotedItem {
+  itemId: string;
+  name: string;
+  price: number;
+  isVeg: boolean;
+  prepTimeMinutes: number;
+  quantity: number;
+}
 
-// Sliding-window IP rate limiter
-const rateLimitBuckets = new Map<string, number[]>();
-const MAX_RATE_LIMIT_KEYS = 5000;
+async function computeServerOrderQuote(params: {
+  rawItems: unknown[];
+  slotId: string;
+  caller: VerifiedCallerContext;
+  settings: ServerCanteenSettings;
+  options?: HandleCanteenApiOptions;
+}): Promise<{
+  items: AuthoritativeQuotedItem[];
+  subtotal: number;
+  discount: number;
+  totalAmount: number;
+  maxPrepTimeMinutes: number;
+}> {
+  const { rawItems, slotId, caller, settings, options } = params;
+  if (!settings.isOpen) {
+    throw new HttpRequestError(409, 'The canteen is currently closed.');
+  }
+  if (!Array.isArray(rawItems) || rawItems.length === 0 || rawItems.length > 10) {
+    throw new HttpRequestError(400, 'Order must contain between 1 and 10 line items.');
+  }
 
-export function resetServerSecurityStateForTests() {
-  cashfreeLedger.clear();
-  cashfreeOrderOwners.clear();
-  saptienPaySessions.clear();
-  saptienPaySessionOwners.clear();
-  liveUpiUtrToOrderId.clear();
-  rateLimitBuckets.clear();
+  const normalizedLines: QuoteLineInput[] = [];
+  const seenIds = new Set<string>();
+  for (const raw of rawItems) {
+    if (!raw || typeof raw !== 'object') {
+      throw new HttpRequestError(400, 'Malformed cart item entry.');
+    }
+    const obj = raw as Record<string, unknown>;
+    const itemId = String(obj.itemId || obj.id || '').trim();
+    const quantity = Math.floor(Number(obj.quantity || 0));
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(itemId)) {
+      throw new HttpRequestError(400, 'Invalid menu itemId.');
+    }
+    if (seenIds.has(itemId)) {
+      throw new HttpRequestError(400, 'Duplicate menu itemId in order payload.');
+    }
+    if (!Number.isFinite(quantity) || quantity < 1 || quantity > 9) {
+      throw new HttpRequestError(400, 'Each line item quantity must be between 1 and 9.');
+    }
+    seenIds.add(itemId);
+    normalizedLines.push({ itemId, quantity });
+  }
+
+  const quotedItems: AuthoritativeQuotedItem[] = [];
+  let subtotal = 0;
+  let maxPrepTimeMinutes = 1;
+
+  for (const line of normalizedLines) {
+    const menuDoc = await fetchFirestoreDocAsCaller(
+      `menu/${line.itemId}`,
+      caller.rawIdToken || null,
+      options
+    );
+    if (!menuDoc) {
+      throw new HttpRequestError(404, `Menu item "${line.itemId}" was not found.`);
+    }
+    if (menuDoc.available !== true) {
+      throw new HttpRequestError(
+        409,
+        `"${String(menuDoc.name || line.itemId)}" is currently unavailable.`
+      );
+    }
+    if (typeof menuDoc.inventoryCount === 'number' && line.quantity > menuDoc.inventoryCount) {
+      throw new HttpRequestError(
+        409,
+        `Insufficient stock for "${String(menuDoc.name || line.itemId)}" (only ${menuDoc.inventoryCount} left).`
+      );
+    }
+    const price = Number(menuDoc.price);
+    if (!Number.isFinite(price) || price < 1 || price > 5000) {
+      throw new HttpRequestError(500, `Invalid catalog price for "${line.itemId}".`);
+    }
+    const prepTimeMinutes = Math.min(120, Math.max(1, Math.round(Number(menuDoc.prepTimeMinutes || 8))));
+    maxPrepTimeMinutes = Math.max(maxPrepTimeMinutes, prepTimeMinutes);
+
+    quotedItems.push({
+      itemId: line.itemId,
+      name: String(menuDoc.name || line.itemId).slice(0, 160),
+      price,
+      isVeg: Boolean(menuDoc.isVeg),
+      prepTimeMinutes,
+      quantity: line.quantity,
+    });
+    subtotal += price * line.quantity;
+  }
+
+  let discount = 0;
+  if (slotId && /^[A-Za-z0-9_:-]{1,64}$/.test(slotId)) {
+    const slotDoc = await fetchFirestoreDocAsCaller(
+      `slots/${slotId}`,
+      caller.rawIdToken || null,
+      options
+    );
+    const bookedCount = slotDoc ? Math.max(0, Number(slotDoc.bookedCount || 0)) : 0;
+    const capacity = slotDoc
+      ? Math.min(100, Math.max(1, Number(slotDoc.capacity || settings.ordersPerSlot)))
+      : settings.ordersPerSlot;
+    if (bookedCount >= capacity) {
+      throw new HttpRequestError(409, 'Selected pickup slot is already full.');
+    }
+    const map = evaluateQuietSlotDiscounts(
+      [{ slotId, bookedCount, capacity }],
+      settings.quietSlotDiscount
+    );
+    discount = Math.min(500, Math.max(0, Math.round(map[slotId] || 0)));
+  }
+
+  subtotal = Math.round(subtotal);
+  discount = Math.min(discount, Math.max(0, subtotal - 1));
+  const totalAmount = subtotal - discount;
+
+  return {
+    items: quotedItems,
+    subtotal,
+    discount,
+    totalAmount,
+    maxPrepTimeMinutes,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Rate limiting, signing, JSON parsing & security headers
+// ---------------------------------------------------------------------------
+
+export function resetServerSecurityStateForTests(options?: { deleteFile?: boolean }) {
+  durableServerStore.clearAll(options);
   cachedUserRoles.clear();
+  warnedAboutMissingSecret = false;
 }
 
 function getClientIp(req: IncomingMessage): string {
@@ -424,39 +782,31 @@ function getClientIp(req: IncomingMessage): string {
   return remote.replace(/^::ffff:/, '');
 }
 
-function checkRateLimit(
+async function checkRateLimit(
   req: IncomingMessage,
   bucket: string,
   maxRequestsPerMinute: number
-): boolean {
+): Promise<boolean> {
   const now = Date.now();
   const cutoff = now - 60_000;
   const key = `${bucket}:${getClientIp(req)}`;
-  if (!rateLimitBuckets.has(key) && rateLimitBuckets.size >= MAX_RATE_LIMIT_KEYS) {
-    const oldest = rateLimitBuckets.keys().next().value;
-    if (oldest) rateLimitBuckets.delete(oldest);
-  }
-  const timestamps = (rateLimitBuckets.get(key) || []).filter((ts) => ts > cutoff);
+  const timestamps = (durableServerStore.rateLimitBuckets.get(key) || []).filter(
+    (ts) => ts > cutoff
+  );
   if (timestamps.length >= maxRequestsPerMinute) {
-    rateLimitBuckets.set(key, timestamps);
+    durableServerStore.rateLimitBuckets.set(key, timestamps);
     return false;
   }
   timestamps.push(now);
-  rateLimitBuckets.set(key, timestamps);
+  durableServerStore.rateLimitBuckets.set(key, timestamps);
+  await durableServerStore.persist();
   return true;
 }
 
 function rememberGatewaySession(session: SaptienPaySessionPublic, ownerUid?: string | null) {
-  if (!saptienPaySessions.has(session.sessionId) && saptienPaySessions.size >= MAX_SAPTIEN_PAY_SESSIONS) {
-    const oldestKey = saptienPaySessions.keys().next().value;
-    if (oldestKey) {
-      saptienPaySessions.delete(oldestKey);
-      saptienPaySessionOwners.delete(oldestKey);
-    }
-  }
-  saptienPaySessions.set(session.sessionId, session);
+  durableServerStore.saptienPaySessions.set(session.sessionId, session);
   if (ownerUid !== undefined) {
-    saptienPaySessionOwners.set(session.sessionId, ownerUid);
+    durableServerStore.saptienPaySessionOwners.set(session.sessionId, ownerUid);
   }
 }
 
@@ -466,19 +816,16 @@ function signGatewayPayload(payload: string): string {
 
 function verifyGatewaySignature(payload: string, providedHex: string | undefined | null): boolean {
   if (!providedHex || typeof providedHex !== 'string') return false;
-  const expectedHex = signGatewayPayload(payload);
+  let expectedHex: string;
+  try {
+    expectedHex = signGatewayPayload(payload);
+  } catch {
+    return false;
+  }
   const a = Buffer.from(providedHex, 'utf8');
   const b = Buffer.from(expectedHex, 'utf8');
   if (a.length !== b.length) return false;
   return timingSafeEqual(a, b);
-}
-
-class HttpRequestError extends Error {
-  statusCode: number;
-  constructor(statusCode: number, message: string) {
-    super(message);
-    this.statusCode = statusCode;
-  }
 }
 
 const MAX_JSON_BODY_BYTES = 64 * 1024;
@@ -597,7 +944,13 @@ function extractCashfreePaymentId(
 async function fetchCashfreeOrderStatus(orderId: string) {
   const cfg = readCashfreeConfig();
   if (!cfg.enabled) {
-    return { gatewayMode: 'sandbox_test_ledger' as const, orderStatus: 'PAID', paymentId: null };
+    const ledgerEntry = durableServerStore.cashfreeLedger.get(orderId);
+    return {
+      gatewayMode: 'sandbox_test_ledger' as const,
+      orderStatus: ledgerEntry?.paymentStatus === 'SUCCESS' ? 'PAID' : 'PENDING',
+      paymentId: ledgerEntry?.cfPaymentId || null,
+      amount: ledgerEntry?.capturedAmount ?? null,
+    };
   }
   const res = await fetch(`${cfg.baseUrl}/pg/orders/${encodeURIComponent(orderId)}/payments`, {
     headers: cashfreeHeaders(cfg),
@@ -606,11 +959,16 @@ async function fetchCashfreeOrderStatus(orderId: string) {
     throw new Error(`Cashfree status check failed (HTTP ${res.status})`);
   }
   const payments = await res.json().catch(() => []);
+  const list = Array.isArray(payments) ? payments : [];
+  const paid = list.find(
+    (p) => String((p as { payment_status?: string })?.payment_status || '').toUpperCase() === 'SUCCESS'
+  ) as { cf_payment_id?: string | number; payment_amount?: number } | undefined;
   const paymentId = extractCashfreePaymentId(payments);
   return {
     gatewayMode: 'cashfree_api' as const,
     orderStatus: paymentId ? 'PAID' : 'PENDING',
     paymentId,
+    amount: paid?.payment_amount !== undefined ? Number(paid.payment_amount) : null,
   };
 }
 
@@ -639,14 +997,6 @@ function isOriginAllowed(req: IncomingMessage, originHeader: string): boolean {
   }
 }
 
-/**
- * Trust check for payment/order mutations:
- * 1) Browser Origin, when present, must match our host or explicit allowlist.
- * 2) POST requests must present either an authenticated caller token OR the
- *    non-simple anti-CSRF custom header (`X-Requested-With: SaptienCanteenClient`).
- * 3) Off-browser requests (no Origin) must always present valid authentication
- *    unless targeting strictly read-only `/api/health`.
- */
 function isTrustedApiRequest(req: IncomingMessage, caller: VerifiedCallerContext): boolean {
   const origin = req.headers.origin;
   const hasClientHeader =
@@ -670,25 +1020,18 @@ function isTrustedRefundRequest(req: IncomingMessage, caller: VerifiedCallerCont
   if (origin && !isOriginAllowed(req, origin)) {
     return false;
   }
-  return caller.authenticated;
+  return caller.authenticated && caller.kind !== 'api_token';
 }
 
-function canCallerAccessSession(
-  sessionId: string,
-  caller: VerifiedCallerContext
-): boolean {
-  const ownerUid = saptienPaySessionOwners.get(sessionId);
+function canCallerAccessSession(sessionId: string, caller: VerifiedCallerContext): boolean {
+  if (caller.kind === 'api_token') return false;
+  const ownerUid = durableServerStore.saptienPaySessionOwners.get(sessionId);
   if (!ownerUid) {
-    // Sandbox session created without Firebase sign-in
-    const sess = saptienPaySessions.get(sessionId);
+    const sess = durableServerStore.saptienPaySessions.get(sessionId);
     return Boolean(sess && sess.isTestMode !== false);
   }
   if (!caller.authenticated) return false;
-  return (
-    caller.uid === ownerUid ||
-    caller.role === 'admin' ||
-    caller.role === 'kitchen'
-  );
+  return caller.uid === ownerUid || caller.role === 'admin' || caller.role === 'kitchen';
 }
 
 function sanitizeLedgerRowForViewer(
@@ -696,9 +1039,15 @@ function sanitizeLedgerRowForViewer(
   sessionId: string,
   caller: VerifiedCallerContext
 ): SaptienPaySessionPublic {
-  const ownerUid = saptienPaySessionOwners.get(sessionId);
-  const isStaff = caller.authenticated && (caller.role === 'admin' || caller.role === 'kitchen');
-  const isOwner = caller.authenticated && Boolean(ownerUid && caller.uid === ownerUid);
+  const ownerUid = durableServerStore.saptienPaySessionOwners.get(sessionId);
+  const isStaff =
+    caller.authenticated &&
+    caller.kind !== 'api_token' &&
+    (caller.role === 'admin' || caller.role === 'kitchen');
+  const isOwner =
+    caller.authenticated &&
+    caller.kind !== 'api_token' &&
+    Boolean(ownerUid && caller.uid === ownerUid);
   if (isStaff || isOwner) {
     return session;
   }
@@ -722,15 +1071,14 @@ export async function handleCanteenApiRequest(
     return false;
   }
 
+  await durableServerStore.syncIn();
+
   const [cleanPath, rawQuery = ''] = url.split('?');
   const method = req.method || 'GET';
 
-  // Rate limit every /api/* route
   const isSensitiveMutation =
-    method !== 'GET' &&
-    method !== 'HEAD' &&
-    cleanPath !== '/api/calculate-discount';
-  const allowedByRateLimit = checkRateLimit(
+    method !== 'GET' && method !== 'HEAD' && cleanPath !== '/api/calculate-discount';
+  const allowedByRateLimit = await checkRateLimit(
     req,
     isSensitiveMutation ? 'mutation' : 'read',
     isSensitiveMutation ? 45 : 120
@@ -741,8 +1089,17 @@ export async function handleCanteenApiRequest(
     return true;
   }
 
-  // 0. Readiness probe (GET/HEAD, zero secrets/PII exposed)
+  const caller = await resolveCallerAuthContext(req, options);
+
+  // 0. Readiness probe — minimal info for public callers, details for admin/scoped health token
   if (cleanPath === '/api/health' && (method === 'GET' || method === 'HEAD')) {
+    const canViewDetails =
+      (caller.authenticated && caller.role === 'admin' && caller.kind !== 'api_token') ||
+      hasApiScope(caller, 'health:read');
+    if (!canViewDetails) {
+      sendJson(res, 200, { ok: true, status: 'ONLINE' });
+      return true;
+    }
     const cfg = readCashfreeConfig();
     sendJson(res, 200, {
       ok: true,
@@ -750,7 +1107,9 @@ export async function handleCanteenApiRequest(
         configured: true,
         environment: 'BUILT_IN_GATEWAY',
         signatureAlgorithm: 'HMAC-SHA256',
-        sessionsCount: saptienPaySessions.size,
+        sessionsCount: durableServerStore.saptienPaySessions.size,
+        storeBackend: durableServerStore.getActiveBackend(),
+        secretConfigured: (process.env.SAPTIEN_PAYMENT_API_SECRET || '').trim().length >= 16,
       },
       cashfree: {
         configured: cfg.enabled,
@@ -760,14 +1119,12 @@ export async function handleCanteenApiRequest(
             : 'SANDBOX'
           : 'LOCAL_SANDBOX_LEDGER',
         refundsEnabled: cfg.enabled,
-        apiTokenRequired: Boolean((process.env.CANTEEN_API_TOKEN || '').trim()),
+        apiTokenScoped: Boolean((process.env.CANTEEN_API_TOKEN || '').trim()),
       },
       serverTime: new Date().toISOString(),
     });
     return true;
   }
-
-  const caller = await resolveCallerAuthContext(req, options);
 
   if (method === 'POST' && !isTrustedApiRequest(req, caller)) {
     sendJson(res, 403, {
@@ -776,16 +1133,34 @@ export async function handleCanteenApiRequest(
     return true;
   }
 
-  // ---------------------------------------------------------------------------
-  // MERCHANT VPA VERIFICATION API (/api/merchant/verify-vpa)
-  // ---------------------------------------------------------------------------
   try {
+    // -------------------------------------------------------------------------
+    // CAMPUS EMAIL DOMAIN VALIDATION (/api/auth/validate-email)
+    // -------------------------------------------------------------------------
+    if (cleanPath === '/api/auth/validate-email' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const email = String(body.email || '').trim().toLowerCase();
+      const allowed = isAllowedCampusEmail(email);
+      if (!allowed) {
+        sendJson(res, 403, {
+          allowed: false,
+          error: `Only approved campus email domains are allowed (${getAllowedEmailDomains().join(', ')}).`,
+        });
+        return true;
+      }
+      sendJson(res, 200, { allowed: true, email });
+      return true;
+    }
+
+    // -------------------------------------------------------------------------
+    // MERCHANT VPA VERIFICATION API (/api/merchant/verify-vpa)
+    // -------------------------------------------------------------------------
     if (cleanPath === '/api/merchant/verify-vpa' && method === 'POST') {
       if (!caller.authenticated) {
         sendJson(res, 401, { error: 'Sign in as Admin to verify a merchant UPI ID.' });
         return true;
       }
-      if (caller.role !== 'admin') {
+      if (caller.kind === 'api_token' || caller.role !== 'admin') {
         sendJson(res, 403, { error: 'Forbidden: only Canteen Admins can verify merchant UPI IDs.' });
         return true;
       }
@@ -809,7 +1184,6 @@ export async function handleCanteenApiRequest(
         'npci_handle_registry';
       let accountHolderVerifiedName: string | undefined;
 
-      // Optional live VPA verification through Cashfree when real credentials are configured
       if (cfg.enabled) {
         try {
           const cfRes = await fetch(`${cfg.baseUrl}/pg/vpa/validate`, {
@@ -841,7 +1215,7 @@ export async function handleCanteenApiRequest(
             }
           }
         } catch {
-          // Fall back to NPCI handle inspection if Cashfree VPA endpoint is unavailable on this plan
+          // Fall back to NPCI handle inspection if Cashfree VPA endpoint is unavailable
         }
       }
 
@@ -859,32 +1233,187 @@ export async function handleCanteenApiRequest(
       return true;
     }
 
-    // ---------------------------------------------------------------------------
+    // -------------------------------------------------------------------------
+    // SERVER-AUTHORITATIVE ORDER QUOTE & PAYMENT VERIFICATION (/api/orders/*)
+    // -------------------------------------------------------------------------
+    if (cleanPath === '/api/orders/quote' && method === 'POST') {
+      if (!caller.authenticated || caller.kind === 'api_token') {
+        sendJson(res, 401, { error: 'Sign in with your campus account to quote an order.' });
+        return true;
+      }
+      if (caller.email && !isAllowedCampusEmail(caller.email)) {
+        sendJson(res, 403, { error: 'Only approved campus email accounts may place orders.' });
+        return true;
+      }
+
+      const body = await readJsonBody(req);
+      const settingsDoc = await resolveServerCanteenSettings(caller, options);
+      if (!settingsDoc) {
+        sendJson(res, 503, { error: 'Could not verify live canteen settings from Firestore.' });
+        return true;
+      }
+      const rawItems = Array.isArray(body.items) ? body.items : [];
+      const slotId = String(body.slotId || '').trim();
+      const quote = await computeServerOrderQuote({
+        rawItems,
+        slotId,
+        caller,
+        settings: settingsDoc,
+        options,
+      });
+
+      const quoteToken = signGatewayPayload(
+        `quote:${caller.uid}:${slotId}:${quote.subtotal}:${quote.discount}:${quote.totalAmount}`
+      );
+      sendJson(res, 200, {
+        ...quote,
+        testMode: settingsDoc.testMode,
+        merchantUpiId: settingsDoc.testMode ? '' : settingsDoc.merchantUpiId,
+        quoteToken,
+      });
+      return true;
+    }
+
+    if (cleanPath === '/api/orders/verify-payment' && method === 'POST') {
+      if (!caller.authenticated || caller.kind === 'api_token') {
+        sendJson(res, 401, { error: 'Authentication required to verify order payment.' });
+        return true;
+      }
+      const body = await readJsonBody(req);
+      const paymentMode = String(body.paymentMode || '').trim();
+      const paymentId = String(body.paymentId || '').trim();
+      const orderId = String(body.orderId || '').trim();
+      const sessionId = String(body.sessionId || '').trim();
+      const expectedAmount = Number(body.expectedAmount || 0);
+
+      if (!ORDER_ID_PATTERN.test(orderId) || !Number.isFinite(expectedAmount) || expectedAmount < 1) {
+        sendJson(res, 400, { verified: false, error: 'Malformed order verification payload.' });
+        return true;
+      }
+
+      const settingsDoc = await resolveServerCanteenSettings(caller, options);
+      if (!settingsDoc) {
+        sendJson(res, 503, {
+          verified: false,
+          error: 'Could not verify canteen testMode settings.',
+        });
+        return true;
+      }
+
+      if (paymentMode === 'test') {
+        if (!settingsDoc.testMode || !paymentId.startsWith('test_')) {
+          sendJson(res, 403, {
+            verified: false,
+            error: 'Test/sandbox payments are forbidden when live collection mode is active.',
+          });
+          return true;
+        }
+        sendJson(res, 200, { verified: true, paymentMode: 'test', paymentId, amount: expectedAmount });
+        return true;
+      }
+
+      if (paymentMode === 'saptienpay') {
+        const session =
+          durableServerStore.saptienPaySessions.get(sessionId) ||
+          Array.from(durableServerStore.saptienPaySessions.values()).find(
+            (s) => s.orderId === orderId && s.paymentId === paymentId
+          );
+        if (!session) {
+          sendJson(res, 404, { verified: false, error: 'SaptienPay session not found.' });
+          return true;
+        }
+        const ownerUid = durableServerStore.saptienPaySessionOwners.get(session.sessionId);
+        const isStaff = caller.role === 'admin' || caller.role === 'kitchen';
+        if (ownerUid !== caller.uid && !isStaff) {
+          sendJson(res, 403, { verified: false, error: 'Payment session belongs to another user.' });
+          return true;
+        }
+        if (!settingsDoc.testMode && (session.isTestMode !== false || !String(session.paymentId || '').startsWith('sp_pay_live_'))) {
+          sendJson(res, 403, {
+            verified: false,
+            error: 'Sandbox payment sessions cannot be used for live orders.',
+          });
+          return true;
+        }
+        if (session.status !== 'PAID' || session.amount !== Math.round(expectedAmount)) {
+          sendJson(res, 409, {
+            verified: false,
+            error: 'Payment session is not PAID for the expected order total.',
+          });
+          return true;
+        }
+        sendJson(res, 200, {
+          verified: true,
+          paymentMode: 'saptienpay',
+          paymentId: session.paymentId,
+          amount: session.amount,
+          isTestMode: session.isTestMode,
+        });
+        return true;
+      }
+
+      if (paymentMode === 'cashfree') {
+        const ownerUid = durableServerStore.cashfreeOrderOwners.get(orderId);
+        const isStaff = caller.role === 'admin' || caller.role === 'kitchen';
+        if (ownerUid && ownerUid !== caller.uid && !isStaff) {
+          sendJson(res, 403, { verified: false, error: 'Order belongs to another user.' });
+          return true;
+        }
+        try {
+          const cfStatus = await fetchCashfreeOrderStatus(orderId);
+          if (cfStatus.orderStatus !== 'PAID') {
+            sendJson(res, 409, { verified: false, error: 'Cashfree payment is not PAID.' });
+            return true;
+          }
+          if (cfStatus.amount !== null && Math.round(cfStatus.amount) !== Math.round(expectedAmount)) {
+            sendJson(res, 409, {
+              verified: false,
+              error: 'Cashfree captured amount does not match order total.',
+            });
+            return true;
+          }
+          sendJson(res, 200, {
+            verified: true,
+            paymentMode: 'cashfree',
+            paymentId: cfStatus.paymentId || paymentId,
+            amount: expectedAmount,
+          });
+        } catch {
+          sendJson(res, 502, { verified: false, error: 'Cashfree verification failed.' });
+        }
+        return true;
+      }
+
+      sendJson(res, 400, { verified: false, error: 'Unsupported paymentMode.' });
+      return true;
+    }
+
+    // -------------------------------------------------------------------------
     // SAPTIENPAY STANDALONE PAYMENT GATEWAY APIs (/api/gateway/*)
-    // ---------------------------------------------------------------------------
+    // -------------------------------------------------------------------------
     const queryParams = new URLSearchParams(rawQuery);
 
     if (cleanPath === '/api/gateway/ledger' && method === 'GET') {
       const isStaff =
-        caller.authenticated && (caller.role === 'admin' || caller.role === 'kitchen');
-      const allSessions = Array.from(saptienPaySessions.values()).sort((a, b) =>
+        caller.authenticated &&
+        caller.kind !== 'api_token' &&
+        (caller.role === 'admin' || caller.role === 'kitchen');
+      const allSessions = Array.from(durableServerStore.saptienPaySessions.values()).sort((a, b) =>
         b.createdAtIso.localeCompare(a.createdAtIso)
       );
 
-      // Only return live/customer rows to staff or the owning user; anonymous viewers only see redacted sandbox stats/rows
       const visibleSessions = allSessions
         .filter((s) => {
           if (isStaff) return true;
-          const ownerUid = saptienPaySessionOwners.get(s.sessionId);
-          if (caller.authenticated && ownerUid === caller.uid) return true;
+          const ownerUid = durableServerStore.saptienPaySessionOwners.get(s.sessionId);
+          if (caller.authenticated && caller.kind !== 'api_token' && ownerUid === caller.uid) {
+            return true;
+          }
           return s.isTestMode !== false;
         })
         .map((s) => sanitizeLedgerRowForViewer(s, s.sessionId, caller));
 
-      const qMerchantName = sanitizeUpiAscii(
-        String(queryParams.get('merchantName') || ''),
-        80
-      );
+      const qMerchantName = sanitizeUpiAscii(String(queryParams.get('merchantName') || ''), 80);
       const qMerchantUpi = (queryParams.get('merchantUpiId') || '').trim();
       const validMerchantUpi =
         qMerchantUpi && validateUpiId(qMerchantUpi, { allowPlaceholder: false }).valid
@@ -906,38 +1435,86 @@ export async function handleCanteenApiRequest(
     }
 
     if (cleanPath === '/api/gateway/sessions' && method === 'POST') {
+      if (caller.kind === 'api_token') {
+        sendJson(res, 403, { error: 'API tokens cannot create customer payment sessions.' });
+        return true;
+      }
+
       const body = await readJsonBody(req);
       const orderId = String(body.orderId || '');
-      const amount = Math.round(Number(body.amount || 0));
+      const slotId = String(body.slotId || '').trim();
+      const hasItemsArray = Array.isArray(body.items) && body.items.length > 0;
+      let amount = Math.round(Number(body.amount || 0));
       const customerEmail = String(
         caller.authenticated && caller.email
           ? caller.email
           : body.customerEmail || 'student@snpsu.edu.in'
       ).slice(0, 160);
       const customerName = String(body.customerName || 'Saptien Student').slice(0, 120);
-      const requestedMerchantName = sanitizeUpiAscii(String(body.merchantName || ''), 80);
-      const requestedMerchantUpi = String(body.merchantUpiId || '').trim();
-      const isTestMode = body.isTestMode !== false;
 
       if (!ORDER_ID_PATTERN.test(orderId)) {
         sendJson(res, 400, { error: 'orderId is missing or malformed' });
         return true;
       }
-      if (!Number.isFinite(amount) || amount < 1 || amount > 125000) {
-        sendJson(res, 400, { error: 'amount must be between ₹1 and ₹1,25,000' });
-        return true;
+
+      // SECURITY (C): NEVER default isTestMode from the client body.
+      // Resolve authoritative canteen settings from Firestore (or explicit demo mode env).
+      const liveSettings = await resolveServerCanteenSettings(caller, options);
+      let effectiveTestMode: boolean;
+
+      if (liveSettings !== null) {
+        effectiveTestMode = liveSettings.testMode === true;
+      } else if (!caller.authenticated && (isLocalDemoModeEnabled() || !isProductionEnv())) {
+        // Offline standalone gateway sandbox launcher (no Firebase user / no settings doc)
+        effectiveTestMode = true;
+      } else if (isLocalDemoModeEnabled()) {
+        effectiveTestMode = true;
+      } else {
+        // Fail closed when authenticated against a live backend whose settings cannot be read
+        effectiveTestMode = false;
       }
 
-      // Live IRL payment sessions strictly require a signed-in user AND a real non-placeholder VPA
-      if (!isTestMode && !caller.authenticated) {
+      // Require sign-in & campus email when canteen is in Live mode
+      if (!effectiveTestMode && !caller.authenticated) {
         sendJson(res, 401, {
           error: 'Sign in with your campus account to initiate a Live UPI payment session.',
         });
         return true;
       }
+      if (!effectiveTestMode && caller.email && !isAllowedCampusEmail(caller.email)) {
+        sendJson(res, 403, {
+          error: 'Only approved campus email accounts may initiate Live payment sessions.',
+        });
+        return true;
+      }
+
+      // If cart items are supplied and settings are available, recompute authoritative amount on the server
+      if (hasItemsArray && liveSettings) {
+        const quote = await computeServerOrderQuote({
+          rawItems: body.items as unknown[],
+          slotId,
+          caller,
+          settings: liveSettings,
+          options,
+        });
+        amount = quote.totalAmount;
+      }
+
+      if (!Number.isFinite(amount) || amount < 1 || amount > 125000) {
+        sendJson(res, 400, { error: 'amount must be between ₹1 and ₹1,25,000' });
+        return true;
+      }
+
+      const requestedMerchantName = sanitizeUpiAscii(
+        String(liveSettings?.merchantName || body.merchantName || ''),
+        80
+      );
+      const requestedMerchantUpi = String(
+        liveSettings?.merchantUpiId || (!liveSettings ? body.merchantUpiId || '' : '')
+      ).trim();
 
       let resolvedMerchantUpi = '';
-      if (!isTestMode) {
+      if (!effectiveTestMode) {
         const liveVpaCheck = validateUpiId(requestedMerchantUpi, { allowPlaceholder: false });
         if (!liveVpaCheck.valid) {
           sendJson(res, 400, {
@@ -950,29 +1527,24 @@ export async function handleCanteenApiRequest(
         resolvedMerchantUpi = liveVpaCheck.normalized;
       } else if (requestedMerchantUpi) {
         const sandboxVpaCheck = validateUpiId(requestedMerchantUpi, { allowPlaceholder: true });
-        if (!sandboxVpaCheck.valid) {
-          sendJson(res, 400, {
-            error: sandboxVpaCheck.reason || 'Configured merchant UPI ID is invalid.',
-          });
-          return true;
+        if (sandboxVpaCheck.valid && !isPlaceholderUpiId(sandboxVpaCheck.normalized)) {
+          resolvedMerchantUpi = sandboxVpaCheck.normalized;
         }
-        resolvedMerchantUpi = isPlaceholderUpiId(sandboxVpaCheck.normalized)
-          ? ''
-          : sandboxVpaCheck.normalized;
       }
 
       const resolvedMerchantName = requestedMerchantName || SAPTIEN_MERCHANT_NAME;
       const callerUid = caller.authenticated ? caller.uid : null;
 
-      // Idempotent lookup: reuse an open PENDING session owned by the same caller for the same orderId
-      const existingPending = Array.from(saptienPaySessions.values()).find(
+      // Idempotent lookup: reuse open PENDING session owned by same caller & mode
+      const existingPending = Array.from(durableServerStore.saptienPaySessions.values()).find(
         (s) =>
           s.orderId === orderId &&
           s.status === 'PENDING' &&
           s.expiresAtMs > Date.now() &&
+          s.amount === amount &&
           s.merchantUpiId === resolvedMerchantUpi &&
-          Boolean(s.isTestMode ?? true) === isTestMode &&
-          (saptienPaySessionOwners.get(s.sessionId) || null) === callerUid
+          Boolean(s.isTestMode) === effectiveTestMode &&
+          (durableServerStore.saptienPaySessionOwners.get(s.sessionId) || null) === callerUid
       );
       if (existingPending) {
         sendJson(res, 200, {
@@ -986,7 +1558,9 @@ export async function handleCanteenApiRequest(
       const gatewayOrderId = `sp_ord_${randomBytes(5).toString('hex')}`;
       const nowIso = new Date().toISOString();
       const expiresAtMs = Date.now() + 15 * 60 * 1000;
-      const signature = signGatewayPayload(`${sessionId}:${orderId}:${amount}:INR`);
+      const signature = signGatewayPayload(
+        `${sessionId}:${orderId}:${amount}:INR:${effectiveTestMode ? 'TEST' : 'LIVE'}`
+      );
 
       const session: SaptienPaySessionPublic = {
         sessionId,
@@ -999,13 +1573,15 @@ export async function handleCanteenApiRequest(
         customerName,
         customerEmail,
         status: 'PENDING',
-        isTestMode,
+        isTestMode: effectiveTestMode,
         signature,
         createdAtIso: nowIso,
         updatedAtIso: nowIso,
         expiresAtMs,
       };
       rememberGatewaySession(session, callerUid);
+      await durableServerStore.persist();
+
       sendJson(res, 201, {
         session,
         checkoutUrl: `/?portal=gateway&session=${encodeURIComponent(sessionId)}`,
@@ -1015,7 +1591,7 @@ export async function handleCanteenApiRequest(
 
     const sessionGetMatch = /^\/api\/gateway\/sessions\/([A-Za-z0-9_-]+)$/.exec(cleanPath);
     if (sessionGetMatch && method === 'GET') {
-      const session = saptienPaySessions.get(sessionGetMatch[1]);
+      const session = durableServerStore.saptienPaySessions.get(sessionGetMatch[1]);
       if (!session) {
         sendJson(res, 404, { error: 'Payment session not found or expired.' });
         return true;
@@ -1034,7 +1610,7 @@ export async function handleCanteenApiRequest(
       cleanPath
     );
     if (sessionAuthMatch && method === 'POST') {
-      const session = saptienPaySessions.get(sessionAuthMatch[1]);
+      const session = durableServerStore.saptienPaySessions.get(sessionAuthMatch[1]);
       if (!session) {
         sendJson(res, 404, { error: 'Payment session not found.' });
         return true;
@@ -1054,6 +1630,7 @@ export async function handleCanteenApiRequest(
           updatedAtIso: new Date().toISOString(),
         };
         rememberGatewaySession(expired);
+        await durableServerStore.persist();
         sendJson(res, 410, { error: expired.failureReason, session: expired });
         return true;
       }
@@ -1061,9 +1638,9 @@ export async function handleCanteenApiRequest(
       const body = await readJsonBody(req);
       const isLiveMode = session.isTestMode === false;
       const simulateOutcome = body.simulateOutcome === 'decline' ? 'decline' : 'success';
-      if (simulateOutcome === 'decline' && isLiveMode) {
+      if (isLiveMode && (simulateOutcome === 'decline' || body.simulateOutcome === 'simulate')) {
         sendJson(res, 400, {
-          error: 'Simulated decline is disabled when Live UPI collection mode is active.',
+          error: 'Simulated payment outcomes are disabled when Live UPI collection mode is active.',
         });
         return true;
       }
@@ -1099,7 +1676,6 @@ export async function handleCanteenApiRequest(
       }
 
       const rawUtr = String(body.upiUtr || '').trim();
-      // SECURITY: In Live mode, 12-digit UTR is ALWAYS server-mandated regardless of client payload flags.
       const requireUtr = isLiveMode;
       let validatedUtr: string | undefined;
 
@@ -1110,7 +1686,7 @@ export async function handleCanteenApiRequest(
           return true;
         }
         if (isLiveMode) {
-          const priorOrderId = liveUpiUtrToOrderId.get(utrCheck.normalized);
+          const priorOrderId = durableServerStore.liveUpiUtrToOrderId.get(utrCheck.normalized);
           if (priorOrderId && priorOrderId !== session.orderId) {
             sendJson(res, 409, {
               error:
@@ -1183,6 +1759,7 @@ export async function handleCanteenApiRequest(
           updatedAtIso: nowIso,
         };
         rememberGatewaySession(failedSession);
+        await durableServerStore.persist();
         sendJson(res, 402, {
           ok: false,
           error: failedSession.failureReason,
@@ -1192,12 +1769,14 @@ export async function handleCanteenApiRequest(
       }
 
       if (isLiveMode && validatedUtr) {
-        liveUpiUtrToOrderId.set(validatedUtr, session.orderId);
+        durableServerStore.liveUpiUtrToOrderId.set(validatedUtr, session.orderId);
       }
 
-      const paymentId = `sp_pay_${Date.now().toString(36)}_${randomBytes(3).toString('hex')}`;
+      // Distinct unforgeable prefixes: sp_pay_live_* vs sp_pay_test_*
+      const paymentPrefix = isLiveMode ? 'sp_pay_live_' : 'sp_pay_test_';
+      const paymentId = `${paymentPrefix}${Date.now().toString(36)}_${randomBytes(3).toString('hex')}`;
       const receiptSignature = signGatewayPayload(
-        `${session.sessionId}:${paymentId}:${session.orderId}:${session.amount}:PAID`
+        `${session.sessionId}:${paymentId}:${session.orderId}:${session.amount}:PAID:${isLiveMode ? 'LIVE' : 'TEST'}`
       );
       const paidSession: SaptienPaySessionPublic = {
         ...session,
@@ -1212,7 +1791,7 @@ export async function handleCanteenApiRequest(
       };
       rememberGatewaySession(paidSession);
 
-      cashfreeLedger.set(session.orderId, {
+      durableServerStore.cashfreeLedger.set(session.orderId, {
         cfPaymentId: paymentId,
         orderId: session.orderId,
         tokenNumber: 0,
@@ -1224,8 +1803,9 @@ export async function handleCanteenApiRequest(
         notes: `SaptienPay (${instrumentLabel})`,
       });
       if (caller.authenticated) {
-        cashfreeOrderOwners.set(session.orderId, caller.uid);
+        durableServerStore.cashfreeOrderOwners.set(session.orderId, caller.uid);
       }
+      await durableServerStore.persist();
 
       sendJson(res, 200, {
         ok: true,
@@ -1238,7 +1818,7 @@ export async function handleCanteenApiRequest(
       cleanPath
     );
     if (sessionCancelMatch && method === 'POST') {
-      const session = saptienPaySessions.get(sessionCancelMatch[1]);
+      const session = durableServerStore.saptienPaySessions.get(sessionCancelMatch[1]);
       if (!session) {
         sendJson(res, 404, { error: 'Payment session not found.' });
         return true;
@@ -1260,6 +1840,7 @@ export async function handleCanteenApiRequest(
         updatedAtIso: new Date().toISOString(),
       };
       rememberGatewaySession(cancelled);
+      await durableServerStore.persist();
       sendJson(res, 200, { ok: true, session: cancelled });
       return true;
     }
@@ -1271,7 +1852,7 @@ export async function handleCanteenApiRequest(
       const expectedAmount =
         body.expectedAmount !== undefined ? Number(body.expectedAmount) : undefined;
 
-      const session = saptienPaySessions.get(sessionId);
+      const session = durableServerStore.saptienPaySessions.get(sessionId);
       if (!session || session.orderId !== orderId) {
         sendJson(res, 404, { verified: false, error: 'Matching payment session not found.' });
         return true;
@@ -1283,6 +1864,17 @@ export async function handleCanteenApiRequest(
         });
         return true;
       }
+
+      // Prevent sandbox payment sessions from verifying against live canteen mode
+      const liveSettings = await resolveServerCanteenSettings(caller, options);
+      if (liveSettings && !liveSettings.testMode && session.isTestMode !== false) {
+        sendJson(res, 403, {
+          verified: false,
+          error: 'Sandbox payment sessions cannot be used when the canteen is in Live mode.',
+        });
+        return true;
+      }
+
       if (expectedAmount !== undefined && expectedAmount !== session.amount) {
         sendJson(res, 409, {
           verified: false,
@@ -1298,8 +1890,9 @@ export async function handleCanteenApiRequest(
         });
         return true;
       }
+      const modeTag = session.isTestMode === false ? 'LIVE' : 'TEST';
       const signatureValid = verifyGatewaySignature(
-        `${session.sessionId}:${session.paymentId}:${session.orderId}:${session.amount}:PAID`,
+        `${session.sessionId}:${session.paymentId}:${session.orderId}:${session.amount}:PAID:${modeTag}`,
         session.receiptSignature
       );
       if (!signatureValid) {
@@ -1323,9 +1916,9 @@ export async function handleCanteenApiRequest(
       return true;
     }
 
-    // ---------------------------------------------------------------------------
+    // -------------------------------------------------------------------------
     // ORDER DISCOUNT, CASHFREE, REFUND & RECONCILIATION ROUTES
-    // ---------------------------------------------------------------------------
+    // -------------------------------------------------------------------------
     if (cleanPath === '/api/calculate-discount' && method === 'POST') {
       const body = await readJsonBody(req);
       const upcomingSlots = Array.isArray(body.upcomingSlots) ? body.upcomingSlots.slice(0, 100) : [];
@@ -1354,13 +1947,14 @@ export async function handleCanteenApiRequest(
     }
 
     if (cleanPath === '/api/cashfree/create-order' && method === 'POST') {
-      if (!caller.authenticated) {
+      if (!caller.authenticated || caller.kind === 'api_token') {
         sendJson(res, 401, { error: 'Sign in before starting a payment order.' });
         return true;
       }
       const body = await readJsonBody(req);
       const orderId = String(body.orderId || '');
-      const amount = Number(body.amount || 0);
+      const slotId = String(body.slotId || '').trim();
+      let amount = Number(body.amount || 0);
       const customerEmail = String(caller.email || body.customerEmail || '');
       const customerName = String(body.customerName || 'Saptien Student');
       const customerPhone =
@@ -1373,6 +1967,21 @@ export async function handleCanteenApiRequest(
         sendJson(res, 400, { error: 'orderId is missing or malformed' });
         return true;
       }
+
+      if (Array.isArray(body.items) && body.items.length > 0) {
+        const liveSettings = await resolveServerCanteenSettings(caller, options);
+        if (liveSettings) {
+          const quote = await computeServerOrderQuote({
+            rawItems: body.items as unknown[],
+            slotId,
+            caller,
+            settings: liveSettings,
+            options,
+          });
+          amount = quote.totalAmount;
+        }
+      }
+
       if (!Number.isFinite(amount) || amount <= 0 || amount > 125000) {
         sendJson(res, 400, { error: 'amount must be between ₹1 and ₹1,25,000' });
         return true;
@@ -1396,7 +2005,8 @@ export async function handleCanteenApiRequest(
         }
       }
 
-      cashfreeOrderOwners.set(orderId, caller.uid);
+      durableServerStore.cashfreeOrderOwners.set(orderId, caller.uid);
+      await durableServerStore.persist();
 
       const cfg = readCashfreeConfig();
       if (!cfg.enabled) {
@@ -1449,7 +2059,7 @@ export async function handleCanteenApiRequest(
     }
 
     if (cleanPath === '/api/cashfree/order-status' && method === 'POST') {
-      if (!caller.authenticated) {
+      if (!caller.authenticated || caller.kind === 'api_token') {
         sendJson(res, 401, { error: 'Sign in to check payment status.' });
         return true;
       }
@@ -1459,7 +2069,7 @@ export async function handleCanteenApiRequest(
         sendJson(res, 400, { error: 'orderId is missing or malformed' });
         return true;
       }
-      const ownerUid = cashfreeOrderOwners.get(orderId);
+      const ownerUid = durableServerStore.cashfreeOrderOwners.get(orderId);
       if (
         ownerUid &&
         ownerUid !== caller.uid &&
@@ -1485,7 +2095,7 @@ export async function handleCanteenApiRequest(
         sendJson(res, 401, { error: 'Authentication required to record ledger captures.' });
         return true;
       }
-      if (caller.role !== 'admin' && caller.role !== 'kitchen') {
+      if (caller.kind === 'api_token' || (caller.role !== 'admin' && caller.role !== 'kitchen')) {
         sendJson(res, 403, { error: 'Forbidden: only staff can manually record captures.' });
         return true;
       }
@@ -1506,7 +2116,7 @@ export async function handleCanteenApiRequest(
         return true;
       }
 
-      cashfreeLedger.set(orderId, {
+      durableServerStore.cashfreeLedger.set(orderId, {
         cfPaymentId,
         orderId,
         tokenNumber,
@@ -1516,6 +2126,7 @@ export async function handleCanteenApiRequest(
         refundedAmount: 0,
         capturedAt: new Date().toISOString(),
       });
+      await durableServerStore.persist();
 
       sendJson(res, 200, {
         recorded: true,
@@ -1526,7 +2137,12 @@ export async function handleCanteenApiRequest(
 
     if (cleanPath === '/api/cashfree/refund' && method === 'POST') {
       if (!isTrustedRefundRequest(req, caller)) {
-        sendJson(res, 401, { error: 'Authentication required to initiate a refund.' });
+        sendJson(res, caller.kind === 'api_token' ? 403 : 401, {
+          error:
+            caller.kind === 'api_token'
+              ? 'Forbidden: API token is not permitted to issue refunds.'
+              : 'Authentication required to initiate a refund.',
+        });
         return true;
       }
       const body = await readJsonBody(req);
@@ -1545,12 +2161,14 @@ export async function handleCanteenApiRequest(
         return true;
       }
 
-      const matchingGatewaySess = Array.from(saptienPaySessions.values()).find(
+      const matchingGatewaySess = Array.from(durableServerStore.saptienPaySessions.values()).find(
         (s) => s.orderId === orderId
       );
       const ownerUid =
-        cashfreeOrderOwners.get(orderId) ||
-        (matchingGatewaySess ? saptienPaySessionOwners.get(matchingGatewaySess.sessionId) : null);
+        durableServerStore.cashfreeOrderOwners.get(orderId) ||
+        (matchingGatewaySess
+          ? durableServerStore.saptienPaySessionOwners.get(matchingGatewaySess.sessionId)
+          : null);
 
       const isStaff = caller.role === 'admin' || caller.role === 'kitchen';
       const isOwner = Boolean(ownerUid && caller.uid === ownerUid);
@@ -1559,7 +2177,7 @@ export async function handleCanteenApiRequest(
         return true;
       }
 
-      const ledgerEntry = cashfreeLedger.get(orderId);
+      const ledgerEntry = durableServerStore.cashfreeLedger.get(orderId);
       let refundAmount = Math.round(requestedAmount);
       if (ledgerEntry) {
         const decision = validateRefundRequest({
@@ -1649,7 +2267,7 @@ export async function handleCanteenApiRequest(
         }
       }
 
-      for (const sess of saptienPaySessions.values()) {
+      for (const sess of durableServerStore.saptienPaySessions.values()) {
         if (sess.orderId === orderId && canTransitionSaptienPayStatus(sess.status, 'REFUNDED')) {
           rememberGatewaySession({
             ...sess,
@@ -1660,13 +2278,13 @@ export async function handleCanteenApiRequest(
         }
       }
 
-      const existing = cashfreeLedger.get(orderId);
+      const existing = durableServerStore.cashfreeLedger.get(orderId);
       if (existing) {
         existing.paymentStatus = 'REFUNDED';
         existing.refundedAmount = refundAmount;
-        cashfreeLedger.set(orderId, existing);
+        durableServerStore.cashfreeLedger.set(orderId, existing);
       } else {
-        cashfreeLedger.set(orderId, {
+        durableServerStore.cashfreeLedger.set(orderId, {
           cfPaymentId: paymentId || `cf_pay_${orderId.slice(-6)}`,
           orderId,
           tokenNumber: Number(body.tokenNumber || 100),
@@ -1678,6 +2296,7 @@ export async function handleCanteenApiRequest(
           notes: `Refunded: ${reason}`,
         });
       }
+      await durableServerStore.persist();
 
       sendJson(res, 200, {
         refundStatus: 'processed',
@@ -1699,8 +2318,11 @@ export async function handleCanteenApiRequest(
         sendJson(res, 401, { error: 'Sign in as Admin to run financial reconciliation.' });
         return true;
       }
-      if (caller.role !== 'admin') {
-        sendJson(res, 403, { error: 'Forbidden: only Canteen Admins can run daily reconciliation.' });
+      const allowedReconcile =
+        (caller.kind !== 'api_token' && caller.role === 'admin') ||
+        hasApiScope(caller, 'reconcile:run');
+      if (!allowedReconcile) {
+        sendJson(res, 403, { error: 'Forbidden: only Canteen Admins or reconcile tokens can run reconciliation.' });
         return true;
       }
 
@@ -1716,7 +2338,7 @@ export async function handleCanteenApiRequest(
       const cfList: CashfreePaymentRecord[] = [];
 
       dbOrders.forEach((order, index) => {
-        const ledgerEntry = cashfreeLedger.get(order.id);
+        const ledgerEntry = durableServerStore.cashfreeLedger.get(order.id);
         if (ledgerEntry) {
           cfList.push(ledgerEntry);
           return;

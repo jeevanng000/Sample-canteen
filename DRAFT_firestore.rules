@@ -7,6 +7,9 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // Bootstrap owner email fallback for Starter Tier projects where IAM/Admin SDK
+    // custom claims cannot be provisioned automatically. Prefer Firebase custom claims
+    // (`role: 'admin' | 'kitchen'`) on upgraded/user-owned projects.
     function adminEmail() {
       return 'jeevankingdimpu@gmail.com';
     }
@@ -33,12 +36,17 @@ service cloud.firestore {
         request.auth.token.email_verified == true;
     }
 
-    // Owner/staff email checks ALWAYS require a verified address so an
-    // unverified account can never spoof an owner or chef email claim.
     function isVerifiedOwner() {
       return isSignedIn() &&
         request.auth.token.email == adminEmail() &&
         request.auth.token.email_verified == true;
+    }
+
+    function isAllowedCampusEmail(email) {
+      return email is string &&
+        email.size() >= 5 &&
+        email.size() <= 160 &&
+        email.lower().matches('^[^@\\s]+@([a-z0-9-]+\\.)*(snpsu\\.edu\\.in|edu|ac\\.in)$');
     }
 
     function userRole() {
@@ -69,6 +77,12 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/settings/global);
     }
 
+    function isCanteenInTestMode() {
+      return exists(/databases/$(database)/documents/settings/global) &&
+        ('testMode' in settingsDoc().data) &&
+        settingsDoc().data.testMode == true;
+    }
+
     function expectedUserRole() {
       return isAdmin()
         ? 'admin'
@@ -83,28 +97,10 @@ service cloud.firestore {
       return data.keys().hasAll(['uid', 'email', 'fullName', 'studentStaffId', 'role']) &&
         data.keys().hasOnly(['uid', 'email', 'fullName', 'studentStaffId', 'role', 'createdAt', 'updatedAt']) &&
         data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
-        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.email is string && data.email.size() >= 5 && data.email.size() <= 160 &&
         data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120 &&
         data.studentStaffId is string && data.studentStaffId.size() >= 1 && data.studentStaffId.size() <= 64 &&
         data.role in ['customer', 'kitchen', 'admin'];
-    }
-
-    // A customer may only DECREMENT live stock while placing an order. Shape
-    // validation alone is not enough: the customer branch below also proves that
-    // every field other than available/inventoryCount/updatedAt is byte-identical
-    // to the stored document, so prices, names and photos can never be rewritten.
-    function isCustomerStockDeduction() {
-      return incoming().diff(existing()).affectedKeys().hasOnly(['available', 'inventoryCount', 'updatedAt']) &&
-        'inventoryCount' in existing() &&
-        'inventoryCount' in incoming() &&
-        incoming().inventoryCount is number &&
-        incoming().inventoryCount >= 0 &&
-        incoming().inventoryCount < existing().inventoryCount &&
-        // At most one shelf-worth of dishes (9) per write, mirroring the per-line
-        // quantity cap. Nothing else about the dish may change, so prices, names
-        // and photos stay admin-owned no matter what a client sends.
-        existing().inventoryCount - incoming().inventoryCount <= 9 &&
-        incoming().available == (incoming().inventoryCount > 0);
     }
 
     function isValidMenuItem(data) {
@@ -189,7 +185,7 @@ service cloud.firestore {
 
     function isValidOrderItem(item) {
       return item is map &&
-        item.itemId is string && item.itemId.size() <= 128 &&
+        isValidId(item.itemId) &&
         item.name is string && item.name.size() <= 160 &&
         item.price is number && item.price >= 1 && item.price <= 5000 &&
         item.quantity is number && item.quantity >= 1 && item.quantity <= 9 &&
@@ -197,23 +193,52 @@ service cloud.firestore {
         item.prepTimeMinutes is number && item.prepTimeMinutes >= 1 && item.prepTimeMinutes <= 120;
     }
 
-    // A paid order must carry a gateway payment id; a "test" order is only ever
-    // legitimate while the canteen is in test mode (which only staff can toggle),
-    // and must carry a test_-prefixed id.
+    // Bind every order line item directly to the authoritative /menu/{itemId} document.
+    // Prevents client-side price tampering, unavailable dish orders, and over-stock orders.
+    function matchesMenuCatalog(item) {
+      return exists(/databases/$(database)/documents/menu/$(item.itemId)) &&
+        get(/databases/$(database)/documents/menu/$(item.itemId)).data.available == true &&
+        item.price == get(/databases/$(database)/documents/menu/$(item.itemId)).data.price &&
+        item.name == get(/databases/$(database)/documents/menu/$(item.itemId)).data.name &&
+        item.isVeg == get(/databases/$(database)/documents/menu/$(item.itemId)).data.isVeg &&
+        item.prepTimeMinutes == get(/databases/$(database)/documents/menu/$(item.itemId)).data.prepTimeMinutes &&
+        (!('inventoryCount' in get(/databases/$(database)/documents/menu/$(item.itemId)).data) ||
+          item.quantity <= get(/databases/$(database)/documents/menu/$(item.itemId)).data.inventoryCount);
+    }
+
+    // A paid order must carry a valid gateway payment id matching the canteen's live/test mode.
+    // - paymentMode == 'test': ONLY allowed when settings/global.testMode == true AND ^test_.*
+    // - paymentMode == 'saptienpay': requires ^sp_pay_live_.* in live mode (rejects sp_pay_test_.*!)
+    // - paymentMode == 'cashfree': rejects test_* and sp_pay_test_* ids
     function isPaymentModeValid(data) {
       return (
         data.paymentMode == 'test' &&
-        (!exists(/databases/$(database)/documents/settings/global) || ('testMode' in settingsDoc().data && settingsDoc().data.testMode == true)) &&
+        isCanteenInTestMode() &&
         data.paymentId.matches('^test_.*')
       ) || (
         data.paymentMode == 'cashfree' &&
         data.paymentId.size() >= 6 &&
-        !data.paymentId.matches('^test_.*')
+        !data.paymentId.matches('^test_.*') &&
+        !data.paymentId.matches('^sp_pay_test_.*')
       ) || (
         data.paymentMode == 'saptienpay' &&
-        data.paymentId.size() >= 10 &&
-        data.paymentId.matches('^sp_pay_.*')
+        data.paymentId.size() >= 12 &&
+        (
+          data.paymentId.matches('^sp_pay_live_.*') ||
+          (isCanteenInTestMode() && data.paymentId.matches('^sp_pay_test_.*'))
+        )
       );
+    }
+
+    // Discount may never exceed the canteen's configured quietSlotDiscount when settings/global exists.
+    function isDiscountWithinPolicy(data) {
+      return data.discount <= 500 &&
+        data.discount <= data.subtotal - 1 &&
+        (
+          !exists(/databases/$(database)/documents/settings/global) ||
+          !('quietSlotDiscount' in settingsDoc().data) ||
+          data.discount <= settingsDoc().data.quietSlotDiscount
+        );
     }
 
     // Sum of price*quantity over every line item (up to 10 lines).
@@ -268,23 +293,14 @@ service cloud.firestore {
         data.maxPrepTimeMinutes is number && data.maxPrepTimeMinutes >= 1 &&
         data.createdAtMs is number &&
         data.updatedAtMs is number &&
-        // Money invariants: the subtotal must be the real sum of the line items,
-        // the total must be subtotal − discount, and the discount is capped AND
-        // can never make the order free (at least ₹1 must be payable).
         data.subtotal == orderLineSum(data.items) &&
         data.totalAmount >= 1 &&
         data.totalAmount == data.subtotal - data.discount &&
-        data.discount <= 500 &&
-        data.discount <= data.subtotal - 1 &&
+        isDiscountWithinPolicy(data) &&
         isPaymentModeValid(data) &&
         data.tokenNumber <= 99999 &&
-        // Line items must be well-formed (bounded price/quantity per item).
-        // In CEL, `(!(k < size) || data.items[k]...)` still evaluates `data.items[k]`
-        // and faults with index-out-of-bounds when `size <= k`. Clamping the index
-        // with `k < data.items.size() ? k : 0` guarantees every index lookup is in
-        // bounds while validating all 1..10 items.
         data.items[0] is map &&
-        data.items[0].itemId is string && data.items[0].itemId.size() <= 128 &&
+        isValidId(data.items[0].itemId) &&
         data.items[0].name is string && data.items[0].name.size() <= 160 &&
         data.items[0].price is number && data.items[0].price >= 1 && data.items[0].price <= 5000 &&
         data.items[0].quantity is number && data.items[0].quantity >= 1 && data.items[0].quantity <= 9 &&
@@ -299,16 +315,13 @@ service cloud.firestore {
         isValidOrderItem(data.items[7 < data.items.size() ? 7 : 0]) &&
         isValidOrderItem(data.items[8 < data.items.size() ? 8 : 0]) &&
         isValidOrderItem(data.items[9 < data.items.size() ? 9 : 0]) &&
-        // Optional IRL UPI / payment verification metadata.
         (!('upiUtr' in data) || (data.upiUtr is string && data.upiUtr.size() <= 40)) &&
         (!('paymentVerificationStatus' in data) || data.paymentVerificationStatus in ['pending_utr', 'verified', 'sandbox']) &&
         (!('paymentChannelLabel' in data) || (data.paymentChannelLabel is string && data.paymentChannelLabel.size() <= 120)) &&
         (!('merchantUpiId' in data) || (data.merchantUpiId is string && data.merchantUpiId.size() <= 100)) &&
-        // Optional keys, when present, must be well-formed.
         (!('refundId' in data) || (data.refundId is string && data.refundId.size() <= 128)) &&
         (!('refundReason' in data) || (data.refundReason is string && data.refundReason.size() <= 400)) &&
         (!('readyAtMs' in data) || data.readyAtMs is number) &&
-        // Optional order-feedback fields (rating modal).
         (!('feedbackRating' in data) || (data.feedbackRating is number && data.feedbackRating >= 1 && data.feedbackRating <= 5)) &&
         (!('feedbackTags' in data) || (data.feedbackTags is list && data.feedbackTags.size() <= 8)) &&
         (!('feedbackComment' in data) || (data.feedbackComment is string && data.feedbackComment.size() <= 400)) &&
@@ -332,7 +345,8 @@ service cloud.firestore {
         (!('feedbackSubmittedAtMs' in data) || data.feedbackSubmittedAtMs is number);
     }
 
-    // 1. User Profiles: Each user can read only their own profile and cannot edit the role field; only admin can change roles.
+    // 1. User Profiles: Enforce own-profile access, immutable role, auth email matching,
+    //    and campus email domain allowlist on signup/create.
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && (isAdmin() || request.auth.uid == userId);
       allow list: if isSignedIn() && (isAdmin() || resource.data.uid == request.auth.uid);
@@ -340,16 +354,23 @@ service cloud.firestore {
         isValidUserProfile(incoming()) &&
         incoming().uid == request.auth.uid &&
         (
+          !('email' in request.auth.token) ||
+          incoming().email.lower() == request.auth.token.email.lower()
+        ) &&
+        (
+          isAllowedCampusEmail(incoming().email) ||
+          isBootstrappedAdmin() ||
+          (request.auth.token.email == 'chef.murugan@snpsu.edu.in' && request.auth.token.email_verified == true)
+        ) &&
+        (
           incoming().role == 'customer' ||
           isBootstrappedAdmin() ||
           (incoming().role == 'admin' && isVerifiedOwner())
         );
       allow update: if isSignedIn() && isValidId(userId) && (
         (
-          // Admin: full, valid profile documents (role changes live here)
           isAdmin() && isValidUserProfile(incoming())
         ) || (
-          // Self-service: only display name / campus id may change, and resulting doc must stay valid
           request.auth.uid == userId &&
           !incoming().diff(existing()).affectedKeys().hasAny(['uid', 'email', 'role']) &&
           incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'studentStaffId', 'updatedAt']) &&
@@ -360,10 +381,8 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(userId);
     }
 
-    // 2. Menu Items: Everyone logged in can read the menu. Only admin can create
-    //    or delete dishes (prices/names/photos are admin-owned): kitchen may edit
-    //    stock & availability, and a signed-in customer may decrement stock by
-    //    exactly one while placing an order — and nothing else, ever.
+    // 2. Menu Items: Admin owns catalog & prices. Kitchen/Admin manage stock & availability.
+    //    Customers may NEVER mutate /menu/{itemId} directly (eliminates inventory griefing).
     match /menu/{itemId} {
       allow get: if isSignedIn() && isValidId(itemId);
       allow list: if isSignedIn();
@@ -372,9 +391,6 @@ service cloud.firestore {
         isAdmin() || (
           isKitchenOrAdmin() &&
           incoming().diff(existing()).affectedKeys().hasOnly(['available', 'inventoryCount', 'updatedAt'])
-        ) || (
-          !isKitchenOrAdmin() &&
-          isCustomerStockDeduction()
         )
       );
       allow delete: if isSignedIn() && isValidId(itemId) && isAdmin();
@@ -406,7 +422,7 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // 3b. Private Merchant Bank & Settlement Account: Strictly Admin-only (never readable by students or kitchen).
+    // 3b. Private Merchant Bank & Settlement Account: Strictly Admin-only.
     match /merchant_payout/{accountId} {
       allow get: if isAdmin() && isValidId(accountId);
       allow list: if isAdmin();
@@ -414,21 +430,14 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(accountId);
     }
 
-    // 4. Slot Bookings: Used in transaction when booking or cancelling an order.
-    // Non-admin customers can only initialize a slot with bookedCount == 1 or change bookedCount by +1 / -1 while keeping capacity immutable.
+    // 4. Slot Bookings: Monotonic +1 / -1 per order; capacity is staff-only.
     match /slots/{slotId} {
       allow get: if isSignedIn() && isValidId(slotId);
       allow list: if isSignedIn();
-      // A slot may only be created with at most one seat already taken (the
-      // customer's own booking, written in the same transaction), and the document
-      // id must BE the time slot's identity (dateStr + '_' + timeStr).
       allow create: if isSignedIn() && isValidId(slotId) && isValidSlotBooking(incoming()) &&
         incoming().bookedCount <= 1 &&
         slotId == incoming().slotId &&
         slotId == (incoming().dateStr + '_' + incoming().timeStr);
-      // Seats move by exactly one per order/transaction (booking, cancelling,
-      // releasing). Capacity and legacy-doc repairs are staff-only, and a seat can
-      // never be released twice (bookedCount -1 is only legal above one).
       allow update: if isSignedIn() && isValidId(slotId) &&
         incoming().bookedCount is number && incoming().bookedCount >= 0 &&
         (!('capacity' in incoming()) || (incoming().capacity is number && incoming().capacity >= 1 && incoming().capacity <= 100 && incoming().bookedCount <= incoming().capacity)) &&
@@ -449,16 +458,12 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(slotId);
     }
 
-    // 5. Daily Token Counter: Used in transaction to assign #101, #102...
+    // 5. Daily Token Counter: Starts at 101 and increments monotonically by +1.
     match /counters/{dateStr} {
       allow get: if isSignedIn() && isValidId(dateStr);
       allow list: if isAdmin();
-      // A new daily counter always starts at token 101 (never arbitrary values).
       allow create: if isSignedIn() && isValidId(dateStr) && isValidDailyCounter(incoming()) &&
         incoming().lastToken == 101;
-      // Tokens only ever move forward by exactly one. Legacy repair (adding a
-      // missing dateStr to an incomplete doc) is staff-only, and a counter can
-      // never be deleted or reset from a client.
       allow update: if isSignedIn() && isValidId(dateStr) && isValidDailyCounter(incoming()) &&
         (
           (
@@ -486,8 +491,6 @@ service cloud.firestore {
     }
 
     // 5b. Live presence ("students online now").
-    // Every open tab writes ONE heartbeat document under its own uid; students
-    // can only list anonymized customer room presence (never staff tabs or arbitrary UID lookups).
     match /presence/{presenceId} {
       allow get: if isSignedIn() && isValidId(presenceId) && (
         isKitchenOrAdmin() || resource.data.userId == request.auth.uid
@@ -495,8 +498,6 @@ service cloud.firestore {
       allow list: if isSignedIn() && (
         isKitchenOrAdmin() || resource.data.role == 'customer'
       );
-      // The doc id is derived from the owner's uid, so one account cannot inflate
-      // the online count with many fake rows, and role must match server state.
       allow create, update: if isSignedIn() && isValidId(presenceId) &&
         incoming().userId == request.auth.uid &&
         presenceId.matches('^p_' + request.auth.uid + '_.+') &&
@@ -506,13 +507,13 @@ service cloud.firestore {
         incoming().role in ['customer', 'kitchen', 'admin'] &&
         incoming().role == expectedUserRole() &&
         incoming().lastSeenMs is number &&
-        // Heartbeats may not be dated in the past or far into the future.
         incoming().lastSeenMs <= request.time.toMillis() + 120000 &&
         incoming().lastSeenMs >= request.time.toMillis() - 300000;
       allow delete: if isSignedIn() && resource.data.userId == request.auth.uid;
     }
 
-    // 6. Orders: Customer creates and reads own orders (can cancel only while placed); Kitchen/Admin manages queue & refunds.
+    // 6. Orders: Every line item price, name, availability & stock limit is verified
+    //    directly against /menu/{itemId}, and sandbox payment IDs are blocked in Live mode.
     match /orders/{orderId} {
       allow get: if isSignedIn() && isValidId(orderId) && (
         isKitchenOrAdmin() || resource.data.userId == request.auth.uid
@@ -523,7 +524,22 @@ service cloud.firestore {
       allow create: if isSignedIn() && isValidId(orderId) && isValidOrder(incoming()) &&
         incoming().userId == request.auth.uid &&
         incoming().status == 'placed' &&
-        (!('paymentVerificationStatus' in incoming()) || incoming().paymentVerificationStatus in ['pending_utr', 'sandbox'] || isKitchenOrAdmin());
+        (
+          !('paymentVerificationStatus' in incoming()) ||
+          incoming().paymentVerificationStatus == 'pending_utr' ||
+          (incoming().paymentVerificationStatus == 'sandbox' && isCanteenInTestMode()) ||
+          isKitchenOrAdmin()
+        ) &&
+        matchesMenuCatalog(incoming().items[0]) &&
+        matchesMenuCatalog(incoming().items[1 < incoming().items.size() ? 1 : 0]) &&
+        matchesMenuCatalog(incoming().items[2 < incoming().items.size() ? 2 : 0]) &&
+        matchesMenuCatalog(incoming().items[3 < incoming().items.size() ? 3 : 0]) &&
+        matchesMenuCatalog(incoming().items[4 < incoming().items.size() ? 4 : 0]) &&
+        matchesMenuCatalog(incoming().items[5 < incoming().items.size() ? 5 : 0]) &&
+        matchesMenuCatalog(incoming().items[6 < incoming().items.size() ? 6 : 0]) &&
+        matchesMenuCatalog(incoming().items[7 < incoming().items.size() ? 7 : 0]) &&
+        matchesMenuCatalog(incoming().items[8 < incoming().items.size() ? 8 : 0]) &&
+        matchesMenuCatalog(incoming().items[9 < incoming().items.size() ? 9 : 0]);
       allow update: if isSignedIn() && isValidId(orderId) && isValidOrderUpdate(incoming()) &&
         incoming().userId == existing().userId &&
         incoming().userEmail == existing().userEmail &&
@@ -542,9 +558,6 @@ service cloud.firestore {
         incoming().paymentId == existing().paymentId &&
         incoming().createdAtMs == existing().createdAtMs && (
           isAdmin() ||
-          // Customer Action: cancel own order ONLY while still 'placed'. The refund
-          // outcome is server-owned: a customer cannot claim a refund was issued
-          // ('processed') or invent a refund id — only pending/none/failed.
           (
             request.auth.uid == existing().userId &&
             existing().status == 'placed' &&
@@ -552,14 +565,12 @@ service cloud.firestore {
             incoming().refundStatus in ['none', 'pending', 'failed'] &&
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'refundStatus', 'refundReason', 'updatedAtMs'])
           ) ||
-          // Customer Action: Submit rating feedback after order reaches 'ready' or 'collected'
           (
             request.auth.uid == existing().userId &&
             existing().status in ['ready', 'collected'] &&
             incoming().status == existing().status &&
             incoming().diff(existing()).affectedKeys().hasOnly(['feedbackRating', 'feedbackTags', 'feedbackComment', 'feedbackSubmittedAtMs', 'updatedAtMs'])
           ) ||
-          // Kitchen Action: verify live UPI UTR or advance the queue one step at a time.
           (
             isKitchenOrAdmin() &&
             !(existing().status in ['collected', 'cancelled', 'rejected', 'no_show']) &&

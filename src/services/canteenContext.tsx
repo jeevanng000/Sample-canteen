@@ -1399,6 +1399,24 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     setAuthLoading(true);
     try {
+      // Server-side campus email allowlist check before creating a Firebase account.
+      try {
+        const domainRes = await authorizedFetch('/api/auth/validate-email', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: cleanEmail }),
+        });
+        if (!domainRes.ok && (domainRes.status === 400 || domainRes.status === 403)) {
+          const domainErr = (await domainRes.json().catch(() => ({}))) as { error?: string };
+          setAuthError(
+            domainErr.error || 'Only approved campus email domains are allowed to register.'
+          );
+          return;
+        }
+      } catch {
+        // Offline / proxy unavailable: client check above and Firestore rules still enforce the allowlist.
+      }
+
       // Real Firebase account + users/{uid} profile doc. Every new user is a
       // "customer" by default (unless the bootstrapped admin email). No silent
       // local fallback: if Firebase is misconfigured the user sees WHY.
@@ -1951,6 +1969,8 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     customerEmail: string;
     customerName: string;
     customerPhone?: string;
+    items?: { itemId: string; quantity: number }[];
+    slotId?: string;
   }): Promise<{ paymentId: string; gatewayMode: 'cashfree_api' | 'sandbox_test_ledger' }> => {
     const createRes = await authorizedFetch('/api/cashfree/create-order', {
       method: 'POST',
@@ -1961,6 +1981,8 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         customerEmail: params.customerEmail,
         customerName: params.customerName,
         customerPhone: params.customerPhone,
+        items: params.items,
+        slotId: params.slotId,
         returnUrl:
           typeof window !== 'undefined'
             ? `${window.location.origin}/orders?paid=1&orderId=${encodeURIComponent(params.orderId)}`
@@ -2023,8 +2045,11 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     amount: number;
     customerEmail: string;
     customerName: string;
+    items?: { itemId: string; quantity: number }[];
+    slotId?: string;
   }): Promise<{
     paymentId: string;
+    sessionId: string;
     gatewayMode: 'saptienpay';
     upiUtr?: string;
     paymentChannelLabel?: string;
@@ -2041,7 +2066,8 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         customerName: params.customerName,
         merchantName: settings.merchantName || '',
         merchantUpiId: settings.merchantUpiId || '',
-        isTestMode: Boolean(settings.testMode),
+        items: params.items,
+        slotId: params.slotId,
       }),
     });
     const created = await createRes.json().catch(() => ({}));
@@ -2079,6 +2105,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     return {
       paymentId: String(verified.paymentId),
+      sessionId: paidSession.sessionId,
       gatewayMode: 'saptienpay',
       upiUtr: typeof verified.upiUtr === 'string' ? verified.upiUtr : undefined,
       paymentChannelLabel:
@@ -2159,8 +2186,13 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       serverDiscount = targetSlot.discountAmount;
     }
 
-    // 2. Read authoritative prices from the menu and snapshot item names & prices
-    const snapshot = computeAuthoritativeOrderSnapshot(cart, menu, serverDiscount);
+    // 2. Read authoritative prices from the live server quote (for Firebase users)
+    // and fall back to the local snapshot strictly in Demo mode or offline quote failure.
+    const cartLineInputs = Object.entries(cart)
+      .filter(([, qty]) => Number(qty) > 0)
+      .map(([itemId, qty]) => ({ itemId, quantity: Math.floor(Number(qty)) }));
+
+    let snapshot = computeAuthoritativeOrderSnapshot(cart, menu, serverDiscount);
     if (snapshot.items.length === 0) {
       throw new Error('Your cart has no available items.');
     }
@@ -2174,6 +2206,54 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       );
     }
 
+    if (!isDemoSession) {
+      const quoteRes = await authorizedFetch('/api/orders/quote', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          items: cartLineInputs,
+          slotId: resolvedSlotId,
+        }),
+      }).catch(() => null);
+
+      if (quoteRes) {
+        const quoteData = (await quoteRes.json().catch(() => ({}))) as {
+          error?: string;
+          items?: CanteenOrder['items'];
+          subtotal?: number;
+          discount?: number;
+          totalAmount?: number;
+          maxPrepTimeMinutes?: number;
+        };
+        if (!quoteRes.ok) {
+          if (quoteRes.status >= 400 && quoteRes.status < 500) {
+            throw new Error(
+              typeof quoteData.error === 'string' && quoteData.error
+                ? quoteData.error
+                : 'Your order could not be priced against the live menu. Please refresh and retry.'
+            );
+          }
+        } else if (
+          Array.isArray(quoteData.items) &&
+          quoteData.items.length > 0 &&
+          typeof quoteData.subtotal === 'number' &&
+          typeof quoteData.totalAmount === 'number'
+        ) {
+          snapshot = {
+            ...snapshot,
+            items: quoteData.items,
+            subtotal: Math.round(quoteData.subtotal),
+            discount: Math.round(Number(quoteData.discount || 0)),
+            totalAmount: Math.round(quoteData.totalAmount),
+            maxPrepTimeMinutes: Math.max(
+              1,
+              Math.round(Number(quoteData.maxPrepTimeMinutes || snapshot.maxPrepTimeMinutes))
+            ),
+          };
+        }
+      }
+    }
+
     const dateStr = getTodayDateStr();
     const nowMs = Date.now();
     const orderId = `ord_${nowMs}_${Math.random().toString(36).slice(2, 6)}`;
@@ -2181,6 +2261,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     // 0. Money first, after the slot is resolved so an already-full slot is never charged.
     let settledPaymentId = paymentId;
+    let settledSessionId = '';
     let settledPaymentMode: 'test' | 'cashfree' | 'saptienpay' = settings.testMode
       ? 'test'
       : 'saptienpay';
@@ -2209,13 +2290,18 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         amount: snapshot.totalAmount,
         customerEmail: currentUser.email,
         customerName: currentUser.fullName,
+        items: cartLineInputs,
+        slotId: resolvedSlotId,
       });
       settledPaymentId = spAuth.paymentId;
+      settledSessionId = spAuth.sessionId;
       settledPaymentMode = 'saptienpay';
       settledUpiUtr = spAuth.upiUtr;
       settledPaymentChannelLabel = spAuth.paymentChannelLabel;
       settledMerchantUpiId = spAuth.merchantUpiId || settledMerchantUpiId;
-      settledVerificationStatus = spAuth.upiUtr || !settings.testMode ? 'pending_utr' : 'sandbox';
+      settledVerificationStatus = spAuth.isTestMode === false || Boolean(spAuth.upiUtr)
+        ? 'pending_utr'
+        : 'sandbox';
       paymentWasCaptured = true;
     } else if (requestedChannel === 'cashfree' && !settings.testMode) {
       const authPayment = await authorizeCashfreePayment({
@@ -2223,11 +2309,35 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         amount: snapshot.totalAmount,
         customerEmail: currentUser.email,
         customerName: currentUser.fullName,
+        items: cartLineInputs,
+        slotId: resolvedSlotId,
       });
       settledPaymentId = authPayment.paymentId;
       settledPaymentMode = authPayment.gatewayMode === 'cashfree_api' ? 'cashfree' : 'test';
       settledVerificationStatus = settledPaymentMode === 'cashfree' ? 'pending_utr' : 'sandbox';
       paymentWasCaptured = true;
+    }
+
+    // Bind payment verification to the server before committing any live Firebase order.
+    if (!isDemoSession) {
+      const verifyOrderRes = await authorizedFetch('/api/orders/verify-payment', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          paymentMode: settledPaymentMode,
+          paymentId: settledPaymentId,
+          orderId,
+          sessionId: settledSessionId,
+          expectedAmount: snapshot.totalAmount,
+        }),
+      }).catch(() => null);
+
+      if (verifyOrderRes && !verifyOrderRes.ok && verifyOrderRes.status < 500) {
+        const verifyErr = (await verifyOrderRes.json().catch(() => ({}))) as { error?: string };
+        throw new Error(
+          verifyErr.error || 'Payment verification failed. No order was placed.'
+        );
+      }
     }
 
     // In Demo Mode with SaptienPay Gateway, keep order local to this device after real gateway capture
@@ -2527,18 +2637,26 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       status: 'placed',
       paymentMode: settledPaymentMode,
       paymentId: settledPaymentId,
+      ...(settledUpiUtr ? { upiUtr: settledUpiUtr.slice(0, 40) } : {}),
+      paymentVerificationStatus: settledVerificationStatus,
+      ...(settledPaymentChannelLabel
+        ? { paymentChannelLabel: settledPaymentChannelLabel.slice(0, 120) }
+        : {}),
+      ...(settledMerchantUpiId ? { merchantUpiId: settledMerchantUpiId.slice(0, 100) } : {}),
       refundStatus: 'none',
       maxPrepTimeMinutes: Math.max(1, Math.round(snapshot.maxPrepTimeMinutes)),
       createdAtMs: nowMs,
       updatedAtMs: nowMs,
     };
 
-    // Deduct the ordered quantity from live stock (shared menu doc), so the next
-    // student on any phone sees the reduced count. Marketplace-style, optional per
-    // item: items without an inventoryCount keep their default.
+    // Update local menu stock optimistically; Firestore stock writes are restricted
+    // strictly to kitchen/admin roles (or Admin SDK backend when upgraded) to prevent
+    // customer inventory griefing.
     const nextMenuWithDeductions = deductOrderItemsFromMenuInventory(menu, snapshot.items);
     setMenu(nextMenuWithDeductions);
-    if (isFirebaseConnectedUser && auth.currentUser) {
+    const canWriteMenuStock =
+      currentUser.role === 'admin' || currentUser.role === 'kitchen';
+    if (isFirebaseConnectedUser && auth.currentUser && canWriteMenuStock) {
       const stockUpdates = nextMenuWithDeductions.filter((updatedItem) => {
         const before = menu.find((m) => m.id === updatedItem.id);
         return (

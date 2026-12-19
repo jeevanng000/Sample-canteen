@@ -2,53 +2,48 @@
 
 ## 1. Data Invariants
 
-1. **Identity & Role Escalation Prevention (`/users/{userId}`)**:
-   - Every newly registered user profile must have `uid == request.auth.uid` and `role == 'customer'` (unless the user is the verified bootstrapped admin email `jeevankingdimpu@gmail.com`).
+1. **Identity, Email Domain & Role Escalation Prevention (`/users/{userId}`)**:
+   - Every newly registered user profile must have `uid == request.auth.uid`, match `request.auth.token.email`, use an approved campus email domain (`snpsu.edu.in`, `.edu`, `.ac.in`), and default to `role == 'customer'` (unless the user is the verified bootstrapped admin email).
    - Users can read only their own profile (`request.auth.uid == userId`), while admins can read/list all profiles to manage roles by email.
    - Non-admin users can NEVER modify their `role`, `uid`, or `email` fields during profile updates. Only admins can update a user's `role` to `'kitchen'` or `'admin'`.
 
 2. **Menu & Settings Integrity (`/menu/{itemId}`, `/settings/{settingId}`)**:
    - All authenticated users can read menu items and canteen settings.
-   - Only admins can create, delete, or modify pricing/names on menu items; Kitchen Staff (`role == 'kitchen'`) and Admins (`isKitchenOrAdmin()`) can toggle item stock availability (`available`, `inventoryCount`, `updatedAt`) and configure canteen operating hours and rate-limit settings (`/settings/{settingId}`).
-   - Every string field enforces strict `.size()` boundaries and every numeric field (`price`, `prepTimeMinutes`, `ordersPerSlot`) enforces positive range bounds.
+   - Only admins can create, delete, or modify pricing/names on menu items; Kitchen Staff (`role == 'kitchen'`) and Admins (`isKitchenOrAdmin()`) can toggle item stock availability (`available`, `inventoryCount`, `updatedAt`).
+   - Customers may **never** update `/menu/{itemId}` directly (customer stock deduction loophole removed).
+   - Only admins can mutate `testMode` or merchant collection fields (`merchantUpiId`, `merchantName`, `liveUpiEnabled`, `requireUtrOnLiveUpi`).
 
 3. **Transactional Slot & Token Counters (`/slots/{slotId}`, `/counters/{dateStr}`)**:
    - Authenticated users can read slot capacity and daily token counters.
-   - Non-admin customers creating a new slot booking doc must initialize `bookedCount == 1`, and updates to an existing `/slots/{slotId}` document by non-admins must keep `capacity` immutable (`incoming().capacity == existing().capacity`) while changing `bookedCount` monotonically by `+1` (booking) or `-1` (cancellation).
-   - Daily token counters (`/counters/{dateStr}`) require `lastToken == 101` on initial creation by a customer and `lastToken == existing().lastToken + 1` on every update.
+   - Non-admin customers creating a new slot booking doc must initialize `bookedCount == 1`, and updates to an existing `/slots/{slotId}` document by non-admins must keep `capacity` immutable while changing `bookedCount` monotonically by `+1` or `-1`.
+   - Daily token counters (`/counters/{dateStr}`) require `lastToken == 101` on initial creation and `lastToken == existing().lastToken + 1` on every update.
 
-4. **Order Money Math, Lifecycle & Terminal State Locking (`/orders/{orderId}`)**:
-   - Orders created by a customer must have `userId == request.auth.uid` and initial `status == 'placed'`.
-   - Every order enforces strict money-math invariants: `subtotal >= 1`, `discount >= 0`, `discount <= subtotal`, `discount <= 500`, `totalAmount == subtotal - discount`, and valid line-item bounds (`items[0].price >= 1`, `items[0].quantity <= 9`).
-   - Customers can only read/list their own orders (`resource.data.userId == request.auth.uid`), while kitchen staff and admins can read/list orders for fulfillment and reconciliation.
-   - Customers can only cancel their own order while `resource.data.status == 'placed'`, or submit feedback (`feedbackRating`, `feedbackTags`, `feedbackComment`) once `resource.data.status in ['ready', 'collected']`.
+4. **Server-Authoritative Order Pricing, Payment Binding & Lifecycle (`/orders/{orderId}`)**:
+   - Every order line item (`0..9`) is bound directly to `/menu/{itemId}` (`exists`, `available == true`, exact `price`, `name`, `isVeg`, `prepTimeMinutes`, and `quantity <= inventoryCount`).
+   - Orders enforce `subtotal >= 1`, `subtotal == orderLineSum(items)`, `discount >= 0`, `discount <= 500`, `discount <= subtotal - 1`, `discount <= settings/global.quietSlotDiscount`, and `totalAmount == subtotal - discount`.
+   - Payment binding enforces live/sandbox separation: `paymentMode == 'test'` and `sp_pay_test_*` are **denied** when `settings/global.testMode == false`; live SaptienPay orders require `sp_pay_live_*` verified against a `PAID`, owner-matched, amount-matched session.
+   - Customers can only read/cancel their own orders while `status == 'placed'`, or submit feedback once `status in ['ready', 'collected']`.
    - Terminal statuses (`collected`, `cancelled`, `rejected`, `no_show`) are locked against non-admin status mutations.
 
 ---
 
-## 2. The "Dirty Dozen" Adversarial Payloads
+## 2. Adversarial "Dirty Dozen" (+ Hardened Cases)
 
-1. **Self-Promoted Admin at Signup**:
-   `POST /users/uid_student` -> `{ uid: "uid_student", email: "s@snpsu.edu.in", fullName: "Bob", studentStaffId: "CS01", role: "admin" }` -> **DENIED**
-2. **Role Escalation via Profile Update**:
-   `PATCH /users/uid_student` -> `{ role: "admin" }` by `uid_student` -> **DENIED**
-3. **Cross-User PII Profile Read**:
-   `GET /users/uid_other` by `uid_student` -> **DENIED**
-4. **Shadow Ghost Field Injection on Profile**:
-   `POST /users/uid_student` -> `{ ..., isSuperAdmin: true }` -> **DENIED** (`hasOnly` check)
-5. **Unauthorized Menu Price Tampering by Customer or Kitchen**:
-   `PATCH /menu/masala_dosa` -> `{ price: 1 }` by `uid_student` or `uid_kitchen` -> **DENIED**
-6. **Unauthorized Canteen Open/Close Toggle by Customer**:
-   `PATCH /settings/global` -> `{ isOpen: false }` by `uid_student` -> **DENIED** (`isKitchenOrAdmin()` check)
-7. **Order Money-Math Tampering (`totalAmount != subtotal - discount`)**:
-   `POST /orders/ord_1` -> `{ subtotal: 500, discount: 0, totalAmount: 0, ... }` by `uid_student` -> **DENIED** (`totalAmount == subtotal - discount`)
-8. **Customer Cancelling Order Already in `preparing` State**:
-   `PATCH /orders/ord_1` (where `existing.status == 'preparing'`) -> `{ status: "cancelled" }` by `uid_customer` -> **DENIED**
-9. **Customer Modifying Order `totalAmount` During Cancellation**:
-   `PATCH /orders/ord_1` -> `{ status: "cancelled", totalAmount: 0 }` by `uid_customer` -> **DENIED** (`affectedKeys().hasOnly`)
-10. **Terminal State Mutation (`collected` -> `placed`) by Kitchen**:
-    `PATCH /orders/ord_1` (where `existing.status == 'collected'`) -> `{ status: "placed" }` -> **DENIED**
-11. **Arbitrary Slot Counter Reset or Griefing by Student**:
-    `PATCH /slots/2026-10-23_12:10` (where `existing.bookedCount == 3`) -> `{ bookedCount: 0, capacity: 4 }` by `uid_student` -> **DENIED** (`bookedCount == existing().bookedCount + 1 || existing().bookedCount - 1`)
-12. **Resource Exhaustion / 1MB ID Poisoning**:
-    `POST /orders/<200-char-junk-id>` -> **DENIED** (`isValidId` check)
+1. **Self-Promoted Admin at Signup**: `role: "admin"` on `users/{uid}` create -> **DENIED**
+2. **Role Escalation via Profile Update**: `PATCH /users/{uid}` changing `role` -> **DENIED**
+3. **Cross-User PII Profile Read**: `GET /users/uid_other` by student -> **DENIED**
+4. **Shadow Ghost Field Injection on Profile**: `{ isSuperAdmin: true }` -> **DENIED**
+5. **Menu Price Tampering**: `PATCH /menu/masala_dosa` `{ price: 1 }` by student or kitchen -> **DENIED**
+6. **Unauthorized Canteen Open/Close or `testMode` Toggle**: by student (or `testMode` by kitchen) -> **DENIED**
+7. **Order Money-Math Tampering**: `totalAmount != subtotal - discount` or `discount > 500` -> **DENIED**
+8. **Customer Cancelling Order Already in `preparing` State** -> **DENIED**
+9. **Customer Modifying Order `totalAmount` During Cancellation** -> **DENIED**
+10. **Terminal State Mutation (`collected` -> `placed`) by Kitchen** -> **DENIED**
+11. **Arbitrary Slot Counter Reset / Griefing by Student** -> **DENIED**
+12. **Resource Exhaustion / 200+ char ID Poisoning** -> **DENIED**
+13. **Client Price Tampering (`items[i].price != /menu/{itemId}.price`)** -> **DENIED**
+14. **Unavailable / Over-Stock Item Order** -> **DENIED**
+15. **Fake / Sandbox Payment Used on Live Order (`test_*` or `sp_pay_test_*` when `testMode == false`)** -> **DENIED**
+16. **Customer Inventory Griefing (`PATCH /menu/{itemId}` stock decrement)** -> **DENIED**
+17. **Non-Campus Email Signup or Spoofed Profile Email** -> **DENIED**
+18. **Unscoped `CANTEEN_API_TOKEN` Attempting Admin Routes** -> **DENIED (`403`)**

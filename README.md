@@ -1,302 +1,119 @@
-<<<<<<< HEAD
 # Saptien · SAPTHAGIRI NPS UNIVERSITY Campus Canteen
 
-A mobile-first campus canteen pre-ordering PWA with three linked websites:
+Saptien is a mobile-first campus canteen pre-ordering web app for **SAPTHAGIRI NPS UNIVERSITY**. Students and faculty pre-order from a Bengaluru-style menu, choose a 10-minute pickup slot, pay via test mode, the built-in **SaptienPay** UPI gateway, or optional **Cashfree PG**, and track a live pickup token (`#101+`). Kitchen staff run a real-time KDS queue with stock alerts and printable GST slips, while admins manage the menu, staff roles, order rate limits, merchant UPI settings, and daily settlements.
 
-| Website | Route | Who it is for |
-| --- | --- | --- |
-| **Student Ordering** | `/` (or `/order`) | Students & faculty — menu, cart, pickup slots, tokens, live order tracker |
-| **Kitchen KDS** | `/kitchen` | Kitchen staff — live order queue, prep timers, stock toggles, reject + refund |
-| **Payment & Admin** | `/admin` | Admins — revenue, reconciliation, menu, staff roles, settings |
+## Features
 
-Orders are stored in **Cloud Firestore**, so an order placed on one phone appears in
-the Kitchen website on any other device — usually in under a second.
+- **Campus email authentication & role-based portals**: Firebase Auth with campus email allowlist validation (`snpsu.edu.in`, `.edu`, `.ac.in`) and isolated portals for `customer`, `kitchen`, and `admin` (plus standalone `gateway` view).
+- **Live menu & smart slots**: Bengaluru-style tiffin, meals, snacks, and beverages with dietary badges (`Vegan`, `High Protein`, `Spicy`), live stock checks, slot capacity booking, and quiet-slot discounts.
+- **Order lifecycle & safeguards**: `placed` → `preparing` → `ready` → `collected` (plus `cancelled`, `rejected`, and `no_show`). Blocks sold-out items, full slots, over-stock quantities, and past cutoff times.
+- **Flexible payments**:
+  - **Test mode** (`settings/global.testMode == true`, `test_*` payment IDs)
+  - **Built-in SaptienPay gateway** (UPI QR / UPI ID with HMAC-SHA256 signed sessions, `sp_pay_live_*` vs `sp_pay_test_*` prefixes, and UTR replay protection)
+  - **Optional Cashfree Payment Gateway** (`SANDBOX` or `PRODUCTION`)
+- **Kitchen KDS, bills & ratings**: Live order queue with urgency timers, low-stock alerts and restock steppers, printable 80mm GST tax invoice / token slip (`2.5% CGST + 2.5% SGST`), Ready push notifications, and 1–5★ order ratings.
+- **Firestore realtime sync & PWA support**: Shared Firestore listeners sync orders, slots, tokens, and menu updates across devices; installable as a PWA via `vite-plugin-pwa` with an in-app install prompt.
+- **Hardened security**: Default-deny Firestore rules (`firestore.rules`) binding order line items to `/menu/{itemId}`, blocking customer menu mutations, and enforcing live/test payment prefixes, paired with an Express payment & quoting API (`src/server/canteenServerPlugin.ts`) backed by durable storage (`src/server/durableStore.ts`).
 
----
+## Portals & Routes
 
-## Why cross-device orders used to fail (and what changed)
+| Portal | Path / Query | Role | Purpose |
+| :--- | :--- | :--- | :--- |
+| **Student Ordering** | `/`, `/order`, `/?studentOnly=1` | `customer` | Browse menu, book pickup slots, pay, track token status, view receipts, rate orders |
+| **Kitchen KDS** | `/kitchen`, `/?portal=kitchen` | `kitchen` / `admin` | Live prep queue, accept/reject/advance orders, manage stock, print GST token slips |
+| **Admin Console** | `/admin`, `/?portal=admin` | `admin` | Menu CRUD, role management, rate limits, merchant UPI / `testMode`, daily reports & reconciliation |
+| **SaptienPay Gateway** | `/gateway`, `/pay`, `/?portal=gateway` | Hosted checkout | Signed session launcher, UPI authorization, receipt verification, and ledger view |
 
-1. **Demo accounts were pre-signed-in.** A fresh device was handed a fake local
-   session, so `placeOrder` only wrote to `localStorage` and the kitchen never saw
-   it. Demo sessions are now clearly labelled, kept on-device, and **cannot place
-   orders** — they show a clear "sign in to order" message instead.
-2. **Silent local-auth fallbacks.** Login/signup fell back to fake credentials when
-   Firebase failed. They now surface a real, actionable error.
-3. **Listener gaps.** Firestore listeners were only attached in some states, and
-   `if (!snapshot.empty)` guards kept stale cache data forever. Listeners now
-   attach for every signed-in user and replace state unconditionally.
-4. **Writes that never reached the server.** Cancel, reject, no-show, "clear all
-   orders" and staff-role changes are now real Firestore transactions.
-5. **Token counter.** Tokens are allocated inside a transaction with
-   `lastToken + 1` (rules enforce it), so two phones can never share a token.
+> **Demo mode:** Signing in via the local demo buttons keeps orders on the current device only so you can preview flows without modifying live Firestore data.
 
-## Setup
+## Stack
 
-```bash
-npm install            # dependencies
-cp .env.example .env   # optional: Cashfree / API token
-npm run dev            # http://localhost:3000  (bound to 0.0.0.0)
-```
+- **Frontend**: React 19, Vite 8, TypeScript, Tailwind CSS v4, `lucide-react`, `motion`, `vite-plugin-pwa`
+- **Backend**: Express 4 (`server.ts`) + `src/server/canteenServerPlugin.ts` (order quoting, payment session signing/verification, UPI VPA checks, discounts, refunds, reconciliation, scoped API tokens, rate limiting)
+- **Durable Server Store**: `src/server/durableStore.ts` (atomic local JSON file by default; optional Upstash/Redis REST for multi-instance deployments; `memory` mode for tests)
+- **Data & Auth**: Firebase Auth + Cloud Firestore (named database configured in `firebase-applet-config.json`)
+- **Optional Integrations**: Cashfree Payment Gateway (`CASHFREE_*`), `@google/genai` (listed as a dependency with optional `GEMINI_API_KEY` placeholder in `.env.example`; not called directly by current `src/` UI/routes)
 
-Production-style run (Vite build + Express API server for refunds):
+## Quick Start
 
 ```bash
+git clone https://github.com/jeevanng000/Sample-canteen.git
+cd Sample-canteen
+npm install --legacy-peer-deps   # note TS peer warnings if any
+cp .env.example .env             # fill secrets — never commit .env
+npm run dev                      # Vite + API plugin on http://localhost:3000
+
+# production-style:
 npm run build && npm start
 ```
 
-## Firebase
+## Firebase Setup
 
-The app talks to the Firebase project in `firebase-applet-config.json`
-(`dogwood-factor-xlxdt`, named Firestore database `ai-studio-…`).
-
-Checklist for a working multi-device setup:
-
-1. **Authentication → Sign-in method**: enable **Email/Password** (and Google if
-   you want one-tap sign-in).
-2. **Authentication → Settings → Authorized domains**: add every domain you serve
-   the app from (`localhost`, your Cloud Run host, any custom domain).
-3. **Firestore**: the collections used are `users`, `menu`, `settings`, `slots`,
-   `counters`, `orders`.
-4. First admin: sign up with the campus/bootstrapped admin email — the profile
-   document is created with the `admin` role, which unlocks the Admin portal.
-
-### Deploy security rules
-
-```bash
-npx firebase-tools deploy --only firestore:rules
-```
-
-`firebase.json` + `.firebaserc` are already configured for that project.
-
-## Security model (summary)
-
-* **Firestore rules** (`firestore.rules`, covered by `firestore.rules.test.ts`):
-  default deny, role gating for kitchen/admin, users can never self-assign a
-  role, customers can cancel only while `placed`, slot seats move by exactly ±1
-  per transaction, orders must satisfy `total == subtotal − discount` with
-  bounded prices/quantities, tokens start at 101 and increment by one.
-* **Payment API** (`src/server/canteenServerPlugin.ts`): refund/reconcile calls
-  must come from the app's own origin (or present `CANTEEN_API_TOKEN`), order IDs
-  are validated, and a gateway failure is reported as `failed` — never faked as
-  "processed". Demo discrepancy rows are opt-in only.
-* **No credentials in the UI.** Login screens no longer pre-fill or print
-  passwords; staff accounts are promoted by email from the Admin → Roles tab.
-
-## Testing with Cashfree (sandbox first)
-
-1. Sign in at <https://merchant.cashfree.com> → **Developers → API keys** and copy
-   the **sandbox** Client ID + Secret.
-2. Put them in `.env` (server-side only — this file is git-ignored):
-
+1. Enable **Email/Password** (and **Google** if needed) under **Firebase Console → Authentication → Sign-in method**.
+2. Add your local and production hostnames (`localhost`, Cloud Run URL, custom domain) under **Authentication → Settings → Authorized domains**.
+3. Ensure your Firestore database matches `firebase-applet-config.json` (collections used: `users`, `menu`, `settings`, `merchant_payout`, `slots`, `counters`, `presence`, `orders`).
+4. Deploy security rules with:
    ```bash
-   CASHFREE_APP_ID="your_sandbox_client_id"
-   CASHFREE_SECRET_KEY="your_sandbox_secret"
-   CASHFREE_ENV="SANDBOX"
+   npx firebase-tools deploy --only firestore:rules
    ```
 
-3. Restart the server (`npm run dev` / `npm start`).
-4. Open the app → **Admin → Settings**: the *Payment gateway* chip should read
-   **Cashfree connected · SANDBOX**. Switch **TEST_MODE** off to route the student
-   checkout through the real Cashfree payment window.
-5. Pay in the sandbox window (card `4111 1111 1111 1111`, any future expiry,
-   CVV `123`; or UPI `testsuccess@gocash`). The order is only written **after**
-   the server confirms the payment with Cashfree, and a failed confirmation is
-   refunded automatically.
-6. Cancelling or rejecting that order from Kitchen/Orders now issues a **real
-   sandbox refund** — the UI shows the Cashfree refund id, or an honest failure.
+## Environment Variables
 
-`GET /api/health` reports whether the keys are loaded (`configured`, `environment`)
-without exposing them. For **live** money: complete Cashfree KYC + bank account
-setup, then set `CASHFREE_ENV="PRODUCTION"`, `CANTEEN_API_TOKEN` (a long random
-string) and switch TEST_MODE off.
-
-## Test accounts (self-service, no shared passwords)
-
-Passwords are never pre-filled or stored in the repo — you create them once:
-
-| Role | How to get access |
-| --- | --- |
-| **Admin** | Sign up at `/admin` with `jeevankingdimpu@gmail.com` (bootstrapped owner) — the profile is created with the admin role. |
-| **Kitchen** | Sign up at `/kitchen` with a campus email (e.g. `chef.murugan@snpsu.edu.in`), then Admin → **Roles** → *Add Kitchen or Admin account* with that same email to promote it. |
-| **Student** | Sign up at `/` with any college-style email (`@snpsu.edu.in`, `.edu`, `.ac.in`, …). |
-
-Demo buttons on the sign-in screens ("Explore … demo") still exist for a quick
-look, but they are **device-only** and cannot place real orders — that is the
-whole point of the cross-device fix.
-
-## Environment variables
+Copy `.env.example` to `.env` (server-side only — **never** expose secrets in `VITE_*` variables):
 
 | Variable | Purpose |
-| --- | --- |
-| `APP_URL` | Public origin, trusted by the payment API guard |
-| `CANTEEN_API_TOKEN` | Bearer token for machine-to-machine API calls (set before going live) |
-| `CASHFREE_APP_ID` / `CASHFREE_SECRET_KEY` / `CASHFREE_ENV` | Server-only Cashfree refunds (`SANDBOX`/`PRODUCTION`) |
-| `GEMINI_API_KEY` | Optional |
+| :--- | :--- |
+| `SAPTIEN_PAYMENT_API_SECRET` | **Required in production (min 16 chars).** HMAC-SHA256 secret for sessions, quotes, and receipts. Fails closed (`503`) if missing/short in production. |
+| `APP_URL` / `ALLOWED_ORIGINS` | Trusted origin(s) for API CSRF/origin checks. |
+| `SAPTIEN_ADMIN_EMAIL` / `SAPTIEN_KITCHEN_EMAIL` | Optional bootstrap staff emails prior to setting Firebase custom claims (`role: 'admin' \| 'kitchen'`). |
+| `ALLOWED_EMAIL_DOMAINS` | Comma-separated campus email allowlist (default: `snpsu.edu.in,.edu,.ac.in`). |
+| `CANTEEN_API_TOKEN` | Scoped service token (`health:read`, `reconcile:run` only — never grants admin). Optional dedicated `CANTEEN_RECONCILE_TOKEN`, `CANTEEN_HEALTH_TOKEN`. |
+| `SAPTIEN_STORE_BACKEND` / `SAPTIEN_STATE_FILE` | Store mode (`file`, `redis`, or `memory`) and atomic state file path (default `.saptien-server-state.json`). |
+| `REDIS_REST_URL` / `REDIS_REST_TOKEN` / `REDIS_STATE_KEY` | Optional shared Redis REST store for multi-instance production deployments. |
+| `SAPTIEN_LOCAL_DEMO_MODE` | Set `"true"` only for offline classroom demos without live Firestore settings. |
+| `CASHFREE_APP_ID` / `CASHFREE_SECRET_KEY` / `CASHFREE_ENV` | Optional Cashfree PG credentials (`SANDBOX` or `PRODUCTION`). Leave placeholders for simulated sandbox ledger. |
+| `SAPTIEN_ADMIN_PASSCODE` / `SAPTIEN_KITCHEN_PASSCODE` | Optional server-side staff passcodes (leave empty to require Firebase accounts). |
+| `GEMINI_API_KEY` | Optional; unused unless Gemini helpers are enabled. |
 
-## Scripts
+## Security Model
 
-| Script | What it does |
-| --- | --- |
-| `npm run dev` | Vite dev server on port 3000 |
-| `npm run build` | Production build |
-| `npm start` | Express server (static build + `/api` payment endpoints) |
-| `npm run typecheck` / `npm run lint` | TypeScript checks |
-| `npm test` | Unit + rules tests (`node:test` via `tsx`) |
-| `npm run lint:rules` | Firestore rules lint |
-| `npm run verify` | typecheck + tests + rules lint |
-=======
-# Saptien · Campus Canteen Pre-Ordering Web App
+See [`security_spec.md`](./security_spec.md) and [`SECURITY_CHANGES.md`](./SECURITY_CHANGES.md) for full details. Key guarantees:
 
-**Saptien** is a mobile-first campus canteen pre-ordering web application built for **Sapthagiri NPS University (Bengaluru)**. Students and faculty can browse everyday local Bengaluru tiffin and meals, pick a 10-minute pickup slot, pay online, get a live **Token Number (`#101+`)**, receive a **Browser Push Notification** the moment their food is marked **Ready**, and rate their meal experience.
+- Order line items (`0..9`) are quoted via `POST /api/orders/quote` and validated in `firestore.rules` against `/menu/{itemId}` (`available == true`, exact `price`, `name`, `isVeg`, `prepTimeMinutes`, and `quantity <= inventoryCount`).
+- `POST /api/gateway/sessions` determines `testMode` from trusted server settings (never trusting client `isTestMode`). Live orders require `sp_pay_live_*` payment IDs; `test_*` and `sp_pay_test_*` are rejected when `settings/global.testMode == false`.
+- Customers cannot update `/menu/{itemId}` directly (only `kitchen`/`admin` manage stock).
+- Users cannot self-promote roles, spoof another email, or register non-campus domains.
+- API tokens are strictly scoped to `health:read` / `reconcile:run` and rejected on admin/payment/refund/PII routes.
 
----
+## Scripts & Verification
 
-## Why Saptien?
-
-College canteen breaks are short. Saptien eliminates long counter queues and kitchen bottlenecks by connecting **Students**, **Kitchen Staff**, and **Canteen Admins** in real time across phones and tablets:
-
-```text
-Browse Menu  →  Add to Cart  →  Pick Pickup Slot  →  Pay  →  Token #101  →  Live Status  →  Rate ★
-                                                                             ├─ Placed
-                                                                             ├─ Preparing (Pulsing Live)
-                                                                             ├─ Ready (Push Alert + 20m Counter Window)
-                                                                             └─ Collected
-```
-
----
-
-## 3 Portals in 1 Unified App
-
-You can switch between all three websites using the top **3-in-1 Prototype Switcher Bar**, or open each portal directly via URL:
-
-| Portal | URL Path | Who Uses It | What You Can Do |
-| :--- | :--- | :--- | :--- |
-| **1. Student Ordering** | `/` or `/?studentOnly=1` | Students & Faculty | Browse local Bengaluru menu, filter by *Pure Veg / Non-Veg* & dietary badges (*Vegan, High Protein, Spicy*), pick a pickup slot, pay, track live 0–100% ETA, receive Ready push alerts, print 80mm GST Token bills, and rate orders 1–5★. |
-| **2. Kitchen KDS & Printer** | `/?portal=kitchen` | Kitchen Staff | View incoming orders sorted by *Start Cooking In* urgency, accept/reject orders, advance `Placed → Preparing → Ready → Collected`, monitor **Low Stock (`< 5 left`)** warnings, adjust live unit counts, and print 80mm thermal GST token slips. |
-| **3. Payment & Admin Console** | `/?portal=admin` | Canteen Admin | Manage menu items & pricing, configure per-hour/per-30-min order rate limits, inspect daily revenue & category breakdowns, and run 1-click **Cashfree Payment & Refund Reconciliation**. |
-
-> **Classroom Testing Tip (Student-Only QR Code):**
-> Click **Class QR** in the top bar to display a scannable QR code (`/?studentOnly=1`). Students scanning this QR on their phones are locked strictly to the **Student Ordering Website** (hiding Kitchen and Admin controls), and all orders sync live across every phone in the classroom.
-
----
-
-## Instant Demo Accounts (For Testing)
-
-You can sign in with any university email ending in **`.edu`** or **`.ac.in`** (e.g. `name@snpsu.edu.in`), or use the **1-Tap Demo Login** buttons on the login screen:
-
-| Role | Email / Login ID | Staff / Student ID | Authentication |
-| :--- | :--- | :--- | :--- |
-| **Student (Demo)** | `ananya.r@snpsu.edu.in` | `CS23B018` | Firebase Auth (`@snpsu.edu.in`) *(or 1-tap Demo Login)* |
-| **Kitchen Staff** | `chef.murugan@snpsu.edu.in` | `SAP-KIT-101` | Server-hashed (`scrypt` / `SAPTIEN_KITCHEN_PASSCODE` / First-Run Claim) |
-| **Canteen Admin** | `jeevankingdimpu@gmail.com` | `SAP-ADM-001` | Server-hashed (`scrypt` / `SAPTIEN_ADMIN_PASSCODE` / First-Run Claim) |
-
----
-
-## Key Features
-
-### 1. Local Bengaluru Campus Menu & Dietary Badges
-- Everyday campus favorites across **Dosa & Idli**, **Rice & Meals**, **Snacks & Vada**, and **Beverages** (*Benne Masala Dosa, Thatte Idli with Benne & Podi, Akki Rotti, Crispy Maddur Vada, Chow Chow Bath, Bisi Bele Bath, Donne Chicken Biryani, Filter Kaapi*, etc.).
-- Subtle **Vegan**, **High Protein**, and **Spicy** badges on every dish card so students can make quick dietary choices at a glance.
-- Translucent **iOS / macOS Frosted-Glass Theme** with **System / Light / Dark** mode switching.
-
-### 2. Smart Pickup Slots, Rush Meter & Safeguards
-- **Prevents Bad Orders**: Automatically blocks sold-out items, full pickup slots, past cutoff times, and per-item quantity overflows (`max 9` per item).
-- **Live Canteen Rush Meter**: Classifies upcoming 10-minute slots as **Calm**, **Busy**, or **Packed** and applies an automatic **₹3 Quiet-Slot Campus Discount**.
-
-### 3. Live Order Tracking & Browser Push Notifications
-- **Pulsing Live Kitchen Indicator**: Orders in the `Preparing` state display a subtle amber pulsing animation and a 0–100% progress bar (*About to be accepted → Order accepted → Preparing → Prepared*).
-- **Browser Push Notification (`Preparing → Ready`)**: Triggers a native browser push notification + audio chime + in-app alert banner the exact moment Kitchen marks an order **Ready for Collection**.
-- **Customer Experience Feedback Modal**: Automatically prompts customers to rate their order (**1–5 stars**, quick highlight tags like *Hot & Fresh* or *Fast Prep Time*, and optional kitchen notes) once their order reaches the **Ready** state.
-
-### 4. Kitchen Inventory Alerts & 80mm Thermal GST Bill
-- **Low-Stock Warning Badge (`< 5 units`)**: Kitchen KDS highlights any dish with fewer than 5 units remaining (`Low Stock · X left` / `Out of Stock · 0 left`) with `-1`, `+1`, and `+10 Batch` quick restock steppers.
-- **Physical 80mm GST Tax Invoice & Token Slip**: Generates a printable thermal bill with **2.5% CGST + 2.5% SGST** breakdown, Invoice Number, and 4-digit Counter Pickup PIN.
-- **Payment, Cancellation & Refund Terms Popup**: Built-in smooth modal detailing RBI-compliant UPI/Card rules, instant 100% Cashfree refunds on unstarted (`Placed`) or kitchen-rejected orders, and the 20-minute counter pickup policy.
-
----
-
-## Quick Start (Run Locally)
-
-### Prerequisites
-- **Node.js** `v18+` (or `v20+` recommended)
-- **npm** or **bun**
-
-### 1. Install Dependencies
-```bash
-npm install
-```
-
-### 2. Configure Environment Variables (Optional for Local Sandbox)
-Copy `.env.example` to `.env` if you want to connect live Cashfree PG credentials:
-```bash
-cp .env.example .env
-```
-
-### 3. Start the App
-For development with the Express cross-phone sync API + Vite:
-```bash
-npm start
-```
-Then open **[http://localhost:3000](http://localhost:3000)** in your browser.
-
----
-
-## Running Automated Tests & Type Checks
-
-Saptien decouples core canteen business rules into pure, unit-tested TypeScript functions (`src/utils/canteenLogic.ts`) and verifies Firestore security invariants (`firestore.rules.test.ts`):
-
-```bash
-# Run all 24 unit & security rules tests
-npx tsx --test src/utils/canteenLogic.test.ts firestore.rules.test.ts
-
-# Run TypeScript type checking
-npm run lint
-
-# Build production bundle
-npm run build
-```
-
----
-
-## Connecting Cashfree Payments (Sandbox or Production)
-
-Saptien includes backend Express routes in `server.ts` for Cashfree order creation, refunds, and daily settlement reconciliation:
-
-1. Create a merchant account at **[cashfree.com](https://www.cashfree.com/)** and open **Payment Gateway → Developers → API Keys**.
-2. Add your keys to `.env` (or your Cloud Run / hosting secrets panel) — **never** put secret keys in frontend code:
-   ```env
-   CASHFREE_APP_ID="YOUR_CASHFREE_APP_ID"
-   CASHFREE_SECRET_KEY="YOUR_CASHFREE_SECRET_KEY"
-   CASHFREE_ENV="SANDBOX" # Change to "PRODUCTION" when going live
-   ```
-3. In the **Admin Console (`/?portal=admin`)**, toggle **Test Mode OFF** when you are ready to switch from instant simulated campus checkout to live Cashfree PG sessions.
-
----
+| Script | Command / Purpose |
+| :--- | :--- |
+| `npm run dev` | Start Vite dev server + embedded API middleware on port `3000` |
+| `npm run build` | Build production frontend bundle into `dist/` |
+| `npm start` | Start Express production server (`tsx server.ts`) serving `dist/` and `/api/*` |
+| `npm run typecheck` | Run `tsc --noEmit` (alias: `npm run lint`) |
+| `npm test` | Run unit, SaptienPay, server API, and Firestore rules behavioral tests via `tsx --test` |
+| `npm run lint:rules` | Lint `firestore.rules` with `@firebase/eslint-plugin-security-rules` |
+| `npm run verify` | Run `typecheck`, `test`, and `lint:rules` together |
 
 ## Project Structure
 
 ```text
-├── src/
-│   ├── components/
-│   │   ├── AuthScreen.tsx             # College email login, signup & 1-tap demo accounts
-│   │   ├── CustomerMenuView.tsx       # Bengaluru menu, dietary badges, slot picker & side cart
-│   │   ├── CustomerOrdersView.tsx     # Live ETA bar, pulsing preparing state, push & rating trigger
-│   │   ├── CustomerProfileView.tsx    # Student profile, stats & past order quick-reorder
-│   │   ├── KitchenQueueView.tsx       # Kitchen KDS, start-cooking timers & <5 unit stock alerts
-│   │   ├── AdminDashboardView.tsx     # Menu CRUD, rate limits & Cashfree reconciliation
-│   │   ├── OrderFeedbackModal.tsx     # 1–5★ customer rating modal on 'ready' orders
-│   │   ├── PaymentTermsModal.tsx      # Smooth popup for payment, cancellation & refund T&Cs
-│   │   ├── PhysicalGstBillModal.tsx   # Printable 80mm GST invoice & token slip
-│   │   └── ClassroomQrModal.tsx       # Scannable student-only QR code for classroom testing
-│   ├── data/
-│   │   └── seedMenu.ts                # Local Bengaluru canteen seed menu & initial unit stock
-│   ├── services/
-│   │   └── canteenContext.tsx         # Firebase Auth, Firestore + Express cross-phone live sync
-│   └── utils/
-│       ├── canteenLogic.ts            # Pure business logic (pricing, slots, GST, push, ratings)
-│       └── canteenLogic.test.ts       # Unit test suite (node:test)
-├── firestore.rules                    # Strict RBAC & schema validation rules for Firestore
-├── server.ts                          # Express server: cross-phone order sync & Cashfree API routes
-└── README.md                          # Project documentation
+├── server.ts                          # Express entry point (API routes + SPA static serving)
+├── firestore.rules                    # Firestore security rules (synced with DRAFT_firestore.rules)
+├── firestore.rules.test.ts            # Behavioral rules & Dirty Dozen security tests
+├── security_spec.md                   # Data invariants & adversarial payload spec
+├── SECURITY_CHANGES.md                # Summary of hardening fixes & env vars
+├── .env.example                       # Environment variable template (no real secrets)
+└── src/
+    ├── components/                    # Ordering, Kitchen KDS, Admin, SaptienPay, GST bill & PWA UI
+    ├── data/seedMenu.ts               # Bengaluru canteen seed menu
+    ├── hooks/usePWAInstall.ts         # PWA install prompt hook
+    ├── server/
+    │   ├── canteenServerPlugin.ts     # API routes (quote, verify, gateway, Cashfree, discounts)
+    │   ├── canteenServerPlugin.test.ts
+    │   └── durableStore.ts            # Persistent session/UTR/ledger/rate-limit store
+    ├── services/canteenContext.tsx    # Firebase Auth, Firestore sync, checkout & portal state
+    └── utils/                         # Pure logic, UPI/card validators, API client, QR & tests
 ```
->>>>>>> origin/main
