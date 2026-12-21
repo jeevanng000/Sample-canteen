@@ -50,6 +50,7 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
   const [upiId, setUpiId] = useState('');
   const [upiUtr, setUpiUtr] = useState('');
   const [copiedVpa, setCopiedVpa] = useState(false);
+  const [copiedAmount, setCopiedAmount] = useState(false);
   const [cardNumber, setCardNumber] = useState('');
   const [expiry, setExpiry] = useState('');
   const [cvv, setCvv] = useState('');
@@ -80,6 +81,8 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
     [session.merchantUpiId]
   );
 
+  // Use includeTr: false so personal GPay / PhonePe / Paytm VPAs do not fail with
+  // merchant-reference rejections when scanning the QR or opening the UPI intent link.
   const upiUri = useMemo(
     () =>
       merchantVpaCheck.valid
@@ -88,6 +91,8 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
             amount: session.amount,
             merchantUpiId: merchantVpaCheck.normalized,
             merchantName: sanitizeUpiAscii(session.merchantName, 40),
+            note: `Saptien Order ${session.orderId.slice(-6)}`,
+            includeTr: false,
           })
         : '',
     [merchantVpaCheck.valid, merchantVpaCheck.normalized, session.orderId, session.amount, session.merchantName]
@@ -121,8 +126,10 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
   const mins = String(Math.floor(secondsLeft / 60)).padStart(2, '0');
   const secs = String(secondsLeft % 60).padStart(2, '0');
 
+  // Live mode always requires a unique 12-digit UTR (enforced by server for fraud/replay protection).
   const needsUtr =
-    isLiveMode && (requireUtrOnLiveUpi || true) && (method === 'upi_qr' || method === 'upi_id');
+    (isLiveMode || Boolean(requireUtrOnLiveUpi && isLiveMode)) &&
+    (method === 'upi_qr' || method === 'upi_id');
 
   const handleCopyVpa = async () => {
     if (!merchantVpaCheck.valid) return;
@@ -133,6 +140,16 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
     }
     setCopiedVpa(true);
     window.setTimeout(() => setCopiedVpa(false), 2000);
+  };
+
+  const handleCopyAmount = async () => {
+    try {
+      await navigator.clipboard?.writeText(String(session.amount));
+    } catch {
+      // ignore clipboard errors
+    }
+    setCopiedAmount(true);
+    window.setTimeout(() => setCopiedAmount(false), 2000);
   };
 
   const submitAuthorization = async (simulateOutcome: 'success' | 'decline') => {
@@ -337,27 +354,39 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
           <div className="flex flex-col items-center rounded-2xl border border-slate-200 bg-slate-50/70 p-4 text-center dark:border-slate-700/80 dark:bg-slate-800/70">
             {merchantVpaCheck.valid && upiUri && qrViewBox > 0 ? (
               <>
-                <p className="text-xs font-bold text-slate-900 dark:text-slate-50">
-                  Scan with GPay, PhonePe, Paytm, or BHIM
+                <p className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Step 1 · Pay ₹{session.amount} via GPay, PhonePe, Paytm, or BHIM
                 </p>
-                <div className="mt-1 flex flex-wrap items-center justify-center gap-1.5">
+                <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5">
                   <span
                     data-testid="checkout-merchant-vpa"
-                    className="font-mono text-[11px] font-semibold text-slate-700 dark:text-slate-200"
+                    className="font-mono text-[11px] font-semibold text-slate-800 dark:text-slate-200"
                   >
-                    Paying to: {merchantVpaCheck.normalized}
+                    {merchantVpaCheck.normalized}
                   </span>
                   <button
                     type="button"
                     onClick={handleCopyVpa}
-                    className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-0.5 font-mono text-[10px] font-bold text-slate-700 hover:bg-slate-100 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200 cursor-pointer"
+                    className="inline-flex min-h-[28px] items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-0.5 font-mono text-[10px] font-bold text-slate-800 hover:bg-slate-100 dark:border-white/20 dark:bg-slate-900 dark:text-slate-200 cursor-pointer"
                   >
                     {copiedVpa ? (
                       <Check className="h-3 w-3 text-emerald-600" />
                     ) : (
                       <Copy className="h-3 w-3" />
                     )}
-                    <span>{copiedVpa ? 'Copied' : 'Copy UPI ID'}</span>
+                    <span>{copiedVpa ? 'UPI Copied' : 'Copy UPI ID'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCopyAmount}
+                    className="inline-flex min-h-[28px] items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-0.5 font-mono text-[10px] font-bold text-slate-800 hover:bg-slate-100 dark:border-white/20 dark:bg-slate-900 dark:text-slate-200 cursor-pointer"
+                  >
+                    {copiedAmount ? (
+                      <Check className="h-3 w-3 text-emerald-600" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                    <span>{copiedAmount ? 'Copied' : `Copy ₹${session.amount}`}</span>
                   </button>
                 </div>
 
@@ -377,18 +406,14 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
                 <a
                   href={upiUri}
                   data-testid="checkout-upi-app-link"
-                  className="mt-3 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white shadow-xs hover:bg-emerald-500"
+                  className="mt-3 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-slate-900 bg-slate-900 px-4 py-2 text-xs font-extrabold text-white shadow-xs transition hover:bg-slate-800 dark:border-white dark:bg-white dark:text-slate-950 dark:hover:bg-slate-200"
                 >
                   <Smartphone className="h-4 w-4" />
-                  <span>Open in UPI App (GPay / PhonePe / Paytm)</span>
+                  <span>Open UPI App · Pay ₹{session.amount}</span>
                 </a>
 
                 <p className="mt-2 rounded-xl border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[10px] font-semibold leading-relaxed text-amber-950 dark:border-amber-500/35 dark:bg-amber-950/45 dark:text-amber-200">
-                  Pay the exact amount <strong>₹{session.amount}</strong> — do not edit the amount inside GPay/PhonePe/Paytm. Mismatched amounts will not be accepted by the Kitchen.
-                </p>
-
-                <p className="mt-1.5 rounded-xl border border-slate-200 bg-white/80 px-2.5 py-1.5 text-[10px] leading-relaxed text-slate-600 dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-300">
-                  Paying a personal UPI ID from mobile browser? Scan this QR inside GPay/PhonePe/Paytm or tap <strong>Copy UPI ID</strong>. After paying, paste the 12-digit UTR below and tap Confirm so your order goes straight to the Kitchen.
+                  Pay the exact amount <strong>₹{session.amount}</strong>. If your app blocks links from a browser, scan the QR or tap <strong>Copy UPI ID</strong> and pay directly inside GPay/PhonePe/Paytm.
                 </p>
               </>
             ) : (
@@ -406,13 +431,13 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
               </div>
             )}
 
-            <div className="mt-3 w-full text-left">
+            <div className="mt-3 w-full border-t border-slate-200 pt-3 text-left dark:border-white/10">
               <label
                 htmlFor="sp-upi-utr"
-                className="block text-[11px] font-bold text-slate-800 dark:text-slate-200"
+                className="block text-[11px] font-extrabold text-slate-900 dark:text-slate-100"
               >
                 {needsUtr
-                  ? '12-Digit UPI UTR / Transaction ID (Required after paying) *'
+                  ? 'Step 2 · Paste 12-Digit UPI UTR / Ref No. *'
                   : '12-Digit UPI UTR / Reference ID (Optional in Test Sandbox)'}
               </label>
               <input
@@ -420,18 +445,18 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
                 data-testid="sp-upi-utr-input"
                 type="text"
                 inputMode="text"
-                maxLength={35}
+                maxLength={45}
                 value={upiUtr}
                 onChange={(e) => {
                   setUpiUtr(e.target.value.toUpperCase());
                   if (errorMsg) setErrorMsg(null);
                 }}
                 placeholder="e.g. 435189024612"
-                className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 font-mono text-sm text-slate-900 outline-none focus:border-amber-500 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 font-mono text-sm text-slate-900 outline-none focus:border-canteen-accent dark:border-white/20 dark:bg-slate-900 dark:text-slate-100"
               />
-              <p className="mt-1 text-[10px] text-slate-500 dark:text-slate-400">
+              <p className="mt-1 text-[10px] leading-snug text-slate-500 dark:text-slate-400">
                 {needsUtr
-                  ? 'After paying in GPay/PhonePe/Paytm, copy your unique 12-digit UPI Ref / UTR number here so kitchen can verify your order.'
+                  ? 'Find "UPI Transaction ID" (GPay), "UTR" (PhonePe), or "UPI Ref No." (Paytm) on your payment receipt and paste it above. Spaces and "UTR:" prefixes are stripped automatically.'
                   : 'Leave blank to test instantly in Sandbox mode, or enter a 12-digit UTR to test receipt tracking.'}
               </p>
             </div>
@@ -643,14 +668,14 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
             disabled={submitting || secondsLeft === 0}
             data-testid="sp-confirm-pay-btn"
             onClick={() => void submitAuthorization('success')}
-            className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-5 py-3 text-sm font-extrabold text-white shadow-md transition hover:bg-emerald-500 disabled:opacity-50 cursor-pointer"
+            className="mac-pill-active flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl px-5 py-3 text-sm font-extrabold shadow-md transition disabled:opacity-50 cursor-pointer"
           >
             <CheckCircle2 className="h-4 w-4" />
             <span>
               {submitting
-                ? 'Authorizing with SaptienPay...'
+                ? 'Verifying with SaptienPay...'
                 : needsUtr
-                  ? `Confirm UPI Payment (₹${session.amount})`
+                  ? `I Have Paid · Verify UTR & Order (₹${session.amount})`
                   : `Authorize & Pay ₹${session.amount}`}
             </span>
           </button>

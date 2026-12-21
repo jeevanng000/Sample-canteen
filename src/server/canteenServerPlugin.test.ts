@@ -1639,4 +1639,38 @@ describe('Saptien server API security, authoritative pricing & durable state', (
     });
     assert.equal((afterList.json.pending as unknown[]).length, 0);
   });
+
+  it('locks signed quoteToken amount on /api/gateway/sessions so verify never hits 409 after a quiet-slot shift', async () => {
+    const quoteRes = await invokeApi({
+      method: 'POST',
+      url: '/api/orders/quote',
+      caller: STUDENT_CALLER,
+      canteenSettings: LIVE_SETTINGS,
+      body: {
+        items: [{ itemId: 'dosa', quantity: 2 }],
+        slotId: '2026-12-18_12:10',
+      },
+    });
+    assert.equal(quoteRes.status, 200);
+    const lockedAmount = Number(quoteRes.json.totalAmount);
+    const quoteToken = String(quoteRes.json.quoteToken);
+
+    // Simulate a quiet-slot discount change occurring after quote was issued
+    const shiftedSettings = { ...LIVE_SETTINGS, quietSlotDiscount: 20 };
+    const sessRes = await invokeApi({
+      method: 'POST',
+      url: '/api/gateway/sessions',
+      caller: STUDENT_CALLER,
+      canteenSettings: shiftedSettings,
+      body: {
+        orderId: 'ord_quote_lock_1',
+        amount: lockedAmount,
+        items: [{ itemId: 'dosa', quantity: 2 }],
+        slotId: '2026-12-18_12:10',
+        quoteToken,
+      },
+    });
+    assert.equal(sessRes.status, 201);
+    assert.equal(sessRes.json.session.amount, lockedAmount);
+  });
 });

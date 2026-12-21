@@ -163,4 +163,20 @@ test('IRL merchant payout validators check IFSC, masked bank account, GSTIN, FSS
   assert.ok(customUri.includes('pn=Real%20Campus%20Canteen'));
   assert.ok(customUri.includes('tr=ordlive99'));
   assert.ok(customUri.includes('am=145.00'));
+
+  const p2pUri = buildUpiDeepLink({
+    orderId: 'ord_live_99',
+    amount: 145,
+    merchantUpiId: 'jeevan.canteen@okicici',
+    merchantName: 'Real Campus Canteen',
+    includeTr: false,
+  });
+  assert.ok(p2pUri.includes('pa=jeevan.canteen%40okicici'));
+  assert.ok(p2pUri.includes('am=145.00'));
+  assert.ok(!p2pUri.includes('&tr='));
+
+  assert.equal(validateUpiUtr('UTR: 4351 8902-4612').valid, true);
+  assert.equal(validateUpiUtr('UTR: 4351 8902-4612').normalized, '435189024612');
+  assert.equal(validateUpiUtr('UPI Ref No. 987654321012').normalized, '987654321012');
+  assert.equal(validateUpiUtr('REF: 1234').valid, false);
 });

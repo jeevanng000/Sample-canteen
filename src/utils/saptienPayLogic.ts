@@ -262,6 +262,8 @@ export function buildUpiDeepLink(params: {
   merchantName?: string;
   note?: string;
   allowSandboxPlaceholder?: boolean;
+  /** Set false for personal/P2P VPAs so GPay/PhonePe/Paytm do not reject `tr=` merchant references. */
+  includeTr?: boolean;
 }): string {
   const allowPlaceholder = Boolean(params.allowSandboxPlaceholder);
   const candidateVpa =
@@ -276,11 +278,12 @@ export function buildUpiDeepLink(params: {
   const tr = sanitizeUpiTr(params.orderId);
   const tn = sanitizeUpiAscii(params.note || `Order ${tr}`, 48) || `Order ${tr}`;
   const am = Math.max(1, Number(params.amount || 0)).toFixed(2);
+  const includeTr = params.includeTr !== false;
 
   return (
     `upi://pay?pa=${encodeURIComponent(pa)}` +
     `&pn=${encodeURIComponent(pn)}` +
-    `&tr=${encodeURIComponent(tr)}` +
+    (includeTr ? `&tr=${encodeURIComponent(tr)}` : '') +
     `&tn=${encodeURIComponent(tn)}` +
     `&am=${encodeURIComponent(am)}` +
     `&cu=INR`
@@ -375,7 +378,14 @@ export function validateUpiUtr(rawUtr: string): {
   normalized: string;
   reason?: string;
 } {
-  const normalized = rawUtr.trim().toUpperCase().replace(/\s+/g, '');
+  const normalized = String(rawUtr || '')
+    .trim()
+    .toUpperCase()
+    .replace(
+      /^(?:UPI\s*(?:REF(?:ERENCE)?|TRANS(?:ACTION)?|TXN)(?:\s*(?:NO\.?|ID))?|UTR(?:\s*(?:NO\.?|ID))?|RRN(?:\s*NO\.?)?|TXN\s*(?:ID|NO\.?)|REF(?:\s*NO\.?)?)[:#\s.-]*/i,
+      ''
+    )
+    .replace(/[\s\-:]+/g, '');
   if (!normalized) {
     return {
       valid: false,

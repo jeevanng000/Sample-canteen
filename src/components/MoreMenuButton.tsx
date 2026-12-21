@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Laptop, Monitor, Moon, MoreVertical, Smartphone, Sun } from 'lucide-react';
 import { useCanteen } from '../services/canteenContext';
-import type { LayoutRatioMode, ThemePalette, ThemePreference } from '../utils/canteenLogic';
+import type { LayoutRatioMode, ThemePreference } from '../utils/canteenLogic';
 
 export interface MoreMenuItem {
   id: string;
@@ -53,23 +53,10 @@ export const MoreMenuButton: React.FC<MoreMenuButtonProps> = ({
   const {
     themePreference,
     setThemePreference,
-    themePalette,
-    setPreviewPalette,
-    currentUser,
-    updateOwnGender,
     layoutMode,
     setLayoutMode,
   } = useCanteen();
   const [open, setOpen] = useState(false);
-
-  const handleSelectAccent = (nextPalette: ThemePalette) => {
-    setPreviewPalette(nextPalette);
-    if (currentUser) {
-      void updateOwnGender(nextPalette === 'rose' ? 'female' : 'male').catch(() => {
-        // Keep visual preview if network save temporarily fails
-      });
-    }
-  };
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
 
@@ -191,56 +178,6 @@ export const MoreMenuButton: React.FC<MoreMenuButtonProps> = ({
                       </button>
                     );
                   })}
-                </div>
-              </div>
-
-              <div>
-                <p className="mb-1 px-1 text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  Accent
-                </p>
-                <div className="grid grid-cols-2 gap-1">
-                  <button
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={themePalette === 'mono'}
-                    onClick={() => handleSelectAccent('mono')}
-                    className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl px-2 text-[11px] font-semibold cursor-pointer ${
-                      themePalette === 'mono'
-                        ? 'mac-pill-active'
-                        : 'mac-pill-inactive text-slate-600 dark:text-slate-300'
-                    }`}
-                  >
-                    <span
-                      aria-hidden="true"
-                      className={`h-2.5 w-2.5 rounded-full ${
-                        themePalette === 'mono'
-                          ? 'bg-white dark:bg-[#09090b]'
-                          : 'bg-[#0d0d0e] dark:bg-[#f4f4f5]'
-                      }`}
-                    />
-                    <span>B&amp;W Bold</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={themePalette === 'rose'}
-                    onClick={() => handleSelectAccent('rose')}
-                    className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl px-2 text-[11px] font-semibold cursor-pointer ${
-                      themePalette === 'rose'
-                        ? 'mac-pill-active'
-                        : 'mac-pill-inactive text-slate-600 dark:text-slate-300'
-                    }`}
-                  >
-                    <span
-                      aria-hidden="true"
-                      className={`h-2.5 w-2.5 rounded-full ${
-                        themePalette === 'rose'
-                          ? 'bg-white dark:bg-[#09090b]'
-                          : 'bg-[#c93b6b] dark:bg-[#ec7fa4]'
-                      }`}
-                    />
-                    <span>Pink Accent</span>
-                  </button>
                 </div>
               </div>
 

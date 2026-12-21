@@ -362,7 +362,7 @@ export const MerchantCollectionSetupCard: React.FC = () => {
           merchantGstin: gstCheck.normalized,
           merchantFssai: fssaiCheck.normalized,
           liveUpiEnabled: liveMode,
-          requireUtrOnLiveUpi: true,
+          requireUtrOnLiveUpi: liveMode ? true : requireUtr,
           testMode: !liveMode,
         },
         payoutAccount: payoutToSave,

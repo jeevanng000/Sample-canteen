@@ -39,6 +39,7 @@ import {
   type ReconciliationRow,
   type UserRole,
 } from '../utils/canteenLogic';
+import { validateUpiId } from '../utils/saptienPayLogic';
 import {
   CounterTopUpModal,
   type CounterTopUpCustomer,
@@ -844,13 +845,13 @@ export const AdminDashboardView: React.FC = () => {
               {[
                 {
                   summary: analyticsData.genderInsights.boys,
-                  badge: 'Black & White Theme',
+                  badge: `${analyticsData.genderInsights.boys.orderCount} orders`,
                   surfaceClass: 'border-[#0d0d0e]/15 bg-[#f8f8f9] dark:border-white/15 dark:bg-[#161619]',
                   accentText: 'text-[#0d0d0e] dark:text-white',
                 },
                 {
                   summary: analyticsData.genderInsights.girls,
-                  badge: 'Pink Accent Theme',
+                  badge: `${analyticsData.genderInsights.girls.orderCount} orders`,
                   surfaceClass: 'border-[#c93b6b]/25 bg-[#f8f8f9] dark:border-[#ec7fa4]/25 dark:bg-[#161619]',
                   accentText: 'text-[#c93b6b] dark:text-[#ec7fa4]',
                 },
@@ -1462,11 +1463,26 @@ export const AdminDashboardView: React.FC = () => {
             <div className="flex flex-col justify-end">
               <button
                 type="button"
-                onClick={() =>
-                  runSettingsUpdate('Payments test mode', () =>
-                    updateSettings({ testMode: !settings.testMode })
-                  )
-                }
+                onClick={() => {
+                  const goingLive = settings.testMode;
+                  if (goingLive) {
+                    const vpaCheck = validateUpiId(settings.merchantUpiId || '', {
+                      allowPlaceholder: false,
+                    });
+                    if (!vpaCheck.valid) {
+                      setSettingsMessage(
+                        `Live mode was NOT saved: configure a real receiving UPI ID above first (${vpaCheck.reason || 'UPI ID missing'}).`
+                      );
+                      return;
+                    }
+                  }
+                  void runSettingsUpdate('Payments test mode', () =>
+                    updateSettings({
+                      testMode: !goingLive,
+                      liveUpiEnabled: goingLive,
+                    })
+                  );
+                }}
                 className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-slate-50 px-4 py-2 text-xs font-bold text-slate-900 hover:bg-slate-100 cursor-pointer"
               >
                 TEST_MODE Flag: {settings.testMode ? 'ON (Test Pay)' : 'OFF (Live SaptienPay)'}

@@ -118,6 +118,7 @@ interface CanteenContextValue {
   setThemePreference: (theme: ThemePreference) => void;
   themePalette: ThemePalette;
   setPreviewPalette: (palette: ThemePalette | null) => void;
+  setPaletteOverride: (palette: ThemePalette | null) => void;
 
   // Layout Ratio Mode (Auto, Phone 9:16, Laptop Widescreen Split)
   layoutMode: LayoutRatioMode;
@@ -298,6 +299,7 @@ const CanteenContext = createContext<CanteenContextValue | null>(null);
 
 const STORAGE_KEYS = {
   THEME: 'saptien_theme_pref_v1',
+  PALETTE_OVERRIDE: 'saptien_palette_override_v1',
   LAYOUT_MODE: 'saptien_layout_mode_v1',
   PUSH_ENABLED: 'saptien_push_enabled_v1',
   USERS_LIST: 'saptien_users_v10',
@@ -311,6 +313,7 @@ const STORAGE_KEYS = {
   WALLETS: 'saptien_wallets_v1',
   WALLET_TXNS: 'saptien_wallet_txns_v1',
   PENDING_PAID_ORDERS: 'saptien_pending_paid_orders_v1',
+  ACTIVE_GATEWAY_DRAFT: 'saptien_active_gw_draft_v1',
 };
 
 function buildInitialSampleState() {
@@ -409,6 +412,27 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   );
 
   const [previewPalette, setPreviewPalette] = useState<ThemePalette | null>(null);
+  const [paletteOverride, setPaletteOverrideState] = useState<ThemePalette | null>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.PALETTE_OVERRIDE);
+      return saved === 'mono' || saved === 'rose' ? saved : null;
+    } catch {
+      return null;
+    }
+  });
+
+  const setPaletteOverride = (palette: ThemePalette | null) => {
+    setPaletteOverrideState(palette);
+    try {
+      if (palette) {
+        localStorage.setItem(STORAGE_KEYS.PALETTE_OVERRIDE, palette);
+      } else {
+        localStorage.removeItem(STORAGE_KEYS.PALETTE_OVERRIDE);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   useEffect(() => {
     if (typeof document !== 'undefined') {
@@ -537,8 +561,9 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const themePalette: ThemePalette = useMemo(() => {
     if (previewPalette) return previewPalette;
+    if (paletteOverride) return paletteOverride;
     return resolveThemePalette(currentUser?.gender);
-  }, [previewPalette, currentUser?.gender]);
+  }, [previewPalette, paletteOverride, currentUser?.gender]);
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
@@ -713,15 +738,99 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     reject: (err: Error) => void;
   } | null>(null);
 
+  const clearActiveGatewayDraft = () => {
+    try {
+      sessionStorage.removeItem(STORAGE_KEYS.ACTIVE_GATEWAY_DRAFT);
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const readActiveGatewayDraft = (): (Omit<PendingPaidOrderSync, 'paymentId' | 'attempts'> & {
+    sessionId: string;
+  }) | null => {
+    try {
+      const raw = sessionStorage.getItem(STORAGE_KEYS.ACTIVE_GATEWAY_DRAFT);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as Partial<
+        Omit<PendingPaidOrderSync, 'paymentId' | 'attempts'> & { sessionId: string }
+      >;
+      if (!parsed || !parsed.sessionId || !parsed.orderId || !parsed.userId) return null;
+      if (Date.now() - Number(parsed.createdAtMs || 0) > 15 * 60 * 1000) {
+        clearActiveGatewayDraft();
+        return null;
+      }
+      return parsed as Omit<PendingPaidOrderSync, 'paymentId' | 'attempts'> & { sessionId: string };
+    } catch {
+      return null;
+    }
+  };
+
+  const promoteRestoredPaidSession = async (paidSession: SaptienPaySessionPublic) => {
+    const draft = readActiveGatewayDraft();
+    clearActiveGatewayDraft();
+    if (!draft || draft.orderId !== paidSession.orderId || !paidSession.paymentId) return;
+    const isLive = paidSession.isTestMode === false;
+    const recoveryRecord: PendingPaidOrderSync = {
+      orderId: draft.orderId,
+      userId: draft.userId,
+      userEmail: draft.userEmail,
+      userName: draft.userName,
+      studentStaffId: draft.studentStaffId,
+      orderType: draft.orderType,
+      tableNumber: draft.tableNumber,
+      slotId: draft.slotId,
+      slotTime: draft.slotTime,
+      dateStr: draft.dateStr,
+      items: draft.items,
+      subtotal: draft.subtotal,
+      discount: draft.discount,
+      totalAmount: paidSession.amount,
+      maxPrepTimeMinutes: draft.maxPrepTimeMinutes,
+      paymentMode: 'saptienpay',
+      paymentId: paidSession.paymentId,
+      sessionId: paidSession.sessionId,
+      ...(paidSession.upiUtr ? { upiUtr: paidSession.upiUtr } : {}),
+      ...(paidSession.instrumentLabel ? { paymentChannelLabel: paidSession.instrumentLabel } : {}),
+      ...(paidSession.merchantUpiId ? { merchantUpiId: paidSession.merchantUpiId } : {}),
+      paymentVerificationStatus: isLive || Boolean(paidSession.upiUtr) ? 'pending_utr' : 'sandbox',
+      createdAtMs: draft.createdAtMs || Date.now(),
+      attempts: 0,
+    };
+    setPendingPaidOrders((prev) => [
+      recoveryRecord,
+      ...prev.filter((r) => r.orderId !== recoveryRecord.orderId),
+    ]);
+    await authorizedFetch('/api/orders/pending-sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(recoveryRecord),
+    }).catch(() => null);
+    setCart({});
+    // Commit into shared Firestore immediately so Kitchen receives it after tab reload.
+    void retryPendingPaidOrderRef.current?.(recoveryRecord.orderId, recoveryRecord).catch(() => null);
+  };
+
+  const retryPendingPaidOrderRef = useRef<
+    ((orderId: string, overrideRecord?: PendingPaidOrderSync) => Promise<CanteenOrder | null>) | null
+  >(null);
+
   const completePendingGatewaySession = (paidSession: SaptienPaySessionPublic) => {
     setPendingGatewaySession(null);
     const resolver = gatewayCheckoutResolverRef.current;
     gatewayCheckoutResolverRef.current = null;
-    resolver?.resolve(paidSession);
+    if (resolver) {
+      clearActiveGatewayDraft();
+      resolver.resolve(paidSession);
+      return;
+    }
+    // Tab reloaded while user was in GPay/PhonePe — commit using saved session draft.
+    void promoteRestoredPaidSession(paidSession);
   };
 
   const cancelPendingGatewaySession = () => {
     setPendingGatewaySession(null);
+    clearActiveGatewayDraft();
     const resolver = gatewayCheckoutResolverRef.current;
     gatewayCheckoutResolverRef.current = null;
     resolver?.reject(
@@ -1687,6 +1796,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         console.warn('Verification email could not be sent:', err);
       });
       setPreviewPalette(null);
+      setPaletteOverride(null);
       setFirebaseProfile(profile);
       setRegisteredUsers((prev) => [
         ...prev.filter((u) => u.email !== cleanEmail),
@@ -1894,6 +2004,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       });
     }
     setPreviewPalette(null);
+    setPaletteOverride(null);
     setFirebaseProfile((prev) => (prev && prev.uid === currentUser.uid ? updated : prev));
     setCurrentUser(updated);
     setRegisteredUsers((prev) =>
@@ -2284,6 +2395,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     items?: { itemId: string; quantity: number }[];
     slotId?: string;
     quoteToken?: string;
+    recoveryDraft?: Omit<PendingPaidOrderSync, 'paymentId' | 'sessionId' | 'attempts'>;
   }): Promise<{
     paymentId: string;
     sessionId: string;
@@ -2317,9 +2429,24 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       );
     }
 
+    const sessionObj = created.session as SaptienPaySessionPublic;
+    if (params.recoveryDraft) {
+      try {
+        sessionStorage.setItem(
+          STORAGE_KEYS.ACTIVE_GATEWAY_DRAFT,
+          JSON.stringify({
+            ...params.recoveryDraft,
+            sessionId: sessionObj.sessionId,
+          })
+        );
+      } catch {
+        // ignore storage quota
+      }
+    }
+
     const paidSession = await new Promise<SaptienPaySessionPublic>((resolve, reject) => {
       gatewayCheckoutResolverRef.current = { resolve, reject };
-      setPendingGatewaySession(created.session as SaptienPaySessionPublic);
+      setPendingGatewaySession(sessionObj);
     });
 
     // Never trust client callback alone: verify HMAC signature + PAID status + exact amount with gateway server
@@ -2527,6 +2654,33 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         items: cartLineInputs,
         slotId: resolvedSlotId,
         quoteToken: serverQuoteToken,
+        recoveryDraft: !isDemoSession
+          ? {
+              orderId,
+              userId: auth.currentUser!.uid,
+              userEmail: (currentUser.email || auth.currentUser?.email || 'guest@example.com')
+                .trim()
+                .slice(0, 160),
+              userName: (currentUser.fullName || auth.currentUser?.displayName || 'Guest')
+                .trim()
+                .slice(0, 120),
+              studentStaffId: (currentUser.studentStaffId || 'VISITOR').trim().slice(0, 64),
+              orderType: orderType === 'dine_in' ? 'dine_in' : 'takeaway',
+              tableNumber: orderType === 'dine_in' ? tableNumber.trim().slice(0, 32) : '',
+              slotId: resolvedSlotId,
+              slotTime: targetSlot.timeStr,
+              dateStr,
+              items: snapshot.items,
+              subtotal: Math.round(snapshot.subtotal),
+              discount: Math.round(snapshot.discount),
+              totalAmount: Math.round(snapshot.subtotal) - Math.round(snapshot.discount),
+              maxPrepTimeMinutes: Math.max(1, Math.round(snapshot.maxPrepTimeMinutes)),
+              paymentMode: 'saptienpay',
+              ...(settledMerchantUpiId ? { merchantUpiId: settledMerchantUpiId } : {}),
+              paymentVerificationStatus: settledVerificationStatus,
+              createdAtMs: nowMs,
+            }
+          : undefined,
       });
       settledPaymentId = spAuth.paymentId;
       settledSessionId = spAuth.sessionId;
@@ -4535,6 +4689,28 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   useEffect(() => {
     if (!isFirebaseConnectedUser || !firebaseProfile?.uid) return;
     void refreshPendingPaidOrders();
+    const draft = readActiveGatewayDraft();
+    if (!draft || draft.userId !== firebaseProfile.uid || pendingGatewaySession) return;
+    let active = true;
+    void authorizedFetch(`/api/gateway/sessions/${encodeURIComponent(draft.sessionId)}`)
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
+      .then((data: { session?: SaptienPaySessionPublic }) => {
+        if (!active || !data?.session) return;
+        const sess = data.session;
+        if (sess.status === 'PENDING' && sess.expiresAtMs > Date.now()) {
+          setPendingGatewaySession(sess);
+        } else if (sess.status === 'PAID') {
+          void promoteRestoredPaidSession(sess);
+        } else {
+          clearActiveGatewayDraft();
+        }
+      })
+      .catch(() => {
+        // Keep draft only briefly on transient network errors; 15-min expiry cleans up stale entries.
+      });
+    return () => {
+      active = false;
+    };
   }, [isFirebaseConnectedUser, firebaseProfile?.uid]);
 
   const dismissPendingPaidOrder = async (orderId: string) => {
@@ -4548,8 +4724,11 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   };
 
-  const retryPendingPaidOrder = async (orderId: string): Promise<CanteenOrder | null> => {
-    const record = pendingPaidOrders.find((r) => r.orderId === orderId);
+  const retryPendingPaidOrder = async (
+    orderId: string,
+    overrideRecord?: PendingPaidOrderSync
+  ): Promise<CanteenOrder | null> => {
+    const record = overrideRecord || pendingPaidOrders.find((r) => r.orderId === orderId);
     if (!record || !isFirebaseConnectedUser || !auth.currentUser) return null;
     if (auth.currentUser.uid !== record.userId) {
       throw new Error('Only the customer who paid can auto-resubmit this order from their device.');
@@ -4698,6 +4877,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       setRetryingPaidOrderId(null);
     }
   };
+  retryPendingPaidOrderRef.current = retryPendingPaidOrder;
 
   const syncStatus: 'live' | 'error' | 'demo' | 'signed-out' = firebaseProfile
     ? syncError
@@ -4720,6 +4900,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setThemePreference,
         themePalette,
         setPreviewPalette,
+        setPaletteOverride,
         layoutMode,
         effectiveLayout,
         setLayoutMode,

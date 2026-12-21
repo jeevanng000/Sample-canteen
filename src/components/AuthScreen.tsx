@@ -30,7 +30,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
     clearAuthError,
     themePreference,
     setThemePreference,
-    themePalette,
     setPreviewPalette,
   } = useCanteen();
 
@@ -135,54 +134,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
         <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-2 px-4 sm:px-6 lg:px-8">
           <SaptienLogo variant="header" subtitle="Sapthagiri NPS University Canteen" />
           <div className="flex items-center gap-1.5 sm:gap-2">
-            <div
-              role="group"
-              aria-label="Accent style"
-              className="mac-pill-inactive inline-flex items-center p-0.5"
-            >
-              <button
-                type="button"
-                aria-pressed={themePalette === 'mono'}
-                title="Black & White Bold"
-                onClick={() => handleSelectGender('male')}
-                className={`inline-flex min-h-[28px] items-center gap-1 px-2 py-1 font-mono text-[10px] font-semibold uppercase tracking-[0.06em] transition cursor-pointer whitespace-nowrap ${
-                  themePalette === 'mono'
-                    ? 'mac-pill-active'
-                    : 'text-slate-600 hover:text-slate-900 dark:text-[#92929c] dark:hover:text-white'
-                }`}
-              >
-                <span
-                  aria-hidden="true"
-                  className={`h-2 w-2 rounded-[1px] ${
-                    themePalette === 'mono'
-                      ? 'bg-white dark:bg-[#09090b]'
-                      : 'bg-[#0d0d0e] dark:bg-[#f4f4f5]'
-                  }`}
-                />
-                <span className="hidden sm:inline">B&amp;W</span>
-              </button>
-              <button
-                type="button"
-                aria-pressed={themePalette === 'rose'}
-                title="Pink Accent"
-                onClick={() => handleSelectGender('female')}
-                className={`inline-flex min-h-[28px] items-center gap-1 px-2 py-1 font-mono text-[10px] font-semibold uppercase tracking-[0.06em] transition cursor-pointer whitespace-nowrap ${
-                  themePalette === 'rose'
-                    ? 'mac-pill-active'
-                    : 'text-slate-600 hover:text-slate-900 dark:text-[#92929c] dark:hover:text-white'
-                }`}
-              >
-                <span
-                  aria-hidden="true"
-                  className={`h-2 w-2 rounded-full ${
-                    themePalette === 'rose'
-                      ? 'bg-white dark:bg-[#09090b]'
-                      : 'bg-[#c93b6b] dark:bg-[#ec7fa4]'
-                  }`}
-                />
-                <span className="hidden sm:inline">Pink</span>
-              </button>
-            </div>
             <div
               role="group"
               aria-label="Theme mode"
@@ -423,11 +374,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
 
                     <div>
                       <span className="block font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-[#52525b] dark:text-[#a1a1aa]">
-                        Gender &amp; Theme
+                        Gender
                       </span>
                       <div
                         role="radiogroup"
-                        aria-label="Select gender and matching theme"
+                        aria-label="Select gender"
                         className="mt-1.5 grid grid-cols-3 gap-2"
                       >
                         <button
@@ -436,16 +387,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
                           aria-checked={gender === 'male'}
                           data-testid="signup-gender-male"
                           onClick={() => handleSelectGender('male')}
-                          className={`flex min-h-[54px] flex-col items-start justify-center rounded-[6px] border px-3 py-2 text-left transition cursor-pointer ${
+                          className={`flex min-h-[44px] items-center justify-center rounded-[6px] border px-3 py-2 text-center transition cursor-pointer ${
                             gender === 'male'
-                              ? 'border-[#0d0d0e] bg-[#0d0d0e] text-white dark:border-[#f4f4f5] dark:bg-[#f4f4f5] dark:text-[#09090b]'
+                              ? 'mac-pill-active'
                               : 'border-[#0d0d0e]/16 bg-white text-[#0d0d0e] hover:border-[#0d0d0e]/40 dark:border-white/16 dark:bg-[#141417] dark:text-[#f4f4f5]'
                           }`}
                         >
                           <span className="font-display text-xs font-bold leading-none">Boy</span>
-                          <span className="mt-1 font-mono text-[9px] uppercase tracking-[0.06em] opacity-75">
-                            B&amp;W Bold
-                          </span>
                         </button>
 
                         <button
@@ -454,26 +402,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
                           aria-checked={gender === 'female'}
                           data-testid="signup-gender-female"
                           onClick={() => handleSelectGender('female')}
-                          className={`flex min-h-[54px] flex-col items-start justify-center rounded-[6px] border px-3 py-2 text-left transition cursor-pointer ${
+                          className={`flex min-h-[44px] items-center justify-center rounded-[6px] border px-3 py-2 text-center transition cursor-pointer ${
                             gender === 'female'
-                              ? 'border-[#c93b6b] bg-[#c93b6b] text-white dark:border-[#ec7fa4] dark:bg-[#ec7fa4] dark:text-[#09090b]'
-                              : 'border-[#0d0d0e]/16 bg-white text-[#0d0d0e] hover:border-[#c93b6b] dark:border-white/16 dark:bg-[#141417] dark:text-[#f4f4f5] dark:hover:border-[#ec7fa4]'
+                              ? 'mac-pill-active'
+                              : 'border-[#0d0d0e]/16 bg-white text-[#0d0d0e] hover:border-[#0d0d0e]/40 dark:border-white/16 dark:bg-[#141417] dark:text-[#f4f4f5]'
                           }`}
                         >
-                          <span className="inline-flex items-center gap-1.5 font-display text-xs font-bold leading-none">
-                            <span>Girl</span>
-                            <span
-                              aria-hidden="true"
-                              className={`h-1.5 w-1.5 rounded-full ${
-                                gender === 'female'
-                                  ? 'bg-white dark:bg-[#09090b]'
-                                  : 'bg-[#c93b6b] dark:bg-[#ec7fa4]'
-                              }`}
-                            />
-                          </span>
-                          <span className="mt-1 font-mono text-[9px] uppercase tracking-[0.06em] opacity-75">
-                            Pink Accent
-                          </span>
+                          <span className="font-display text-xs font-bold leading-none">Girl</span>
                         </button>
 
                         <button
@@ -482,16 +417,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
                           aria-checked={gender === 'unspecified'}
                           data-testid="signup-gender-skip"
                           onClick={() => handleSelectGender('unspecified')}
-                          className={`flex min-h-[54px] flex-col items-start justify-center rounded-[6px] border px-3 py-2 text-left transition cursor-pointer ${
+                          className={`flex min-h-[44px] items-center justify-center rounded-[6px] border px-3 py-2 text-center transition cursor-pointer ${
                             gender === 'unspecified'
                               ? 'mac-pill-active'
                               : 'border-[#0d0d0e]/16 bg-white text-[#52525b] hover:border-[#0d0d0e]/35 dark:border-white/16 dark:bg-[#141417] dark:text-[#a1a1aa]'
                           }`}
                         >
                           <span className="font-display text-xs font-bold leading-none">Skip</span>
-                          <span className="mt-1 font-mono text-[9px] uppercase tracking-[0.06em] opacity-75">
-                            Classic
-                          </span>
                         </button>
                       </div>
                     </div>

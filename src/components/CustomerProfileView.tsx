@@ -17,7 +17,6 @@ import {
   buildWalletTxnLabel,
   formatTime12Hour,
   normalizeUserGender,
-  resolveThemePalette,
   type CanteenOrder,
   type UserGender,
 } from '../utils/canteenLogic';
@@ -47,7 +46,8 @@ export const CustomerProfileView: React.FC<CustomerProfileViewProps> = ({
     walletTxns,
     walletLoading,
     walletError,
-    setPreviewPalette,
+    themePalette,
+    setPaletteOverride,
   } = useCanteen();
 
   const [fullName, setFullName] = useState(currentUser?.fullName || '');
@@ -77,23 +77,11 @@ export const CustomerProfileView: React.FC<CustomerProfileViewProps> = ({
     setGender(normalizeUserGender(currentUser?.gender));
   }, [currentUser?.gender]);
 
-  useEffect(() => {
-    return () => {
-      setPreviewPalette(null);
-    };
-  }, [setPreviewPalette]);
-
   if (!currentUser) return null;
-
-  const handleSelectProfileGender = (next: UserGender) => {
-    setGender(next);
-    setPreviewPalette(resolveThemePalette(next));
-  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     await updateOwnProfile(fullName, studentStaffId, gender);
-    setPreviewPalette(null);
     setSavedNotice(true);
     setTimeout(() => setSavedNotice(false), 2500);
   };
@@ -238,45 +226,58 @@ export const CustomerProfileView: React.FC<CustomerProfileViewProps> = ({
 
           <div>
             <span className="block text-xs font-semibold text-slate-700">
-              Personal Theme &amp; Gender
+              Color
             </span>
-            <p className="mt-0.5 text-[11px] text-slate-500">
-              Boy uses bold Black &amp; White · Girl uses the same sleek look with Pink detailing
-            </p>
-            <div className="mt-2 grid grid-cols-3 gap-2">
+            <div
+              role="radiogroup"
+              aria-label="Color theme"
+              className="mt-2 flex items-center gap-3"
+            >
               <button
                 type="button"
-                aria-pressed={gender === 'male'}
-                onClick={() => handleSelectProfileGender('male')}
-                className={`min-h-[44px] rounded-[6px] border px-3 py-2 text-xs font-bold transition cursor-pointer ${
-                  gender === 'male'
-                    ? 'border-[#0d0d0e] bg-[#0d0d0e] text-white dark:border-[#f4f4f5] dark:bg-[#f4f4f5] dark:text-[#09090b]'
-                    : 'mac-pill-inactive'
+                role="radio"
+                aria-checked={themePalette === 'mono'}
+                aria-label="Black and White"
+                data-testid="profile-palette-bw"
+                onClick={() => setPaletteOverride('mono')}
+                className={`group flex min-h-[56px] min-w-[92px] flex-col items-center justify-center gap-1.5 rounded-xl border px-4 py-2.5 transition cursor-pointer ${
+                  themePalette === 'mono'
+                    ? 'border-[#0d0d0e] ring-2 ring-[#0d0d0e]/25 dark:border-white dark:ring-white/30 bg-white dark:bg-[#141417]'
+                    : 'border-slate-300 dark:border-white/15 bg-white/60 dark:bg-[#141417] hover:border-[#0d0d0e]/50 dark:hover:border-white/40'
                 }`}
               >
-                Boy · B&amp;W
+                <span
+                  aria-hidden="true"
+                  className="flex h-6 w-10 overflow-hidden rounded-md border border-black/20 dark:border-white/25"
+                >
+                  <span className="h-full w-1/2 bg-[#0d0d0e]" />
+                  <span className="h-full w-1/2 bg-white" />
+                </span>
+                <span className="text-[11px] font-bold text-slate-800 dark:text-slate-100">
+                  B&amp;W
+                </span>
               </button>
+
               <button
                 type="button"
-                aria-pressed={gender === 'female'}
-                onClick={() => handleSelectProfileGender('female')}
-                className={`min-h-[44px] rounded-[6px] border px-3 py-2 text-xs font-bold transition cursor-pointer ${
-                  gender === 'female'
-                    ? 'border-[#c93b6b] bg-[#c93b6b] text-white dark:border-[#ec7fa4] dark:bg-[#ec7fa4] dark:text-[#09090b]'
-                    : 'border-[#0d0d0e]/16 bg-white text-[#0d0d0e] hover:border-[#c93b6b] dark:border-white/16 dark:bg-[#141417] dark:text-[#f4f4f5] dark:hover:border-[#ec7fa4]'
+                role="radio"
+                aria-checked={themePalette === 'rose'}
+                aria-label="Pink"
+                data-testid="profile-palette-pink"
+                onClick={() => setPaletteOverride('rose')}
+                className={`group flex min-h-[56px] min-w-[92px] flex-col items-center justify-center gap-1.5 rounded-xl border px-4 py-2.5 transition cursor-pointer ${
+                  themePalette === 'rose'
+                    ? 'border-[#c93b6b] ring-2 ring-[#c93b6b]/30 dark:border-[#ec7fa4] dark:ring-[#ec7fa4]/35 bg-white dark:bg-[#141417]'
+                    : 'border-slate-300 dark:border-white/15 bg-white/60 dark:bg-[#141417] hover:border-[#c93b6b]/60 dark:hover:border-[#ec7fa4]/50'
                 }`}
               >
-                Girl · Pink Detail
-              </button>
-              <button
-                type="button"
-                aria-pressed={gender === 'unspecified'}
-                onClick={() => handleSelectProfileGender('unspecified')}
-                className={`min-h-[44px] rounded-[6px] border px-3 py-2 text-xs font-bold transition cursor-pointer ${
-                  gender === 'unspecified' ? 'mac-pill-active' : 'mac-pill-inactive'
-                }`}
-              >
-                Classic
+                <span
+                  aria-hidden="true"
+                  className="h-6 w-10 rounded-md border border-[#c93b6b]/30 bg-[#c93b6b] dark:bg-[#ec7fa4]"
+                />
+                <span className="text-[11px] font-bold text-slate-800 dark:text-slate-100">
+                  Pink
+                </span>
               </button>
             </div>
           </div>

@@ -381,7 +381,12 @@ async function fetchFirestoreDocAsCaller(
     const resp = await fetch(docUrl, {
       headers: { Authorization: `Bearer ${rawIdToken}` },
     });
-    if (!resp.ok) return null;
+    if (!resp.ok) {
+      console.warn(
+        `[Saptien] Firestore REST GET ${docPath} returned HTTP ${resp.status} (db=${firestoreDatabaseId}).`
+      );
+      return null;
+    }
     const raw = (await resp.json().catch(() => ({}))) as {
       fields?: Record<string, Record<string, unknown>>;
     };
@@ -391,7 +396,8 @@ async function fetchFirestoreDocAsCaller(
       out[k] = decodeFirestoreValue(v);
     }
     return out;
-  } catch {
+  } catch (err) {
+    console.warn(`[Saptien] Firestore REST GET ${docPath} failed:`, err instanceof Error ? err.message : err);
     return null;
   }
 }
@@ -1421,7 +1427,10 @@ export async function handleCanteenApiRequest(
       const body = await readJsonBody(req);
       const settingsDoc = await resolveServerCanteenSettings(caller, options);
       if (!settingsDoc) {
-        sendJson(res, 503, { error: 'Could not verify live canteen settings from Firestore.' });
+        sendJson(res, 503, {
+          error:
+            'Could not read live canteen settings from the database. If this is a new setup, ask the Admin to save Settings once, then retry.',
+        });
         return true;
       }
       const rawItems = Array.isArray(body.items) ? body.items : [];
@@ -2301,7 +2310,8 @@ export async function handleCanteenApiRequest(
         // Firestore settings/global could not be read — a sp_pay_test_* session
         // would be rejected by live Firestore rules AFTER the student paid.
         sendJson(res, 503, {
-          error: 'Could not verify live canteen payment mode. No payment was started — please retry.',
+          error:
+            'Could not verify live canteen payment mode from the database. No payment was started — please retry or ask the Admin to save Settings once.',
         });
         return true;
       } else if (isLocalDemoModeEnabled() || !isProductionEnv()) {
@@ -2351,8 +2361,10 @@ export async function handleCanteenApiRequest(
         amount = quoteCheck.payload.totalAmount;
       }
 
-      // If cart items are supplied and settings are available, recompute authoritative amount on the server
-      if (hasItemsArray && liveSettings) {
+      // If cart items are supplied without a signed quoteToken, recompute authoritative amount on the server.
+      // When a valid quoteToken was already verified above, keep its locked price so a quiet-slot shift
+      // between quote and session creation cannot cause a 409 amount mismatch after the student pays.
+      if (hasItemsArray && liveSettings && !quoteToken) {
         const quote = await computeServerOrderQuote({
           rawItems: body.items as unknown[],
           slotId,

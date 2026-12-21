@@ -486,7 +486,7 @@ html.dark .mac-slot-active {
   }
   100% {
     opacity: 1;
-    transform: translate3d(0, 0, 0);
+    transform: none;
   }
 }
 
@@ -497,7 +497,7 @@ html.dark .mac-slot-active {
   }
   100% {
     opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
+    transform: none;
   }
 }
 
@@ -548,11 +548,11 @@ html.dark .mac-slot-active {
 }
 
 .animate-view-enter {
-  animation: macViewEnter 190ms var(--ease-smooth) both;
+  animation: macViewEnter 190ms var(--ease-smooth) backwards;
 }
 
 .animate-drawer-up {
-  animation: macSheetSpring 210ms var(--ease-smooth) both;
+  animation: macSheetSpring 210ms var(--ease-smooth) backwards;
 }
 
 @keyframes paymentTermsPopupIn {

@@ -1,4 +1,5 @@
 import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   Bell,
@@ -1065,6 +1066,17 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
                 )}
               </div>
 
+              {!settings.testMode &&
+                effectiveChannel === 'saptienpay' &&
+                !validateUpiId(settings.merchantUpiId || '', { allowPlaceholder: false }).valid && (
+                  <p
+                    role="alert"
+                    className="mt-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-950 dark:border-amber-500/40 dark:bg-amber-950/40 dark:text-amber-200"
+                  >
+                    Live UPI isn&apos;t set up yet. Ask the Canteen Admin to save a real receiving UPI ID in Admin → Settings before paying via UPI.
+                  </p>
+                )}
+
               {!walletCheck.canPay && (
                 <p
                   data-testid="wallet-insufficient-msg"
@@ -1316,107 +1328,114 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
           {renderMenuSearchAndCategories()}
           <div data-testid="phone-menu-list">{renderMenuCardsGrid()}</div>
 
-          {/* Floating Side Cart Bubble — Phone Ratio (hidden when empty) */}
-          {totalCartItems > 0 && (
-            <div
-              className={`pointer-events-none fixed bottom-16 z-40 flex items-center gap-2 px-3 ${
-                layoutMode === 'phone'
-                  ? 'left-1/2 w-full max-w-[430px] -translate-x-1/2 justify-start'
-                  : 'left-0'
-              }`}
-            >
-              <aside
-                aria-label="Floating Side Cart Bubble"
-                className="pointer-events-auto flex items-center gap-2"
-              >
-                <button
-                  type="button"
-                  onClick={() => setIsCartDrawerOpen(true)}
-                  aria-label={`Open Cart Bubble: ${totalCartItems} items, ₹${cartSummary.totalAmount}`}
-                  className="side-cart-bubble group relative flex items-center gap-2.5 rounded-full px-4 py-2.5 text-left cursor-pointer"
-                >
-                  <span className="bg-canteen-accent flex h-6 min-w-[24px] items-center justify-center rounded-[4px] px-1.5 font-mono text-xs font-bold tabular-nums">
-                    {totalCartItems}
-                  </span>
-
-                  <ShoppingBag className="h-5 w-5 shrink-0 stroke-[2.2]" />
-                  <div className="leading-tight">
-                    <span className="block font-display text-xs font-extrabold tracking-tight">
-                      ₹{cartSummary.totalAmount}
-                    </span>
-                    <span className="block text-[10px] font-bold text-emerald-800 dark:text-emerald-100">
-                      View Cart &rarr;
-                    </span>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={!settings.isOpen || orderRateLimit.isLimitReached || placingOrder}
-                  onClick={() => void executeOrderPlacement()}
-                  className="mac-pill-active flex min-h-[42px] items-center justify-center gap-1 rounded-full px-4 py-2 text-xs font-extrabold shadow-lg disabled:opacity-50 cursor-pointer"
-                >
-                  <span>
-                    {placingOrder
-                      ? 'Paying...'
-                      : paymentChannel === 'wallet'
-                        ? `Wallet · ₹${cartSummary.totalAmount}`
-                        : !settings.testMode || paymentChannel === 'saptienpay'
-                          ? `Pay · ₹${cartSummary.totalAmount}`
-                          : `Pay (test) · ₹${cartSummary.totalAmount}`}
-                  </span>
-                </button>
-              </aside>
-            </div>
-          )}
-
-          {/* Slide-Over Cart Drawer (Phone Ratio) */}
-          {isCartDrawerOpen && (
-            <div
-              className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60"
-              role="dialog"
-              aria-modal="true"
-              aria-label="Your Food Cart Drawer"
-              onClick={() => setIsCartDrawerOpen(false)}
-            >
+          {/* Floating Side Cart Bubble — Phone Ratio (portaled to body so it always floats cleanly) */}
+          {totalCartItems > 0 &&
+            typeof document !== 'undefined' &&
+            createPortal(
               <div
-                className="ios-glass-drawer animate-drawer-up flex max-h-[88vh] w-full max-w-[430px] flex-col overflow-hidden rounded-t-3xl"
-                onClick={(e) => e.stopPropagation()}
+                data-testid="floating-cart-bubble-bar"
+                className={`pointer-events-none fixed bottom-[calc(4.15rem+env(safe-area-inset-bottom,0px))] z-40 flex items-center gap-2 px-3 ${
+                  layoutMode === 'phone'
+                    ? 'left-1/2 w-full max-w-[430px] -translate-x-1/2 justify-between'
+                    : 'left-0 right-0 justify-between'
+                }`}
               >
-                <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
-                  <div className="flex items-center gap-2.5">
-                    <ShoppingBag className="h-5 w-5 text-emerald-600" />
-                    <h2 className="font-display text-lg font-bold text-slate-900">
-                      Your Food Cart ({totalCartItems})
-                    </h2>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {totalCartItems > 0 && (
+                <aside
+                  aria-label="Floating Side Cart Bubble"
+                  className="pointer-events-auto flex w-full items-center justify-between gap-2"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setIsCartDrawerOpen(true)}
+                    aria-label={`Open Cart Bubble: ${totalCartItems} items, ₹${cartSummary.totalAmount}`}
+                    className="side-cart-bubble group relative flex flex-1 items-center gap-2.5 rounded-full px-4 py-2.5 text-left cursor-pointer"
+                  >
+                    <span className="bg-canteen-accent flex h-6 min-w-[24px] items-center justify-center rounded-[4px] px-1.5 font-mono text-xs font-bold tabular-nums">
+                      {totalCartItems}
+                    </span>
+
+                    <ShoppingBag className="h-5 w-5 shrink-0 stroke-[2.2]" />
+                    <div className="leading-tight">
+                      <span className="block font-display text-xs font-extrabold tracking-tight">
+                        ₹{cartSummary.totalAmount}
+                      </span>
+                      <span className="block text-[10px] font-bold opacity-80">
+                        View Cart &rarr;
+                      </span>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={!settings.isOpen || orderRateLimit.isLimitReached || placingOrder}
+                    onClick={() => void executeOrderPlacement()}
+                    className="mac-pill-active flex min-h-[46px] shrink-0 items-center justify-center gap-1 rounded-full px-5 py-2.5 text-xs font-extrabold shadow-xl disabled:opacity-50 cursor-pointer"
+                  >
+                    <span>
+                      {placingOrder
+                        ? 'Paying...'
+                        : paymentChannel === 'wallet'
+                          ? `Wallet · ₹${cartSummary.totalAmount}`
+                          : !settings.testMode || paymentChannel === 'saptienpay'
+                            ? `Pay · ₹${cartSummary.totalAmount}`
+                            : `Pay (test) · ₹${cartSummary.totalAmount}`}
+                    </span>
+                  </button>
+                </aside>
+              </div>,
+              document.body
+            )}
+
+          {/* Slide-Over Cart Drawer (Phone Ratio — portaled to body) */}
+          {isCartDrawerOpen &&
+            typeof document !== 'undefined' &&
+            createPortal(
+              <div
+                className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60"
+                role="dialog"
+                aria-modal="true"
+                aria-label="Your Food Cart Drawer"
+                onClick={() => setIsCartDrawerOpen(false)}
+              >
+                <div
+                  className="ios-glass-drawer animate-drawer-up flex max-h-[88dvh] w-full max-w-[430px] flex-col overflow-hidden rounded-t-3xl"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
+                    <div className="flex items-center gap-2.5">
+                      <ShoppingBag className="text-canteen-accent h-5 w-5" />
+                      <h2 className="font-display text-lg font-bold text-slate-900">
+                        Your Food Cart ({totalCartItems})
+                      </h2>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {totalCartItems > 0 && (
+                        <button
+                          type="button"
+                          onClick={clearCart}
+                          className="rounded-lg px-2 py-1 text-xs font-bold text-red-600 hover:bg-red-50 cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={clearCart}
-                        className="rounded-lg px-2 py-1 text-xs font-bold text-red-600 hover:bg-red-50 cursor-pointer"
+                        onClick={() => setIsCartDrawerOpen(false)}
+                        aria-label="Close cart drawer"
+                        className="flex h-9 w-9 items-center justify-center rounded-full bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
                       >
-                        Clear
+                        <X className="h-5 w-5" />
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setIsCartDrawerOpen(false)}
-                      aria-label="Close cart drawer"
-                      className="flex h-9 w-9 items-center justify-center rounded-full bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
-                    >
-                      <X className="h-5 w-5" />
-                    </button>
+                    </div>
                   </div>
+
+                  <div className="flex-1 overflow-y-auto p-5">{renderCartBody()}</div>
+
+                  {renderCartSubmitFooter()}
                 </div>
-
-                <div className="flex-1 overflow-y-auto p-5">{renderCartBody()}</div>
-
-                {renderCartSubmitFooter()}
-              </div>
-            </div>
-          )}
+              </div>,
+              document.body
+            )}
         </>
       ) : (
         /* Widescreen Laptop Ratio: Persistent 8-col Menu + 4-col Sticky Inline Cart */
