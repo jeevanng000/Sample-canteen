@@ -7,7 +7,7 @@
     --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
 
-    /* Architectural Editorial Monochrome + Signature Cherry-Rose Accent */
+    /* Architectural Editorial Monochrome (Default / Boy = Pure B&W) */
     --canteen-canvas: #f8f8f9;
     --canteen-surface: #ffffff;
     --canteen-surface-subtle: #f2f2f4;
@@ -17,8 +17,10 @@
 
     --canteen-primary: #0d0d0e;
     --canteen-primary-hover: #242427;
-    --canteen-accent: #9e1f3a;
-    --canteen-accent-soft: #f9edf0;
+    --canteen-accent: #0d0d0e;
+    --canteen-accent-ink: #0d0d0e;
+    --canteen-accent-soft: #f2f2f4;
+    --canteen-accent-contrast: #ffffff;
 
     --ease-smooth: cubic-bezier(0.22, 1, 0.36, 1);
     color-scheme: light;
@@ -34,8 +36,10 @@
 
     --canteen-primary: #f4f4f5;
     --canteen-primary-hover: #e4e4e7;
-    --canteen-accent: #d9627a;
-    --canteen-accent-soft: rgba(217, 98, 122, 0.14);
+    --canteen-accent: #f4f4f5;
+    --canteen-accent-ink: #f4f4f5;
+    --canteen-accent-soft: rgba(255, 255, 255, 0.08);
+    --canteen-accent-contrast: #09090b;
 
     color-scheme: dark;
   }
@@ -128,22 +132,22 @@ html.dark .hover\:bg-white\/70:hover {
   color: #0d0d0e;
 }
 
-html.dark .text-slate-950:not(.thermal-paper-bill):not(.thermal-paper-bill *):not(.bg-amber-400):not(.bg-amber-400 *):not(.bg-amber-500):not(.bg-amber-500 *) {
+html.dark .text-slate-950:not(.thermal-paper-bill):not(.thermal-paper-bill *):not(.bg-amber-400):not(.bg-amber-400 *):not(.bg-amber-500):not(.bg-amber-500 *):not(.mac-pill-active):not(.mac-pill-active *) {
   color: #fafafa !important;
 }
 
-html.dark .text-slate-900:not(.thermal-paper-bill):not(.thermal-paper-bill *):not(.bg-amber-400 *):not(.bg-amber-500 *) {
+html.dark .text-slate-900:not(.thermal-paper-bill):not(.thermal-paper-bill *):not(.bg-amber-400 *):not(.bg-amber-500 *):not(.mac-pill-active):not(.mac-pill-active *) {
   color: #f4f4f5 !important;
 }
 
-html.dark .text-slate-800:not(.thermal-paper-bill *),
-html.dark .text-slate-700:not(.thermal-paper-bill *) {
+html.dark .text-slate-800:not(.thermal-paper-bill *):not(.mac-pill-active):not(.mac-pill-active *),
+html.dark .text-slate-700:not(.thermal-paper-bill *):not(.mac-pill-active):not(.mac-pill-active *) {
   color: #d4d4d8 !important;
 }
 
-html.dark .text-slate-600:not(.thermal-paper-bill *),
-html.dark .text-slate-500:not(.thermal-paper-bill *),
-html.dark .text-slate-400:not(.thermal-paper-bill *) {
+html.dark .text-slate-600:not(.thermal-paper-bill *):not(.mac-pill-active):not(.mac-pill-active *),
+html.dark .text-slate-500:not(.thermal-paper-bill *):not(.mac-pill-active):not(.mac-pill-active *),
+html.dark .text-slate-400:not(.thermal-paper-bill *):not(.mac-pill-active):not(.mac-pill-active *) {
   color: #92929c !important;
 }
 
@@ -210,7 +214,7 @@ html.dark textarea:focus {
   box-shadow: 0 0 0 1px #f4f4f5 !important;
 }
 
-/* Restrained Semantic Tints (monochrome-first, minimal pop) */
+/* Restrained Semantic Amber Warning Tints in Dark Mode (no accidental pink/maroon cast) */
 html.dark .bg-amber-100,
 html.dark .bg-amber-100\/90,
 html.dark .bg-amber-100\/80,
@@ -221,22 +225,22 @@ html.dark .bg-amber-50\/70,
 html.dark .bg-amber-50\/60,
 html.dark .bg-amber-50\/50,
 html.dark .bg-amber-50\/40 {
-  background-color: rgba(158, 31, 58, 0.18) !important;
-  color: #f5cdd5 !important;
+  background-color: rgba(245, 158, 11, 0.12) !important;
+  color: #fde68a !important;
 }
 
 html.dark .border-amber-200,
 html.dark .border-amber-300,
 html.dark .border-amber-300\/80,
 html.dark .border-amber-300\/70 {
-  border-color: rgba(217, 98, 122, 0.34) !important;
+  border-color: rgba(245, 158, 11, 0.34) !important;
 }
 
 html.dark .text-amber-950:not(.thermal-paper-bill *),
 html.dark .text-amber-900:not(.thermal-paper-bill *),
 html.dark .text-amber-800:not(.thermal-paper-bill *),
 html.dark .text-amber-700:not(.thermal-paper-bill *) {
-  color: #f2b4c2 !important;
+  color: #fcd34d !important;
 }
 
 html.dark .bg-emerald-100,
@@ -338,15 +342,33 @@ html.dark .dietary-badge-protein {
 }
 
 .dietary-badge-spicy {
-  background-color: #f9edf0;
-  color: #8c1b34;
-  border: 1px solid rgba(158, 31, 58, 0.22);
+  background-color: #f4f4f5;
+  color: #18181b;
+  border: 1px solid rgba(13, 13, 14, 0.18);
 }
 
 html.dark .dietary-badge-spicy {
-  background-color: rgba(217, 98, 122, 0.14) !important;
-  color: #f5b9c5 !important;
-  border-color: rgba(217, 98, 122, 0.28) !important;
+  background-color: rgba(255, 255, 255, 0.08) !important;
+  color: #f4f4f5 !important;
+  border-color: rgba(255, 255, 255, 0.2) !important;
+}
+
+/* Shared Theme Accent Utilities (Pure B&W in Boy/Classic, Pink Detail in Girl) */
+.text-canteen-accent {
+  color: var(--canteen-accent-ink);
+}
+
+.bg-canteen-accent {
+  background-color: var(--canteen-accent);
+  color: var(--canteen-accent-contrast);
+}
+
+.bg-canteen-accent-soft {
+  background-color: var(--canteen-accent-soft);
+}
+
+.border-canteen-accent {
+  border-color: var(--canteen-accent);
 }
 
 /* Signature Active Control — Sleek Obsidian Black (Stark White in Dark Mode) */
@@ -368,15 +390,18 @@ html.dark .dietary-badge-spicy {
   border-color: #222226 !important;
 }
 
-html.dark .mac-pill-active {
+html.dark .mac-pill-active,
+html.dark button.mac-pill-active {
   background: #f4f4f5 !important;
   color: #09090b !important;
   border: 1px solid #f4f4f5 !important;
   box-shadow: none !important;
 }
 
-html.dark .mac-pill-active * {
+html.dark .mac-pill-active *,
+html.dark button.mac-pill-active :is(span, svg, strong, p) {
   color: #09090b !important;
+  stroke: currentColor;
 }
 
 html.dark .mac-pill-active:hover:not(:disabled) {
@@ -421,8 +446,8 @@ html.dark .mac-pill-inactive:hover {
 }
 
 .swiggy-add-btn:hover {
-  background: #9e1f3a !important;
-  border-color: #9e1f3a !important;
+  background: var(--canteen-primary-hover) !important;
+  border-color: var(--canteen-primary-hover) !important;
 }
 
 html.dark .swiggy-add-btn {
@@ -433,23 +458,23 @@ html.dark .swiggy-add-btn {
 }
 
 html.dark .swiggy-add-btn:hover {
-  background: #d9627a !important;
-  color: #ffffff !important;
-  border-color: #d9627a !important;
+  background: var(--canteen-primary-hover) !important;
+  color: #09090b !important;
+  border-color: var(--canteen-primary-hover) !important;
 }
 
 /* Crisp Selected Pickup Slot Card */
 .mac-slot-active {
-  background: #f9edf0 !important;
-  color: #7a172e !important;
-  border: 1.5px solid #9e1f3a !important;
+  background: var(--canteen-accent-soft) !important;
+  color: var(--canteen-accent-ink) !important;
+  border: 1.5px solid var(--canteen-accent) !important;
   box-shadow: none !important;
 }
 
 html.dark .mac-slot-active {
-  background: rgba(217, 98, 122, 0.14) !important;
-  color: #fbcfe8 !important;
-  border: 1.5px solid #d9627a !important;
+  background: var(--canteen-accent-soft) !important;
+  color: var(--canteen-accent-ink) !important;
+  border: 1.5px solid var(--canteen-accent) !important;
   box-shadow: none !important;
 }
 
@@ -658,8 +683,8 @@ html.dark .ios-bottom-tabbar {
 }
 
 .side-cart-bubble:hover {
-  background: #9e1f3a !important;
-  border-color: #9e1f3a !important;
+  background: #222226 !important;
+  border-color: #222226 !important;
 }
 
 .side-cart-bubble * {
@@ -809,12 +834,12 @@ button:not(:disabled):active {
 }
 
 input[type="range"] {
-  accent-color: #9e1f3a;
+  accent-color: var(--canteen-accent);
   cursor: pointer;
 }
 
 html.dark input[type="range"] {
-  accent-color: #d9627a;
+  accent-color: var(--canteen-accent);
 }
 
 button:focus-visible,
@@ -822,7 +847,7 @@ a:focus-visible,
 input:focus-visible,
 select:focus-visible,
 textarea:focus-visible {
-  outline: 2px solid #9e1f3a;
+  outline: 2px solid var(--canteen-accent);
   outline-offset: 2px;
 }
 
@@ -831,7 +856,7 @@ html.dark a:focus-visible,
 html.dark input:focus-visible,
 html.dark select:focus-visible,
 html.dark textarea:focus-visible {
-  outline-color: #d9627a;
+  outline-color: var(--canteen-accent);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -891,6 +916,237 @@ html.dark .thermal-paper-bill .bg-amber-50\/70 {
 html.dark .thermal-paper-bill .bg-emerald-50 {
   background-color: #ecfdf5 !important;
   color: #022c22 !important;
+}
+
+/* =====================================================================
+ * ROSE ACCENT DUAL THEME (html[data-theme-palette="rose"])
+ * Same bold, sleek monochrome canvas, surfaces, borders, and typography
+ * as the classic theme — ONLY signature detailing and interactive accents
+ * use crisp rose-pink (#c93b6b light / #ec7fa4 dark).
+ * ===================================================================== */
+html[data-theme-palette="rose"] {
+  --canteen-canvas: #f8f8f9;
+  --canteen-surface: #ffffff;
+  --canteen-surface-subtle: #f2f2f4;
+  --canteen-ink: #0d0d0e;
+  --canteen-ink-muted: #66666e;
+  --canteen-border: rgba(13, 13, 14, 0.11);
+  --canteen-primary: #0d0d0e;
+  --canteen-primary-hover: #242427;
+  --canteen-accent: #c93b6b;
+  --canteen-accent-ink: #b52d5c;
+  --canteen-accent-soft: rgba(201, 59, 107, 0.08);
+  --canteen-accent-contrast: #ffffff;
+}
+
+html.dark[data-theme-palette="rose"] {
+  --canteen-canvas: #09090b;
+  --canteen-surface: #111113;
+  --canteen-surface-subtle: #18181b;
+  --canteen-ink: #f4f4f5;
+  --canteen-ink-muted: #92929c;
+  --canteen-border: rgba(255, 255, 255, 0.11);
+  --canteen-primary: #f4f4f5;
+  --canteen-primary-hover: #e4e4e7;
+  --canteen-accent: #ec7fa4;
+  --canteen-accent-ink: #f3a1be;
+  --canteen-accent-soft: rgba(236, 127, 164, 0.12);
+  --canteen-accent-contrast: #09090b;
+}
+
+/* Keep crisp neutral canvas — no pink background wash */
+html[data-theme-palette="rose"] body {
+  background-color: #f8f8f9 !important;
+  background-image: none !important;
+  color: #0d0d0e !important;
+}
+
+html.dark[data-theme-palette="rose"] body {
+  background-color: #09090b !important;
+  background-image: none !important;
+  color: #f4f4f5 !important;
+}
+
+/* Active controls & primary CTAs get crisp rose-pink detailing */
+html[data-theme-palette="rose"] .mac-pill-active {
+  background: #c93b6b !important;
+  color: #ffffff !important;
+  border-color: #c93b6b !important;
+}
+
+html[data-theme-palette="rose"] .mac-pill-active * {
+  color: #ffffff !important;
+}
+
+html[data-theme-palette="rose"] .mac-pill-active:hover:not(:disabled) {
+  background: #ad2f5a !important;
+  border-color: #ad2f5a !important;
+}
+
+html.dark[data-theme-palette="rose"] .mac-pill-active {
+  background: #ec7fa4 !important;
+  color: #09090b !important;
+  border-color: #ec7fa4 !important;
+}
+
+html.dark[data-theme-palette="rose"] .mac-pill-active * {
+  color: #09090b !important;
+}
+
+html.dark[data-theme-palette="rose"] .mac-pill-active:hover:not(:disabled) {
+  background: #f39bb9 !important;
+  border-color: #f39bb9 !important;
+}
+
+/* Neutral hairline buttons with subtle rose border on hover */
+html[data-theme-palette="rose"] .mac-pill-inactive:hover {
+  border-color: rgba(201, 59, 107, 0.45);
+  color: #0d0d0e;
+}
+
+html.dark[data-theme-palette="rose"] .mac-pill-inactive:hover {
+  border-color: rgba(236, 127, 164, 0.45) !important;
+  color: #ffffff !important;
+}
+
+/* Menu ADD+ button stays bold monochrome, flashes rose-pink on hover */
+html[data-theme-palette="rose"] .swiggy-add-btn {
+  background: #0d0d0e !important;
+  border-color: #0d0d0e !important;
+  color: #ffffff !important;
+}
+
+html[data-theme-palette="rose"] .swiggy-add-btn:hover {
+  background: #c93b6b !important;
+  border-color: #c93b6b !important;
+}
+
+html.dark[data-theme-palette="rose"] .swiggy-add-btn {
+  background: #f4f4f5 !important;
+  border-color: #f4f4f5 !important;
+  color: #09090b !important;
+}
+
+html.dark[data-theme-palette="rose"] .swiggy-add-btn:hover {
+  background: #ec7fa4 !important;
+  border-color: #ec7fa4 !important;
+  color: #09090b !important;
+}
+
+/* Selected pickup slot uses clean neutral surface + sharp rose outline */
+html[data-theme-palette="rose"] .mac-slot-active {
+  background: rgba(201, 59, 107, 0.07) !important;
+  color: #9e2750 !important;
+  border-color: #c93b6b !important;
+}
+
+html.dark[data-theme-palette="rose"] .mac-slot-active {
+  background: rgba(236, 127, 164, 0.12) !important;
+  color: #f9c8d8 !important;
+  border-color: #ec7fa4 !important;
+}
+
+/* Floating cart bubble — bold black/white shell with subtle rose hover */
+html[data-theme-palette="rose"] .side-cart-bubble:hover {
+  background: #c93b6b !important;
+  border-color: #c93b6b !important;
+}
+
+html.dark[data-theme-palette="rose"] .side-cart-bubble:hover {
+  background: #ec7fa4 !important;
+  border-color: #ec7fa4 !important;
+}
+
+/* Input focus & sliders & keyboard focus outlines */
+html[data-theme-palette="rose"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus,
+html[data-theme-palette="rose"] select:focus,
+html[data-theme-palette="rose"] textarea:focus {
+  border-color: #c93b6b;
+  box-shadow: 0 0 0 1px #c93b6b;
+}
+
+html.dark[data-theme-palette="rose"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus,
+html.dark[data-theme-palette="rose"] select:focus,
+html.dark[data-theme-palette="rose"] textarea:focus {
+  border-color: #ec7fa4 !important;
+  box-shadow: 0 0 0 1px #ec7fa4 !important;
+}
+
+html[data-theme-palette="rose"] input[type="range"] {
+  accent-color: #c93b6b;
+}
+
+html.dark[data-theme-palette="rose"] input[type="range"] {
+  accent-color: #ec7fa4;
+}
+
+html[data-theme-palette="rose"] button:focus-visible,
+html[data-theme-palette="rose"] a:focus-visible,
+html[data-theme-palette="rose"] input:focus-visible,
+html[data-theme-palette="rose"] select:focus-visible,
+html[data-theme-palette="rose"] textarea:focus-visible {
+  outline-color: #c93b6b;
+}
+
+html.dark[data-theme-palette="rose"] button:focus-visible,
+html.dark[data-theme-palette="rose"] a:focus-visible,
+html.dark[data-theme-palette="rose"] input:focus-visible,
+html.dark[data-theme-palette="rose"] select:focus-visible,
+html.dark[data-theme-palette="rose"] textarea:focus-visible {
+  outline-color: #ec7fa4;
+}
+
+/* Subtle pink accent detail on editorial tags & auth links */
+html[data-theme-palette="rose"] .auth-shell-accent {
+  color: #c93b6b;
+}
+
+html.dark[data-theme-palette="rose"] .auth-shell-accent {
+  color: #ec7fa4;
+}
+
+/* Hairline hover accent on cards */
+@media (hover: hover) {
+  html[data-theme-palette="rose"] .card-interactive:hover {
+    border-color: rgba(201, 59, 107, 0.42);
+  }
+
+  html.dark[data-theme-palette="rose"] .card-interactive:hover {
+    border-color: rgba(236, 127, 164, 0.42);
+  }
+}
+
+/* Crisp signature rose bottom hairline on header bar across all portals */
+html[data-theme-palette="rose"] .auth-shell-header,
+html[data-theme-palette="rose"] .mac-glass-bar {
+  border-bottom-color: rgba(201, 59, 107, 0.34) !important;
+}
+
+html.dark[data-theme-palette="rose"] .auth-shell-header,
+html.dark[data-theme-palette="rose"] .mac-glass-bar {
+  border-bottom-color: rgba(236, 127, 164, 0.32) !important;
+}
+
+/* Ensure subtle rose border accent on spicy tag in rose mode */
+html[data-theme-palette="rose"] .dietary-badge-spicy {
+  border-color: rgba(201, 59, 107, 0.28);
+  color: #9e2750;
+  background-color: rgba(201, 59, 107, 0.06);
+}
+
+html.dark[data-theme-palette="rose"] .dietary-badge-spicy {
+  border-color: rgba(236, 127, 164, 0.32) !important;
+  color: #f3a1be !important;
+  background-color: rgba(236, 127, 164, 0.1) !important;
+}
+
+/* Subtle active rose ring on open 3-dot menu button */
+html[data-theme-palette="rose"] .more-menu-open {
+  box-shadow: 0 0 0 2px rgba(201, 59, 107, 0.45);
+}
+
+html.dark[data-theme-palette="rose"] .more-menu-open {
+  box-shadow: 0 0 0 2px rgba(236, 127, 164, 0.45);
 }
 
 @media print {

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   Check,
@@ -16,7 +16,10 @@ import {
   buildProfileOrderHistory,
   buildWalletTxnLabel,
   formatTime12Hour,
+  normalizeUserGender,
+  resolveThemePalette,
   type CanteenOrder,
+  type UserGender,
 } from '../utils/canteenLogic';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -44,10 +47,12 @@ export const CustomerProfileView: React.FC<CustomerProfileViewProps> = ({
     walletTxns,
     walletLoading,
     walletError,
+    setPreviewPalette,
   } = useCanteen();
 
   const [fullName, setFullName] = useState(currentUser?.fullName || '');
   const [studentStaffId, setStudentStaffId] = useState(currentUser?.studentStaffId || '');
+  const [gender, setGender] = useState<UserGender>(normalizeUserGender(currentUser?.gender));
   const [savedNotice, setSavedNotice] = useState(false);
   const [verifMessage, setVerifMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [sendingVerif, setSendingVerif] = useState(false);
@@ -68,11 +73,27 @@ export const CustomerProfileView: React.FC<CustomerProfileViewProps> = ({
     [cart]
   );
 
+  useEffect(() => {
+    setGender(normalizeUserGender(currentUser?.gender));
+  }, [currentUser?.gender]);
+
+  useEffect(() => {
+    return () => {
+      setPreviewPalette(null);
+    };
+  }, [setPreviewPalette]);
+
   if (!currentUser) return null;
+
+  const handleSelectProfileGender = (next: UserGender) => {
+    setGender(next);
+    setPreviewPalette(resolveThemePalette(next));
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    await updateOwnProfile(fullName, studentStaffId);
+    await updateOwnProfile(fullName, studentStaffId, gender);
+    setPreviewPalette(null);
     setSavedNotice(true);
     setTimeout(() => setSavedNotice(false), 2500);
   };
@@ -212,6 +233,51 @@ export const CustomerProfileView: React.FC<CustomerProfileViewProps> = ({
                 onChange={(e) => setStudentStaffId(e.target.value)}
                 className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-300 px-3.5 py-2 font-mono text-sm text-slate-900 focus:border-slate-900 focus:outline-hidden"
               />
+            </div>
+          </div>
+
+          <div>
+            <span className="block text-xs font-semibold text-slate-700">
+              Personal Theme &amp; Gender
+            </span>
+            <p className="mt-0.5 text-[11px] text-slate-500">
+              Boy uses bold Black &amp; White · Girl uses the same sleek look with Pink detailing
+            </p>
+            <div className="mt-2 grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                aria-pressed={gender === 'male'}
+                onClick={() => handleSelectProfileGender('male')}
+                className={`min-h-[44px] rounded-[6px] border px-3 py-2 text-xs font-bold transition cursor-pointer ${
+                  gender === 'male'
+                    ? 'border-[#0d0d0e] bg-[#0d0d0e] text-white dark:border-[#f4f4f5] dark:bg-[#f4f4f5] dark:text-[#09090b]'
+                    : 'mac-pill-inactive'
+                }`}
+              >
+                Boy · B&amp;W
+              </button>
+              <button
+                type="button"
+                aria-pressed={gender === 'female'}
+                onClick={() => handleSelectProfileGender('female')}
+                className={`min-h-[44px] rounded-[6px] border px-3 py-2 text-xs font-bold transition cursor-pointer ${
+                  gender === 'female'
+                    ? 'border-[#c93b6b] bg-[#c93b6b] text-white dark:border-[#ec7fa4] dark:bg-[#ec7fa4] dark:text-[#09090b]'
+                    : 'border-[#0d0d0e]/16 bg-white text-[#0d0d0e] hover:border-[#c93b6b] dark:border-white/16 dark:bg-[#141417] dark:text-[#f4f4f5] dark:hover:border-[#ec7fa4]'
+                }`}
+              >
+                Girl · Pink Detail
+              </button>
+              <button
+                type="button"
+                aria-pressed={gender === 'unspecified'}
+                onClick={() => handleSelectProfileGender('unspecified')}
+                className={`min-h-[44px] rounded-[6px] border px-3 py-2 text-xs font-bold transition cursor-pointer ${
+                  gender === 'unspecified' ? 'mac-pill-active' : 'mac-pill-inactive'
+                }`}
+              >
+                Classic
+              </button>
             </div>
           </div>
 

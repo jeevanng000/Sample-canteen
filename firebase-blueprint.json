@@ -34,6 +34,11 @@
           "description": "Access role (customer by default; only admin can modify)",
           "enum": ["customer", "kitchen", "admin"]
         },
+        "gender": {
+          "type": "string",
+          "description": "Optional gender selection used for theme palette (Boy = monochrome, Girl = rose petals) and aggregate ordering insights",
+          "enum": ["male", "female", "unspecified"]
+        },
         "createdAt": {
           "type": "number"
         },
@@ -411,6 +416,11 @@
         },
         "feedbackSubmittedAtMs": {
           "type": "number"
+        },
+        "customerGender": {
+          "type": "string",
+          "description": "Optional cohort snapshot for aggregate Boys vs Girls ordering analytics",
+          "enum": ["male", "female", "unspecified"]
         },
         "createdAtMs": {
           "type": "number"

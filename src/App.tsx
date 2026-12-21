@@ -52,6 +52,7 @@ import { ClassroomQrModal } from './components/ClassroomQrModal';
 import { LiveOrderBottomTracker } from './components/LiveOrderBottomTracker';
 import { MoreMenuButton, type MoreMenuItem } from './components/MoreMenuButton';
 import { SaptienPayCheckoutModal } from './components/SaptienPayCheckoutModal';
+import { GenderThemePromptModal } from './components/GenderThemePromptModal';
 
 // Code-split the heavy kitchen/admin/gateway portals so the student ordering app loads fast.
 const KitchenQueueView = lazy(() =>
@@ -612,7 +613,7 @@ const StudentOrderingWebsite: React.FC<{
               onClick={() => selectTab('menu')}
               className={`min-h-[36px] border-b-2 px-1 py-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                 customerTab === 'menu'
-                  ? 'border-[#9e1f3a] font-bold text-[#0d0d0e] dark:border-[#d9627a] dark:text-white'
+                  ? 'border-canteen-accent font-bold text-[#0d0d0e] dark:text-white'
                   : 'border-transparent text-slate-600 hover:border-slate-300 hover:text-slate-900'
               }`}
             >
@@ -624,7 +625,7 @@ const StudentOrderingWebsite: React.FC<{
               onClick={() => selectTab('orders')}
               className={`min-h-[36px] border-b-2 px-1 py-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                 customerTab === 'orders'
-                  ? 'border-[#9e1f3a] font-bold text-[#0d0d0e] dark:border-[#d9627a] dark:text-white'
+                  ? 'border-canteen-accent font-bold text-[#0d0d0e] dark:text-white'
                   : 'border-transparent text-slate-600 hover:border-slate-300 hover:text-slate-900'
               }`}
             >
@@ -636,7 +637,7 @@ const StudentOrderingWebsite: React.FC<{
               onClick={() => selectTab('profile')}
               className={`min-h-[36px] border-b-2 px-1 py-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                 customerTab === 'profile'
-                  ? 'border-[#9e1f3a] font-bold text-[#0d0d0e] dark:border-[#d9627a] dark:text-white'
+                  ? 'border-canteen-accent font-bold text-[#0d0d0e] dark:text-white'
                   : 'border-transparent text-slate-600 hover:border-slate-300 hover:text-slate-900'
               }`}
             >
@@ -1220,6 +1221,8 @@ const MainShell: React.FC = () => {
         onClose={closeOrderFeedbackModal}
         onSubmitFeedback={submitOrderFeedback}
       />
+
+      <GenderThemePromptModal />
     </div>
   );
 };

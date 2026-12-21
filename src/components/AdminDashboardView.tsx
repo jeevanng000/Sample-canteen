@@ -31,6 +31,7 @@ import {
   buildCustomerDirectoryDetails,
   buildPortalShareUrl,
   computeCategorySalesBreakdown,
+  computeGenderOrderingInsights,
   formatTime12Hour,
   resolveMenuItemInventoryCount,
   type MenuItem,
@@ -57,7 +58,7 @@ type AdminTab =
 const PUBLIC_ORIGIN =
   typeof window !== 'undefined' && window.location?.origin
     ? window.location.origin
-    : 'https://ais-dev-fhyiowbxmdbhjsxaduccsa-763214530749.asia-northeast1.run.app';
+    : 'https://ais-pre-fhyiowbxmdbhjsxaduccsa-763214530749.asia-northeast1.run.app';
 
 export const AdminDashboardView: React.FC = () => {
   const {
@@ -279,6 +280,7 @@ export const AdminDashboardView: React.FC = () => {
     });
 
     const categoryBreakdown = computeCategorySalesBreakdown(orders, menu);
+    const genderInsights = computeGenderOrderingInsights(orders, menu);
 
     return {
       todayOrdersCount: orders.length,
@@ -288,6 +290,7 @@ export const AdminDashboardView: React.FC = () => {
       bestSellers,
       sevenDays,
       categoryBreakdown,
+      genderInsights,
     };
   }, [orders, menu]);
 
@@ -818,6 +821,117 @@ export const AdminDashboardView: React.FC = () => {
                   </button>
                 );
               })}
+            </div>
+          </section>
+
+          {/* Boys vs Girls Ordering Patterns */}
+          <section className="rounded-3xl border border-slate-200 bg-white p-6">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="font-display text-base font-bold text-slate-900">
+                  Ordering Patterns · Boys vs Girls
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Real aggregate trends from active and completed orders ({analyticsData.genderInsights.totalAnalyzedOrders} total
+                  {analyticsData.genderInsights.unspecifiedOrderCount > 0
+                    ? ` · ${analyticsData.genderInsights.unspecifiedOrderCount} unspecified`
+                    : ''})
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-2">
+              {[
+                {
+                  summary: analyticsData.genderInsights.boys,
+                  badge: 'Black & White Theme',
+                  surfaceClass: 'border-[#0d0d0e]/15 bg-[#f8f8f9] dark:border-white/15 dark:bg-[#161619]',
+                  accentText: 'text-[#0d0d0e] dark:text-white',
+                },
+                {
+                  summary: analyticsData.genderInsights.girls,
+                  badge: 'Pink Accent Theme',
+                  surfaceClass: 'border-[#c93b6b]/25 bg-[#f8f8f9] dark:border-[#ec7fa4]/25 dark:bg-[#161619]',
+                  accentText: 'text-[#c93b6b] dark:text-[#ec7fa4]',
+                },
+              ].map(({ summary, badge, surfaceClass, accentText }) => (
+                <div
+                  key={summary.gender}
+                  className={`rounded-2xl border p-4 ${surfaceClass}`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className={`font-display text-base font-bold ${accentText}`}>
+                      {summary.label}
+                    </h3>
+                    <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.1em] text-slate-500">
+                      {badge}
+                    </span>
+                  </div>
+
+                  {summary.orderCount === 0 ? (
+                    <p className="mt-4 py-4 text-xs text-slate-500">
+                      No orders recorded for {summary.label.toLowerCase()} yet. Data appears automatically as students place orders.
+                    </p>
+                  ) : (
+                    <>
+                      <div className="mt-4 grid grid-cols-3 gap-2 text-center">
+                        <div className="rounded-xl bg-white/80 p-2.5 dark:bg-black/25">
+                          <p className="font-mono text-base font-bold text-slate-900 tabular-nums">
+                            {summary.orderCount}
+                          </p>
+                          <p className="text-[10px] text-slate-500">Orders</p>
+                        </div>
+                        <div className="rounded-xl bg-white/80 p-2.5 dark:bg-black/25">
+                          <p className="font-mono text-base font-bold text-slate-900 tabular-nums">
+                            ₹{summary.avgOrderValue}
+                          </p>
+                          <p className="text-[10px] text-slate-500">Avg Order</p>
+                        </div>
+                        <div className="rounded-xl bg-white/80 p-2.5 dark:bg-black/25">
+                          <p className="font-mono text-base font-bold text-slate-900 tabular-nums">
+                            {summary.vegSharePercent}%
+                          </p>
+                          <p className="text-[10px] text-slate-500">Pure Veg</p>
+                        </div>
+                      </div>
+
+                      <div className="mt-3 flex flex-wrap gap-2 text-[11px] text-slate-600">
+                        {summary.topCategory && (
+                          <span className="rounded-md bg-white/80 px-2 py-1 font-medium dark:bg-black/25">
+                            Fav: <strong>{summary.topCategory}</strong>
+                          </span>
+                        )}
+                        {summary.peakSlotTime && (
+                          <span className="rounded-md bg-white/80 px-2 py-1 font-mono dark:bg-black/25">
+                            Peak: <strong>{formatTime12Hour(summary.peakSlotTime)}</strong>
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="mt-3.5 border-t border-black/10 pt-3 dark:border-white/10">
+                        <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.1em] text-slate-500">
+                          Top Ordered Dishes
+                        </p>
+                        <ul className="mt-1.5 space-y-1">
+                          {summary.topDishes.map((dish, idx) => (
+                            <li
+                              key={dish.itemId}
+                              className="flex items-center justify-between gap-2 text-xs"
+                            >
+                              <span className="truncate font-medium text-slate-800 dark:text-slate-200">
+                                {idx + 1}. {dish.name}
+                              </span>
+                              <span className="shrink-0 font-mono font-bold text-slate-600 tabular-nums">
+                                {dish.quantity}×
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    </>
+                  )}
+                </div>
+              ))}
             </div>
           </section>
         </div>
@@ -2323,7 +2437,7 @@ export const AdminDashboardView: React.FC = () => {
                 onClick={() => setActiveTab('settings')}
                 className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer"
               >
-                <Landmark className="h-3.5 w-3.5 text-[#9e1f3a] dark:text-[#d9627a]" />
+                <Landmark className="text-canteen-accent h-3.5 w-3.5" />
                 <span>Collection Account</span>
               </button>
             </div>

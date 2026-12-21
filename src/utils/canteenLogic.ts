@@ -111,6 +111,7 @@ export interface CanteenOrder {
   feedbackTags?: string[];
   feedbackComment?: string;
   feedbackSubmittedAtMs?: number;
+  customerGender?: UserGender;
   readyAtMs?: number;
   createdAtMs: number;
   updatedAtMs: number;
@@ -1175,6 +1176,25 @@ export function evaluatePeakHourAlertBanner(
 }
 
 export type ThemePreference = 'system' | 'light' | 'dark';
+
+export type UserGender = 'male' | 'female' | 'unspecified';
+
+export type ThemePalette = 'mono' | 'rose';
+
+export function normalizeUserGender(value: unknown): UserGender {
+  if (value === 'male' || value === 'boy') return 'male';
+  if (value === 'female' || value === 'girl') return 'female';
+  return 'unspecified';
+}
+
+/**
+ * Dual aesthetic theme resolver inside the same website:
+ * - Girls (`female`) receive the sleek monochrome theme with Pink Accent detailing.
+ * - Boys (`male`), staff, and unspecified users receive the sharp Black & White monochrome palette.
+ */
+export function resolveThemePalette(gender?: UserGender | null): ThemePalette {
+  return gender === 'female' ? 'rose' : 'mono';
+}
 
 /**
  * Resolves the active 'light' or 'dark' theme from user preference ('system' by default)
@@ -2505,3 +2525,222 @@ export function resolveEffectiveLayoutRatio(
   if (mode === 'laptop') return 'laptop';
   return Number.isFinite(viewportWidth) && viewportWidth < 1024 ? 'phone' : 'laptop';
 }
+
+export interface GenderTopDish {
+  itemId: string;
+  name: string;
+  quantity: number;
+  revenue: number;
+}
+
+export interface GenderOrderingSummary {
+  gender: 'male' | 'female';
+  label: string;
+  orderCount: number;
+  totalItems: number;
+  totalRevenue: number;
+  avgOrderValue: number;
+  vegSharePercent: number;
+  topCategory: string | null;
+  peakSlotTime: string | null;
+  topDishes: GenderTopDish[];
+}
+
+export interface GenderOrderingInsights {
+  boys: GenderOrderingSummary;
+  girls: GenderOrderingSummary;
+  unspecifiedOrderCount: number;
+  totalAnalyzedOrders: number;
+}
+
+function summarizeGenderCohort(
+  gender: 'male' | 'female',
+  label: string,
+  cohortOrders: CanteenOrder[],
+  menuById: Map<string, MenuItem>
+): GenderOrderingSummary {
+  const dishStats = new Map<string, GenderTopDish>();
+  const categoryQty = new Map<string, number>();
+  const slotCounts = new Map<string, number>();
+
+  let totalRevenue = 0;
+  let totalItems = 0;
+  let vegItems = 0;
+
+  for (const order of cohortOrders) {
+    totalRevenue += Math.max(0, Number(order.totalAmount) || 0);
+    if (order.slotTime) {
+      slotCounts.set(order.slotTime, (slotCounts.get(order.slotTime) || 0) + 1);
+    }
+    for (const item of order.items || []) {
+      const qty = Math.max(0, Number(item.quantity) || 0);
+      const rev = Math.max(0, (Number(item.price) || 0) * qty);
+      totalItems += qty;
+      if (item.isVeg) vegItems += qty;
+
+      const prev = dishStats.get(item.itemId);
+      if (prev) {
+        prev.quantity += qty;
+        prev.revenue += rev;
+      } else {
+        dishStats.set(item.itemId, {
+          itemId: item.itemId,
+          name: item.name,
+          quantity: qty,
+          revenue: rev,
+        });
+      }
+
+      const menuEntry = menuById.get(item.itemId);
+      if (menuEntry) {
+        categoryQty.set(menuEntry.category, (categoryQty.get(menuEntry.category) || 0) + qty);
+      }
+    }
+  }
+
+  const topDishes = Array.from(dishStats.values())
+    .sort((a, b) => b.quantity - a.quantity || b.revenue - a.revenue)
+    .slice(0, 3);
+
+  const topCategoryEntry = Array.from(categoryQty.entries()).sort((a, b) => b[1] - a[1])[0];
+  const peakSlotEntry = Array.from(slotCounts.entries()).sort((a, b) => b[1] - a[1])[0];
+
+  return {
+    gender,
+    label,
+    orderCount: cohortOrders.length,
+    totalItems,
+    totalRevenue,
+    avgOrderValue: cohortOrders.length > 0 ? Math.round(totalRevenue / cohortOrders.length) : 0,
+    vegSharePercent: totalItems > 0 ? Math.round((vegItems / totalItems) * 100) : 0,
+    topCategory: topCategoryEntry ? topCategoryEntry[0] : null,
+    peakSlotTime: peakSlotEntry ? peakSlotEntry[0] : null,
+    topDishes,
+  };
+}
+
+/**
+ * Computes real ordering-pattern analytics comparing Boys vs Girls from non-cancelled orders.
+ */
+export function computeGenderOrderingInsights(
+  orders: CanteenOrder[],
+  menu: MenuItem[]
+): GenderOrderingInsights {
+  const validOrders = orders.filter(
+    (o) => !['cancelled', 'rejected', 'no_show'].includes(o.status)
+  );
+  const menuById = new Map(menu.map((m) => [m.id, m]));
+  const boysOrders: CanteenOrder[] = [];
+  const girlsOrders: CanteenOrder[] = [];
+  let unspecifiedOrderCount = 0;
+
+  for (const order of validOrders) {
+    const g = normalizeUserGender(order.customerGender);
+    if (g === 'male') boysOrders.push(order);
+    else if (g === 'female') girlsOrders.push(order);
+    else unspecifiedOrderCount += 1;
+  }
+
+  return {
+    boys: summarizeGenderCohort('male', 'Boys', boysOrders, menuById),
+    girls: summarizeGenderCohort('female', 'Girls', girlsOrders, menuById),
+    unspecifiedOrderCount,
+    totalAnalyzedOrders: validOrders.length,
+  };
+}
+
+/**
+ * Recommends available, in-stock dishes tailored to the signed-in user's cohort
+ * using real order frequency (never fake stats).
+ */
+export function getRecommendedMenuItemsForGender(
+  gender: UserGender,
+  orders: CanteenOrder[],
+  menu: MenuItem[],
+  maxItems: number = 4
+): {
+  label: string;
+  subtitle: string;
+  source: 'cohort' | 'trending' | 'featured';
+  items: Array<{ item: MenuItem; orderCount: number }>;
+} {
+  const availableItems = menu.filter(
+    (m) => m.available && resolveMenuItemInventoryCount(m) > 0
+  );
+  if (availableItems.length === 0) {
+    return {
+      label: 'Popular Picks',
+      subtitle: 'Freshly prepared at Sapthagiri NPS University Canteen',
+      source: 'featured',
+      items: [],
+    };
+  }
+
+  const menuById = new Map(availableItems.map((m) => [m.id, m]));
+  const validOrders = orders.filter(
+    (o) => !['cancelled', 'rejected', 'no_show'].includes(o.status)
+  );
+
+  const countByDish = (sourceOrders: CanteenOrder[]) => {
+    const counts = new Map<string, number>();
+    for (const order of sourceOrders) {
+      for (const line of order.items || []) {
+        if (!menuById.has(line.itemId)) continue;
+        counts.set(line.itemId, (counts.get(line.itemId) || 0) + Math.max(1, line.quantity || 1));
+      }
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, maxItems)
+      .map(([itemId, orderCount]) => ({
+        item: menuById.get(itemId)!,
+        orderCount,
+      }));
+  };
+
+  if (gender === 'male' || gender === 'female') {
+    const cohortOrders = validOrders.filter(
+      (o) => normalizeUserGender(o.customerGender) === gender
+    );
+    const ranked = countByDish(cohortOrders);
+    if (cohortOrders.length >= 2 && ranked.length > 0) {
+      return {
+        label: gender === 'female' ? 'Popular with Girls' : 'Popular with Boys',
+        subtitle:
+          gender === 'female'
+            ? 'Top picks from recent orders by girls on campus'
+            : 'Top picks from recent orders by boys on campus',
+        source: 'cohort',
+        items: ranked,
+      };
+    }
+  }
+
+  const overallRanked = countByDish(validOrders);
+  if (overallRanked.length > 0) {
+    return {
+      label:
+        gender === 'female'
+          ? 'Popular Picks'
+          : gender === 'male'
+            ? 'Most Ordered on Campus'
+            : 'Trending Today',
+      subtitle: 'Quick picks from recent campus orders',
+      source: 'trending',
+      items: overallRanked,
+    };
+  }
+
+  return {
+    label:
+      gender === 'female'
+        ? 'Curated for You'
+        : gender === 'male'
+          ? 'Quick Campus Picks'
+          : 'Fresh on the Counter',
+    subtitle: 'Handpicked favorites ready to pre-order right now',
+    source: 'featured',
+    items: availableItems.slice(0, maxItems).map((item) => ({ item, orderCount: 0 })),
+  };
+}
+

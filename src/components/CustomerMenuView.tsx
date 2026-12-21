@@ -29,6 +29,8 @@ import {
   filterAndSortMenuItems,
   formatTime12Hour,
   getMaxOrderableQuantity,
+  getRecommendedMenuItemsForGender,
+  normalizeUserGender,
   resolveMenuItemDietaryBadge,
   type MenuItem,
   type OrderType,
@@ -283,6 +285,7 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
     effectiveLayout,
     layoutMode,
     wallet,
+    orders,
   } = useCanteen();
 
   const isPhoneLayout = effectiveLayout === 'phone';
@@ -359,6 +362,12 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
     }
     return map;
   }, [menu]);
+
+  const userGender = normalizeUserGender(currentUser?.gender);
+  const recommendedPicks = useMemo(
+    () => getRecommendedMenuItemsForGender(userGender, orders, menu, 4),
+    [userGender, orders, menu]
+  );
 
   const categoryCounts = useMemo(() => {
     const counts: Record<string, number> = { All: menu.length };
@@ -598,6 +607,57 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
           );
         })}
       </div>
+
+      {/* Personalized Gender/Theme Quick Picks */}
+      {!searchQuery.trim() &&
+        selectedCategory === 'All' &&
+        dietFilter === 'all' &&
+        recommendedPicks.items.length > 0 && (
+          <div className="mac-glass-card rounded-2xl p-3 sm:p-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-canteen-accent font-mono text-[10px] font-bold uppercase tracking-[0.14em]">
+                  {recommendedPicks.label}
+                </p>
+                <p className="truncate text-[11px] text-slate-500">
+                  {recommendedPicks.subtitle}
+                </p>
+              </div>
+              <span className="shrink-0 font-mono text-[10px] uppercase tracking-[0.1em] text-slate-400">
+                1-Tap Add
+              </span>
+            </div>
+            <div className="mt-2.5 flex items-center gap-2 overflow-x-auto pb-0.5">
+              {recommendedPicks.items.map(({ item, orderCount }) => {
+                const qty = cart[item.id] || 0;
+                const maxQty = getMaxOrderableQuantity(item);
+                const disabled = !settings.isOpen || qty >= maxQty;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => setItemQuantity(item.id, qty + 1)}
+                    className="mac-pill-inactive inline-flex min-h-[42px] shrink-0 items-center gap-2.5 rounded-xl px-3 py-1.5 text-left transition disabled:opacity-50 cursor-pointer"
+                  >
+                    <div className="min-w-0">
+                      <p className="max-w-[140px] truncate text-xs font-bold text-slate-900">
+                        {item.name}
+                      </p>
+                      <p className="font-mono text-[10px] text-slate-500 tabular-nums">
+                        ₹{item.price}
+                        {orderCount > 0 ? ` · ${orderCount} ordered` : ''}
+                      </p>
+                    </div>
+                    <span className="mac-pill-active inline-flex h-6 min-w-[24px] items-center justify-center rounded-md px-1.5 font-mono text-[11px] font-bold tabular-nums">
+                      {qty > 0 ? qty : '+'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
     </section>
   );
 
@@ -893,9 +953,9 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
         </div>
 
         {/* Payment Terms & Conditions Bar with Popup Trigger */}
-        <div className="rounded-2xl border border-slate-200 bg-white/90 p-3 text-xs dark:border-slate-700/80 dark:bg-slate-800/70">
+        <div className="rounded-2xl border border-slate-200 bg-white p-3 text-xs dark:border-white/12 dark:bg-[#141417]">
           <div className="flex items-start justify-between gap-2">
-            <label className="flex items-start gap-2 text-slate-700 cursor-pointer select-none">
+            <label className="flex items-start gap-2.5 text-slate-700 cursor-pointer select-none">
               <input
                 type="checkbox"
                 checked={acceptedPaymentTerms}
@@ -904,7 +964,7 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
                   if (e.target.checked) setCheckoutError(null);
                 }}
                 data-testid="cart-payment-terms-checkbox"
-                className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 accent-emerald-600 cursor-pointer"
+                className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 accent-[var(--canteen-accent)] cursor-pointer"
               />
               <span className="leading-snug">
                 I agree to the{' '}
@@ -915,18 +975,18 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
               </span>
             </label>
           </div>
-          <div className="mt-2 flex items-center justify-between border-t border-slate-100 pt-2">
-            <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-              SaptienPay · Saptien Wallet · Wallet Refunds
+          <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-slate-100 pt-2 dark:border-white/10">
+            <span className="truncate font-mono text-[10px] text-slate-500">
+              SaptienPay · Wallet Refunds
             </span>
             <button
               type="button"
               data-testid="open-payment-terms-cart-btn"
               onClick={() => setIsPaymentTermsOpen(true)}
-              className="inline-flex items-center gap-1 font-bold text-amber-700 underline hover:text-amber-800 dark:text-amber-300 dark:hover:text-amber-200 cursor-pointer"
+              className="text-canteen-accent inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-bold underline underline-offset-2 hover:opacity-80 cursor-pointer"
             >
-              <ShieldCheck className="h-3.5 w-3.5" />
-              <span>View T&amp;C Popup</span>
+              <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+              <span>View T&amp;C</span>
             </button>
           </div>
         </div>
@@ -941,21 +1001,22 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
             paymentChannel === 'test' && !settings.testMode ? 'saptienpay' : paymentChannel;
 
           return (
-            <div className="rounded-2xl border border-slate-200 bg-white/90 p-3 text-xs dark:border-slate-700/80 dark:bg-slate-800/70">
-              <p className="font-bold text-slate-800 dark:text-slate-100">How do you want to pay?</p>
+            <div className="rounded-2xl border border-slate-200 bg-white p-3 text-xs dark:border-white/12 dark:bg-[#141417]">
+              <p className="font-bold text-slate-900">How do you want to pay?</p>
               <div className={`mt-2 grid gap-2 ${settings.testMode ? 'grid-cols-1 sm:grid-cols-3' : 'grid-cols-2'}`}>
                 <button
                   type="button"
                   data-testid="pay-channel-saptienpay"
+                  aria-pressed={effectiveChannel === 'saptienpay'}
                   onClick={() => setPaymentChannel('saptienpay')}
-                  className={`min-h-[44px] rounded-xl border px-3 py-2 text-left text-xs font-bold transition cursor-pointer ${
+                  className={`min-h-[46px] rounded-xl border px-3 py-2 text-left text-xs font-bold transition cursor-pointer ${
                     effectiveChannel === 'saptienpay'
-                      ? 'border-amber-400 bg-amber-50 text-amber-950 dark:border-amber-400/70 dark:bg-amber-500/20 dark:text-amber-200'
-                      : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                      ? 'border-canteen-accent bg-canteen-accent-soft text-[#0d0d0e] dark:text-white'
+                      : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-white/12 dark:bg-[#1a1a1f] dark:text-slate-300'
                   }`}
                 >
                   <span className="block">Pay with UPI</span>
-                  <span className="block truncate text-[10px] font-medium text-slate-500 dark:text-slate-300">
+                  <span className="block truncate text-[10px] font-medium opacity-75">
                     {!settings.testMode
                       ? validateUpiId(settings.merchantUpiId || '', { allowPlaceholder: false }).valid
                         ? 'SaptienPay · QR / UPI ID'
@@ -967,18 +1028,19 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
                 <button
                   type="button"
                   data-testid="pay-channel-wallet"
+                  aria-pressed={effectiveChannel === 'wallet'}
                   disabled={!walletCheck.canPay}
                   onClick={() => setPaymentChannel('wallet')}
-                  className={`min-h-[44px] rounded-xl border px-3 py-2 text-left text-xs font-bold transition ${
+                  className={`min-h-[46px] rounded-xl border px-3 py-2 text-left text-xs font-bold transition ${
                     !walletCheck.canPay
-                      ? 'cursor-not-allowed border-slate-200 bg-slate-100/80 text-slate-400 dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-500'
+                      ? 'cursor-not-allowed border-slate-200 bg-slate-100/80 text-slate-400 dark:border-white/10 dark:bg-[#111114] dark:text-slate-500'
                       : effectiveChannel === 'wallet'
-                        ? 'cursor-pointer border-emerald-500 bg-emerald-50 text-emerald-950 dark:border-emerald-400/70 dark:bg-emerald-500/20 dark:text-emerald-200'
-                        : 'cursor-pointer border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200'
+                        ? 'cursor-pointer border-canteen-accent bg-canteen-accent-soft text-[#0d0d0e] dark:text-white'
+                        : 'cursor-pointer border-slate-200 bg-slate-50 text-slate-700 dark:border-white/12 dark:bg-[#1a1a1f] dark:text-slate-200'
                   }`}
                 >
                   <span className="block">Saptien Wallet</span>
-                  <span className="block font-mono text-[10px] font-semibold tabular-nums">
+                  <span className="block font-mono text-[10px] font-semibold tabular-nums opacity-80">
                     Balance: ₹{walletCheck.safeBalance}
                   </span>
                 </button>
@@ -987,15 +1049,16 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
                   <button
                     type="button"
                     data-testid="pay-channel-test"
+                    aria-pressed={effectiveChannel === 'test'}
                     onClick={() => setPaymentChannel('test')}
-                    className={`min-h-[44px] rounded-xl border px-3 py-2 text-left text-xs font-bold transition cursor-pointer ${
+                    className={`min-h-[46px] rounded-xl border px-3 py-2 text-left text-xs font-bold transition cursor-pointer ${
                       effectiveChannel === 'test'
-                        ? 'border-sky-400 bg-sky-50 text-sky-950 dark:border-sky-400/70 dark:bg-sky-500/20 dark:text-sky-200'
-                        : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                        ? 'border-canteen-accent bg-canteen-accent-soft text-[#0d0d0e] dark:text-white'
+                        : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-white/12 dark:bg-[#1a1a1f] dark:text-slate-300'
                     }`}
                   >
                     <span className="block">Instant Test</span>
-                    <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-300">
+                    <span className="block text-[10px] font-medium opacity-75">
                       Test mode only
                     </span>
                   </button>
@@ -1005,7 +1068,7 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
               {!walletCheck.canPay && (
                 <p
                   data-testid="wallet-insufficient-msg"
-                  className="mt-2 rounded-xl bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-900 dark:bg-amber-950/50 dark:text-amber-200"
+                  className="mt-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] font-medium text-slate-600 dark:border-white/10 dark:bg-[#1a1a1f] dark:text-slate-300"
                 >
                   {walletCheck.message}
                 </p>
@@ -1028,11 +1091,11 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
     const walletBlocked = effectiveChannel === 'wallet' && !walletCheck.canPay;
 
     return (
-      <div className="border-t border-slate-200 px-4 py-3.5 sm:px-5 space-y-2.5">
+      <div className="space-y-2.5 border-t border-slate-200 px-4 py-3.5 sm:px-5 dark:border-white/10">
         {checkoutError && (
           <div
             role="alert"
-            className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700 dark:border-red-700/60 dark:bg-red-950/60 dark:text-red-200"
+            className="rounded-xl border border-red-300 bg-red-50 px-3 py-2.5 text-xs font-semibold leading-snug text-red-800 dark:border-red-500/40 dark:bg-red-950/50 dark:text-red-200"
           >
             {checkoutError}
           </div>
@@ -1048,7 +1111,7 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
             walletBlocked ||
             cartSummary.items.length === 0
           }
-          className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-5 py-3 text-base font-extrabold text-white shadow-md transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-slate-300 dark:disabled:bg-slate-700 dark:disabled:text-slate-400 cursor-pointer"
+          className="mac-pill-active flex min-h-[50px] w-full items-center justify-center gap-2 rounded-2xl px-5 py-3 text-base font-extrabold transition disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
         >
           <span>
             {placingOrder
@@ -1100,7 +1163,7 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
                 ·
               </span>
               <span className="inline-flex items-center gap-1 text-slate-600">
-                <Clock className="h-3.5 w-3.5 text-[#9e1f3a] dark:text-[#d9627a]" />
+                <Clock className="text-canteen-accent h-3.5 w-3.5" />
                 8–12 mins
               </span>
             </div>
@@ -1113,7 +1176,7 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
                 onClick={() => setIsPaymentTermsOpen(true)}
                 className="mac-pill-inactive inline-flex min-h-[28px] items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-bold text-slate-700 cursor-pointer transition"
               >
-                <ShieldCheck className="h-3.5 w-3.5 text-[#9e1f3a] dark:text-[#d9627a]" />
+                <ShieldCheck className="text-canteen-accent h-3.5 w-3.5" />
                 <span>Payment Terms</span>
               </button>
 
@@ -1168,7 +1231,7 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
                   <Sparkles className="h-5 w-5 stroke-[2.2]" />
                 </div>
                 <div>
-                  <span className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[#9e1f3a] dark:text-[#d9627a]">
+                  <span className="text-canteen-accent font-mono text-[10px] font-bold uppercase tracking-[0.14em]">
                     Quiet-Slot Offer
                   </span>
                   <p className="font-display text-sm sm:text-base font-bold text-slate-900">
@@ -1272,7 +1335,7 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
                   aria-label={`Open Cart Bubble: ${totalCartItems} items, ₹${cartSummary.totalAmount}`}
                   className="side-cart-bubble group relative flex items-center gap-2.5 rounded-full px-4 py-2.5 text-left cursor-pointer"
                 >
-                  <span className="flex h-6 min-w-[24px] items-center justify-center rounded-[4px] bg-[#9e1f3a] px-1.5 font-mono text-xs font-bold text-white tabular-nums dark:bg-[#d9627a] dark:text-[#09090b]">
+                  <span className="bg-canteen-accent flex h-6 min-w-[24px] items-center justify-center rounded-[4px] px-1.5 font-mono text-xs font-bold tabular-nums">
                     {totalCartItems}
                   </span>
 

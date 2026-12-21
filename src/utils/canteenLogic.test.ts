@@ -1227,3 +1227,123 @@ test('Saptien Wallet helpers enforce exact insufficient-balance copy, refund eli
   const serializedTerms = JSON.stringify({ PAYMENT_TERMS_HIGHLIGHTS, PAYMENT_TERMS_AND_CONDITIONS });
   assert.equal(/cashfree/i.test(serializedTerms), false);
 });
+
+test('dual theme palette and Boys vs Girls ordering insights/recommendations work accurately', async () => {
+  const {
+    normalizeUserGender,
+    resolveThemePalette,
+    computeGenderOrderingInsights,
+    getRecommendedMenuItemsForGender,
+  } = await import('./canteenLogic');
+
+  assert.equal(normalizeUserGender('male'), 'male');
+  assert.equal(normalizeUserGender('female'), 'female');
+  assert.equal(normalizeUserGender('unknown'), 'unspecified');
+  assert.equal(resolveThemePalette('male'), 'mono');
+  assert.equal(resolveThemePalette('female'), 'rose');
+  assert.equal(resolveThemePalette('unspecified'), 'mono');
+  assert.equal(resolveThemePalette(undefined), 'mono');
+
+  const menu = [
+    {
+      id: 'item_dosa',
+      name: 'Masala Dosa',
+      price: 55,
+      category: 'Dosa & Idli' as const,
+      photo: '',
+      isVeg: true,
+      description: '',
+      prepTimeMinutes: 8,
+      available: true,
+      inventoryCount: 20,
+    },
+    {
+      id: 'item_chai',
+      name: 'Masala Chai',
+      price: 20,
+      category: 'Beverages' as const,
+      photo: '',
+      isVeg: true,
+      description: '',
+      prepTimeMinutes: 4,
+      available: true,
+      inventoryCount: 30,
+    },
+  ];
+
+  const baseOrder = {
+    userId: 'u1',
+    userEmail: 'u@example.com',
+    userName: 'Student',
+    studentStaffId: 'CS1',
+    dateStr: '2026-12-21',
+    orderType: 'takeaway' as const,
+    tableNumber: '',
+    slotId: '2026-12-21_12:30',
+    slotTime: '12:30',
+    discount: 0,
+    status: 'collected' as const,
+    paymentMode: 'wallet' as const,
+    paymentId: 'wal_pay_1',
+    refundStatus: 'none' as const,
+    maxPrepTimeMinutes: 8,
+    createdAtMs: 1,
+    updatedAtMs: 1,
+  };
+
+  const orders = [
+    {
+      ...baseOrder,
+      id: 'o1',
+      tokenNumber: 101,
+      customerGender: 'male' as const,
+      items: [{ itemId: 'item_dosa', name: 'Masala Dosa', price: 55, quantity: 2, isVeg: true, prepTimeMinutes: 8 }],
+      subtotal: 110,
+      totalAmount: 110,
+    },
+    {
+      ...baseOrder,
+      id: 'o2',
+      tokenNumber: 102,
+      customerGender: 'male' as const,
+      items: [{ itemId: 'item_dosa', name: 'Masala Dosa', price: 55, quantity: 1, isVeg: true, prepTimeMinutes: 8 }],
+      subtotal: 55,
+      totalAmount: 55,
+    },
+    {
+      ...baseOrder,
+      id: 'o3',
+      tokenNumber: 103,
+      customerGender: 'female' as const,
+      items: [{ itemId: 'item_chai', name: 'Masala Chai', price: 20, quantity: 3, isVeg: true, prepTimeMinutes: 4 }],
+      subtotal: 60,
+      totalAmount: 60,
+    },
+    {
+      ...baseOrder,
+      id: 'o4',
+      tokenNumber: 104,
+      customerGender: 'female' as const,
+      items: [{ itemId: 'item_chai', name: 'Masala Chai', price: 20, quantity: 2, isVeg: true, prepTimeMinutes: 4 }],
+      subtotal: 40,
+      totalAmount: 40,
+    },
+  ];
+
+  const insights = computeGenderOrderingInsights(orders, menu);
+  assert.equal(insights.boys.orderCount, 2);
+  assert.equal(insights.boys.topCategory, 'Dosa & Idli');
+  assert.equal(insights.boys.topDishes[0].itemId, 'item_dosa');
+  assert.equal(insights.girls.orderCount, 2);
+  assert.equal(insights.girls.topCategory, 'Beverages');
+  assert.equal(insights.girls.topDishes[0].itemId, 'item_chai');
+
+  const girlsRec = getRecommendedMenuItemsForGender('female', orders, menu, 2);
+  assert.equal(girlsRec.label, 'Popular with Girls');
+  assert.equal(girlsRec.items[0].item.id, 'item_chai');
+
+  const boysRec = getRecommendedMenuItemsForGender('male', orders, menu, 2);
+  assert.equal(boysRec.label, 'Popular with Boys');
+  assert.equal(boysRec.items[0].item.id, 'item_dosa');
+});
+

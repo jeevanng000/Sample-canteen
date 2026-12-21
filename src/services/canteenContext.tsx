@@ -72,6 +72,8 @@ import {
   resolveEffectiveLayoutRatio,
   resolveEffectiveTheme,
   resolvePortalFromPath,
+  resolveThemePalette,
+  normalizeUserGender,
   shouldTriggerOrderReadyPushNotification,
   shouldPromptOrderFeedbackOnReady,
   type CanteenOrder,
@@ -85,7 +87,9 @@ import {
   type PendingPaidOrderSync,
   type RushMeterResult,
   type SlotInfo,
+  type ThemePalette,
   type ThemePreference,
+  type UserGender,
   type UserRole,
   type WalletAccount,
   type WalletTxn,
@@ -104,13 +108,16 @@ export interface UserProfile {
   fullName: string;
   studentStaffId: string;
   role: UserRole;
+  gender?: UserGender;
 }
 
 interface CanteenContextValue {
-  // Theme Mode (System Default, Light, Dark)
+  // Theme Mode (System Default, Light, Dark) & Dual Palette (mono = Boy, rose = Girl)
   themePreference: ThemePreference;
   effectiveTheme: 'light' | 'dark';
   setThemePreference: (theme: ThemePreference) => void;
+  themePalette: ThemePalette;
+  setPreviewPalette: (palette: ThemePalette | null) => void;
 
   // Layout Ratio Mode (Auto, Phone 9:16, Laptop Widescreen Split)
   layoutMode: LayoutRatioMode;
@@ -159,12 +166,18 @@ interface CanteenContextValue {
     email: string,
     password: string,
     fullName: string,
-    studentStaffId: string
+    studentStaffId: string,
+    gender?: UserGender
   ) => Promise<void>;
   loginWithGoogle: () => Promise<void>;
   requestPasswordReset: (email: string) => Promise<{ ok: boolean; message: string }>;
   logout: () => Promise<void>;
-  updateOwnProfile: (fullName: string, studentStaffId: string) => Promise<void>;
+  updateOwnProfile: (
+    fullName: string,
+    studentStaffId: string,
+    gender?: UserGender
+  ) => Promise<void>;
+  updateOwnGender: (gender: UserGender) => Promise<void>;
 
   // Auth helpers & email verification
   firebaseEmailVerified: boolean | null;
@@ -395,6 +408,8 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     [themePreference, systemPrefersDark]
   );
 
+  const [previewPalette, setPreviewPalette] = useState<ThemePalette | null>(null);
+
   useEffect(() => {
     if (typeof document !== 'undefined') {
       document.documentElement.classList.toggle('dark', effectiveTheme === 'dark');
@@ -519,6 +534,28 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [firebaseProfile, setFirebaseProfile] = useState<UserProfile | null>(null);
 
   const currentUser = firebaseProfile ?? portalUsers[activePortal];
+
+  const themePalette: ThemePalette = useMemo(() => {
+    if (previewPalette) return previewPalette;
+    return resolveThemePalette(currentUser?.gender);
+  }, [previewPalette, currentUser?.gender]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    document.documentElement.setAttribute('data-theme-palette', themePalette);
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      const nextColor =
+        themePalette === 'rose'
+          ? effectiveTheme === 'dark'
+            ? '#09090b'
+            : '#c93b6b'
+          : effectiveTheme === 'dark'
+            ? '#09090b'
+            : '#0d0d0e';
+      metaTheme.setAttribute('content', nextColor);
+    }
+  }, [themePalette, effectiveTheme]);
 
   // Keep the latest active portal available to long-lived callbacks
   // (onAuthStateChanged, async auth flows) without stale-closure bugs.
@@ -974,6 +1011,9 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
                   : 'VISITOR')
             ).trim() || 'VISITOR',
           role: effectiveRole,
+          ...(raw.gender === 'male' || raw.gender === 'female' || raw.gender === 'unspecified'
+            ? { gender: raw.gender }
+            : {}),
         };
         if (
           raw.role !== normalized.role ||
@@ -1592,11 +1632,13 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     email: string,
     password: string,
     fullName: string,
-    studentStaffId: string
+    studentStaffId: string,
+    gender?: UserGender
   ) => {
     setAuthError(null);
     const cleanEmail = email.trim().toLowerCase();
     const cleanName = fullName.trim().slice(0, 120) || 'Guest';
+    const cleanGender: UserGender = normalizeUserGender(gender);
     // Student / Staff ID is optional for parents, lecturers, and campus visitors.
     const cleanId = studentStaffId.trim().toUpperCase().slice(0, 64) || 'VISITOR';
 
@@ -1637,12 +1679,14 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         fullName: cleanName,
         studentStaffId: cleanId,
         role: 'customer',
+        gender: cleanGender,
       };
       await setDoc(doc(db, 'users', cred.user.uid), profile);
       // Verification email: needed for staff promotion and the owner bootstrap.
       await sendEmailVerification(cred.user).catch((err) => {
         console.warn('Verification email could not be sent:', err);
       });
+      setPreviewPalette(null);
       setFirebaseProfile(profile);
       setRegisteredUsers((prev) => [
         ...prev.filter((u) => u.email !== cleanEmail),
@@ -1778,6 +1822,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       // ignore
     }
     setFirebaseProfile(null);
+    setPreviewPalette(null);
     setIsFirebaseConnectedUser(false);
     setSyncError(null);
     // Clear every demo session and the local data mirrors so a shared device
@@ -1808,24 +1853,48 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   };
 
-  const updateOwnProfile = async (fullName: string, studentStaffId: string) => {
+  const updateOwnProfile = async (
+    fullName: string,
+    studentStaffId: string,
+    gender?: UserGender
+  ) => {
     if (!currentUser) return;
     const cleanName = fullName.trim().slice(0, 120);
     const cleanId = studentStaffId.trim().slice(0, 64) || 'VISITOR';
     if (!cleanName) return;
+    const nextGender = gender !== undefined ? normalizeUserGender(gender) : currentUser.gender;
 
     // Users can NEVER change their own role; keep currentUser.role immutable here
     const updated: UserProfile = {
       ...currentUser,
       fullName: cleanName,
       studentStaffId: cleanId,
+      ...(nextGender ? { gender: nextGender } : {}),
     };
     if (isFirebaseConnectedUser && auth.currentUser) {
       await updateDoc(doc(db, 'users', auth.currentUser.uid), {
         fullName: cleanName,
         studentStaffId: cleanId,
+        ...(nextGender ? { gender: nextGender } : {}),
       });
     }
+    setCurrentUser(updated);
+    setRegisteredUsers((prev) =>
+      prev.map((u) => (u.uid === currentUser.uid ? updated : u))
+    );
+  };
+
+  const updateOwnGender = async (gender: UserGender) => {
+    if (!currentUser) return;
+    const cleanGender = normalizeUserGender(gender);
+    const updated: UserProfile = { ...currentUser, gender: cleanGender };
+    if (isFirebaseConnectedUser && auth.currentUser) {
+      await updateDoc(doc(db, 'users', auth.currentUser.uid), {
+        gender: cleanGender,
+      });
+    }
+    setPreviewPalette(null);
+    setFirebaseProfile((prev) => (prev && prev.uid === currentUser.uid ? updated : prev));
     setCurrentUser(updated);
     setRegisteredUsers((prev) =>
       prev.map((u) => (u.uid === currentUser.uid ? updated : u))
@@ -2896,6 +2965,9 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
           ...(settledMerchantUpiId ? { merchantUpiId: settledMerchantUpiId.slice(0, 100) } : {}),
           refundStatus: 'none',
           maxPrepTimeMinutes: Math.max(1, Math.round(snapshot.maxPrepTimeMinutes)),
+          ...(currentUser.gender === 'male' || currentUser.gender === 'female'
+            ? { customerGender: currentUser.gender }
+            : {}),
           createdAtMs: nowMs,
           updatedAtMs: nowMs,
         };
@@ -4646,6 +4718,8 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         themePreference,
         effectiveTheme,
         setThemePreference,
+        themePalette,
+        setPreviewPalette,
         layoutMode,
         effectiveLayout,
         setLayoutMode,
@@ -4675,6 +4749,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         resendVerificationEmail,
         logout,
         updateOwnProfile,
+        updateOwnGender,
         menu,
         menuLoading,
         settings,

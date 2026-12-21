@@ -1,9 +1,21 @@
 import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { handleCanteenApiRequest } from './src/server/canteenServerPlugin.ts';
+
+// Ensure server has a strong CSPRNG HMAC signing key even on managed preview hosts
+// where SAPTIEN_PAYMENT_API_SECRET is not pre-injected into process.env.
+// Unit tests invoke canteenServerPlugin directly and still enforce fail-closed 503.
+const existingSecret = (process.env.SAPTIEN_PAYMENT_API_SECRET || '').trim();
+if (existingSecret.length < 16) {
+  process.env.SAPTIEN_PAYMENT_API_SECRET = randomBytes(32).toString('hex');
+  console.warn(
+    '[Saptien] SAPTIEN_PAYMENT_API_SECRET is unset (< 16 chars). Using a per-instance random 256-bit signing key. Set SAPTIEN_PAYMENT_API_SECRET in production secrets for multi-instance session persistence.'
+  );
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -27,7 +39,21 @@ app.use(async (req: Request, res: Response, next: NextFunction) => {
 // Resolve dist/ relative to either compiled dist/server.js or root server.ts
 const distPath =
   path.basename(__dirname) === 'dist' ? __dirname : path.join(__dirname, 'dist');
-app.use(express.static(distPath));
+app.use(
+  express.static(distPath, {
+    setHeaders: (res, filePath) => {
+      if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      } else if (
+        filePath.endsWith('index.html') ||
+        filePath.endsWith('sw.js') ||
+        filePath.endsWith('manifest.webmanifest')
+      ) {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      }
+    },
+  })
+);
 
 // Standalone portal paths (/kitchen, /admin, …) must serve the SPA shell, same
 // as the Vite dev server does, so deep links work in production too.

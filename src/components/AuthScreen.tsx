@@ -8,7 +8,7 @@ import {
   Sun,
 } from 'lucide-react';
 import { useCanteen } from '../services/canteenContext';
-import { type ThemePreference } from '../utils/canteenLogic';
+import { resolveThemePalette, type ThemePreference, type UserGender } from '../utils/canteenLogic';
 import { SaptienLogo } from './SaptienLogo';
 
 interface AuthScreenProps {
@@ -30,6 +30,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
     clearAuthError,
     themePreference,
     setThemePreference,
+    themePalette,
+    setPreviewPalette,
   } = useCanteen();
 
   const [mode, setMode] = useState<'login' | 'signup'>('login');
@@ -37,6 +39,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
   const [studentStaffId, setStudentStaffId] = useState('');
+  const [gender, setGender] = useState<UserGender>('male');
   const [resetMessage, setResetMessage] = useState<string | null>(null);
 
   useEffect(() => {
@@ -48,6 +51,17 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
     setResetMessage(null);
   }, [activePortal]);
 
+  useEffect(() => {
+    return () => {
+      setPreviewPalette(null);
+    };
+  }, [setPreviewPalette]);
+
+  const handleSelectGender = (next: UserGender) => {
+    setGender(next);
+    setPreviewPalette(resolveThemePalette(next));
+  };
+
   const takesStaffSignup = activePortal === 'kitchen' || activePortal === 'admin';
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -55,7 +69,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
     if (activePortal !== 'order' || mode === 'login') {
       await loginWithEmail(email, password);
     } else {
-      await signupWithEmail(email, password, fullName, studentStaffId);
+      await signupWithEmail(email, password, fullName, studentStaffId, gender);
     }
   };
 
@@ -115,47 +129,97 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
   };
 
   return (
-    <div className="min-h-screen bg-[#f8f8f9] text-[#0d0d0e] dark:bg-[#09090b] dark:text-[#f4f4f5]">
+    <div className="auth-shell-root min-h-screen bg-[#f8f8f9] text-[#0d0d0e] dark:bg-[#09090b] dark:text-[#f4f4f5]">
       {/* Minimal Architectural Top Bar */}
-      <header className="border-b border-[#0d0d0e]/10 bg-white dark:border-white/10 dark:bg-[#09090b]">
-        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between px-4 sm:px-6 lg:px-8">
+      <header className="auth-shell-header border-b border-[#0d0d0e]/10 bg-white dark:border-white/10 dark:bg-[#09090b]">
+        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-2 px-4 sm:px-6 lg:px-8">
           <SaptienLogo variant="header" subtitle="Sapthagiri NPS University Canteen" />
-          <div
-            role="group"
-            aria-label="Theme mode"
-            className="inline-flex items-center border border-[#0d0d0e]/12 bg-[#f8f8f9] p-0.5 dark:border-white/12 dark:bg-[#141417]"
-          >
-            {themeOptions.map((opt) => {
-              const Icon = opt.icon;
-              const active = themePreference === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => setThemePreference(opt.id)}
-                  className={`inline-flex min-h-[28px] items-center gap-1 px-2.5 py-1 font-mono text-[10px] font-semibold uppercase tracking-[0.08em] transition cursor-pointer whitespace-nowrap ${
-                    active
-                      ? 'bg-[#0d0d0e] text-white dark:bg-[#f4f4f5] dark:text-[#09090b]'
-                      : 'text-[#66666e] hover:text-[#0d0d0e] dark:text-[#92929c] dark:hover:text-white'
+          <div className="flex items-center gap-1.5 sm:gap-2">
+            <div
+              role="group"
+              aria-label="Accent style"
+              className="mac-pill-inactive inline-flex items-center p-0.5"
+            >
+              <button
+                type="button"
+                aria-pressed={themePalette === 'mono'}
+                title="Black & White Bold"
+                onClick={() => handleSelectGender('male')}
+                className={`inline-flex min-h-[28px] items-center gap-1 px-2 py-1 font-mono text-[10px] font-semibold uppercase tracking-[0.06em] transition cursor-pointer whitespace-nowrap ${
+                  themePalette === 'mono'
+                    ? 'mac-pill-active'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-[#92929c] dark:hover:text-white'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`h-2 w-2 rounded-[1px] ${
+                    themePalette === 'mono'
+                      ? 'bg-white dark:bg-[#09090b]'
+                      : 'bg-[#0d0d0e] dark:bg-[#f4f4f5]'
                   }`}
-                >
-                  <Icon className="h-3 w-3" />
-                  <span className="hidden sm:inline">{opt.label}</span>
-                </button>
-              );
-            })}
+                />
+                <span className="hidden sm:inline">B&amp;W</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={themePalette === 'rose'}
+                title="Pink Accent"
+                onClick={() => handleSelectGender('female')}
+                className={`inline-flex min-h-[28px] items-center gap-1 px-2 py-1 font-mono text-[10px] font-semibold uppercase tracking-[0.06em] transition cursor-pointer whitespace-nowrap ${
+                  themePalette === 'rose'
+                    ? 'mac-pill-active'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-[#92929c] dark:hover:text-white'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`h-2 w-2 rounded-full ${
+                    themePalette === 'rose'
+                      ? 'bg-white dark:bg-[#09090b]'
+                      : 'bg-[#c93b6b] dark:bg-[#ec7fa4]'
+                  }`}
+                />
+                <span className="hidden sm:inline">Pink</span>
+              </button>
+            </div>
+            <div
+              role="group"
+              aria-label="Theme mode"
+              className="mac-pill-inactive inline-flex items-center p-0.5"
+            >
+              {themeOptions.map((opt) => {
+                const Icon = opt.icon;
+                const active = themePreference === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setThemePreference(opt.id)}
+                    className={`inline-flex min-h-[28px] items-center gap-1 px-2.5 py-1 font-mono text-[10px] font-semibold uppercase tracking-[0.08em] transition cursor-pointer whitespace-nowrap ${
+                      active
+                        ? 'mac-pill-active'
+                        : 'text-slate-600 hover:text-slate-900 dark:text-[#92929c] dark:hover:text-white'
+                    }`}
+                  >
+                    <Icon className="h-3 w-3" />
+                    <span className="hidden sm:inline">{opt.label}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
       </header>
 
       {/* Hairline Architectural Split Grid */}
       <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-12 lg:px-8 lg:py-16">
-        <div className="grid grid-cols-1 border border-[#0d0d0e]/12 bg-white dark:border-white/12 dark:bg-[#111113] lg:grid-cols-12">
+        <div className="auth-shell-frame grid grid-cols-1 border border-[#0d0d0e]/12 bg-white dark:border-white/12 dark:bg-[#111113] lg:grid-cols-12">
           {/* Left Panel: Editorial Brand Statement (stacks beneath form on mobile) */}
-          <section className="order-2 flex flex-col justify-between border-t border-[#0d0d0e]/12 p-6 sm:p-10 lg:order-1 lg:col-span-6 lg:border-t-0 lg:border-r dark:border-white/12">
+          <section className="auth-shell-divider order-2 flex flex-col justify-between border-t border-[#0d0d0e]/12 p-6 sm:p-10 lg:order-1 lg:col-span-6 lg:border-t-0 lg:border-r dark:border-white/12">
             <div>
-              <div className="flex items-center gap-2 font-mono text-[10px] font-semibold uppercase tracking-[0.18em] text-[#9e1f3a] dark:text-[#d9627a]">
+              <div className="auth-shell-accent text-canteen-accent flex items-center gap-2 font-mono text-[10px] font-semibold uppercase tracking-[0.18em]">
                 <span aria-hidden="true" className="inline-block h-1.5 w-1.5 bg-current" />
                 <span>{portalMeta.indexTag}</span>
               </div>
@@ -231,7 +295,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
             <div className="mx-auto w-full max-w-md">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 {activePortal === 'order' ? (
-                  <div className="inline-flex border border-[#0d0d0e]/14 bg-[#f8f8f9] p-0.5 dark:border-white/14 dark:bg-[#18181b]">
+                  <div className="mac-pill-inactive inline-flex p-0.5">
                     <button
                       type="button"
                       aria-pressed={mode === 'login'}
@@ -241,8 +305,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
                       }}
                       className={`min-h-[36px] px-4 py-1.5 font-mono text-[11px] font-semibold uppercase tracking-[0.1em] cursor-pointer whitespace-nowrap ${
                         mode === 'login'
-                          ? 'bg-[#0d0d0e] text-white dark:bg-[#f4f4f5] dark:text-[#09090b]'
-                          : 'text-[#66666e] hover:text-[#0d0d0e] dark:text-[#a1a1aa] dark:hover:text-white'
+                          ? 'mac-pill-active'
+                          : 'text-slate-600 hover:text-slate-900 dark:text-[#a1a1aa] dark:hover:text-white'
                       }`}
                     >
                       Log In
@@ -252,12 +316,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
                       aria-pressed={mode === 'signup'}
                       onClick={() => {
                         setMode('signup');
+                        setPreviewPalette(resolveThemePalette(gender));
                         clearAuthError();
                       }}
                       className={`min-h-[36px] px-4 py-1.5 font-mono text-[11px] font-semibold uppercase tracking-[0.1em] cursor-pointer whitespace-nowrap ${
                         mode === 'signup'
-                          ? 'bg-[#0d0d0e] text-white dark:bg-[#f4f4f5] dark:text-[#09090b]'
-                          : 'text-[#66666e] hover:text-[#0d0d0e] dark:text-[#a1a1aa] dark:hover:text-white'
+                          ? 'mac-pill-active'
+                          : 'text-slate-600 hover:text-slate-900 dark:text-[#a1a1aa] dark:hover:text-white'
                       }`}
                     >
                       Sign Up
@@ -275,7 +340,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
                     onClick={onOpenGuide}
                     className="inline-flex min-h-[36px] items-center gap-1.5 border border-[#0d0d0e]/14 px-3 py-1.5 font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-[#0d0d0e] hover:bg-[#f4f4f5] dark:border-white/14 dark:text-[#f4f4f5] dark:hover:bg-[#1f1f23] cursor-pointer whitespace-nowrap"
                   >
-                    <BookOpen className="h-3.5 w-3.5 text-[#9e1f3a] dark:text-[#d9627a]" />
+                    <BookOpen className="text-canteen-accent h-3.5 w-3.5" />
                     <span>Firebase Guide</span>
                   </button>
                 )}
@@ -306,7 +371,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
               {authError && (
                 <div
                   role="alert"
-                  className="mt-4 flex items-start gap-2.5 border border-[#9e1f3a]/35 bg-[#f9edf0] p-3 text-xs font-medium text-[#7a172e] dark:border-[#d9627a]/40 dark:bg-[#2a1219] dark:text-[#fbcfe8]"
+                  className="mt-4 flex items-start gap-2.5 border border-red-300 bg-red-50 p-3 text-xs font-medium text-red-900 dark:border-red-500/40 dark:bg-red-950/40 dark:text-red-200"
                 >
                   <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                   <span>{authError}</span>
@@ -354,6 +419,81 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
                         placeholder="CS23B018 or leave blank"
                         className="mt-1.5 block min-h-[44px] w-full rounded-[6px] border border-[#0d0d0e]/16 px-3.5 py-2 font-mono text-sm text-[#0d0d0e] focus:outline-hidden"
                       />
+                    </div>
+
+                    <div>
+                      <span className="block font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-[#52525b] dark:text-[#a1a1aa]">
+                        Gender &amp; Theme
+                      </span>
+                      <div
+                        role="radiogroup"
+                        aria-label="Select gender and matching theme"
+                        className="mt-1.5 grid grid-cols-3 gap-2"
+                      >
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={gender === 'male'}
+                          data-testid="signup-gender-male"
+                          onClick={() => handleSelectGender('male')}
+                          className={`flex min-h-[54px] flex-col items-start justify-center rounded-[6px] border px-3 py-2 text-left transition cursor-pointer ${
+                            gender === 'male'
+                              ? 'border-[#0d0d0e] bg-[#0d0d0e] text-white dark:border-[#f4f4f5] dark:bg-[#f4f4f5] dark:text-[#09090b]'
+                              : 'border-[#0d0d0e]/16 bg-white text-[#0d0d0e] hover:border-[#0d0d0e]/40 dark:border-white/16 dark:bg-[#141417] dark:text-[#f4f4f5]'
+                          }`}
+                        >
+                          <span className="font-display text-xs font-bold leading-none">Boy</span>
+                          <span className="mt-1 font-mono text-[9px] uppercase tracking-[0.06em] opacity-75">
+                            B&amp;W Bold
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={gender === 'female'}
+                          data-testid="signup-gender-female"
+                          onClick={() => handleSelectGender('female')}
+                          className={`flex min-h-[54px] flex-col items-start justify-center rounded-[6px] border px-3 py-2 text-left transition cursor-pointer ${
+                            gender === 'female'
+                              ? 'border-[#c93b6b] bg-[#c93b6b] text-white dark:border-[#ec7fa4] dark:bg-[#ec7fa4] dark:text-[#09090b]'
+                              : 'border-[#0d0d0e]/16 bg-white text-[#0d0d0e] hover:border-[#c93b6b] dark:border-white/16 dark:bg-[#141417] dark:text-[#f4f4f5] dark:hover:border-[#ec7fa4]'
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-1.5 font-display text-xs font-bold leading-none">
+                            <span>Girl</span>
+                            <span
+                              aria-hidden="true"
+                              className={`h-1.5 w-1.5 rounded-full ${
+                                gender === 'female'
+                                  ? 'bg-white dark:bg-[#09090b]'
+                                  : 'bg-[#c93b6b] dark:bg-[#ec7fa4]'
+                              }`}
+                            />
+                          </span>
+                          <span className="mt-1 font-mono text-[9px] uppercase tracking-[0.06em] opacity-75">
+                            Pink Accent
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={gender === 'unspecified'}
+                          data-testid="signup-gender-skip"
+                          onClick={() => handleSelectGender('unspecified')}
+                          className={`flex min-h-[54px] flex-col items-start justify-center rounded-[6px] border px-3 py-2 text-left transition cursor-pointer ${
+                            gender === 'unspecified'
+                              ? 'mac-pill-active'
+                              : 'border-[#0d0d0e]/16 bg-white text-[#52525b] hover:border-[#0d0d0e]/35 dark:border-white/16 dark:bg-[#141417] dark:text-[#a1a1aa]'
+                          }`}
+                        >
+                          <span className="font-display text-xs font-bold leading-none">Skip</span>
+                          <span className="mt-1 font-mono text-[9px] uppercase tracking-[0.06em] opacity-75">
+                            Classic
+                          </span>
+                        </button>
+                      </div>
                     </div>
                   </>
                 )}

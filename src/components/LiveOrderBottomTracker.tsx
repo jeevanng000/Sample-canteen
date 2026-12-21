@@ -87,7 +87,7 @@ export const LiveOrderBottomTracker: React.FC<LiveOrderBottomTrackerProps> = ({
                 onClick={() => setShowBillModal(true)}
                 className="mac-pill-inactive inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold text-slate-800 cursor-pointer whitespace-nowrap"
               >
-                <Printer className="h-3 w-3 text-[#9e1f3a] dark:text-[#d9627a]" />
+                <Printer className="text-canteen-accent h-3 w-3" />
                 <span>{isKitchenAccepted ? 'GST Token Bill' : 'Token Slip'}</span>
               </button>
 
@@ -114,7 +114,7 @@ export const LiveOrderBottomTracker: React.FC<LiveOrderBottomTrackerProps> = ({
             >
               <div
                 className={`progress-bar-shimmer h-full rounded-full transition-all duration-300 ease-out ${
-                  isPrepared ? 'bg-[#0d0d0e] dark:bg-[#f4f4f5]' : 'bg-[#9e1f3a] dark:bg-[#d9627a]'
+                  isPrepared ? 'bg-[#0d0d0e] dark:bg-[#f4f4f5]' : 'bg-canteen-accent'
                 }`}
                 style={{ width: `${etaInfo.progressPercent}%` }}
               />
@@ -132,7 +132,7 @@ export const LiveOrderBottomTracker: React.FC<LiveOrderBottomTrackerProps> = ({
                       idx === 3 ? 'justify-end text-right' : ''
                     } ${
                       current
-                        ? 'font-bold text-[#9e1f3a] dark:text-[#d9627a]'
+                        ? 'text-canteen-accent font-bold'
                         : reached
                           ? 'font-medium text-emerald-700 dark:text-emerald-300'
                           : 'text-slate-500 dark:text-slate-400'

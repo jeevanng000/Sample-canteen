@@ -97,12 +97,13 @@ service cloud.firestore {
 
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'email', 'fullName', 'studentStaffId', 'role']) &&
-        data.keys().hasOnly(['uid', 'email', 'fullName', 'studentStaffId', 'role', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'fullName', 'studentStaffId', 'role', 'gender', 'createdAt', 'updatedAt']) &&
         data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
         data.email is string && data.email.size() >= 5 && data.email.size() <= 160 &&
         data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120 &&
         data.studentStaffId is string && data.studentStaffId.size() <= 64 &&
-        data.role in ['customer', 'kitchen', 'admin'];
+        data.role in ['customer', 'kitchen', 'admin'] &&
+        (!('gender' in data) || data.gender in ['male', 'female', 'unspecified']);
     }
 
     function isValidMenuItem(data) {
@@ -310,7 +311,7 @@ service cloud.firestore {
           'paymentChannelLabel', 'merchantUpiId',
           'refundStatus', 'refundId', 'refundReason',
           'maxPrepTimeMinutes', 'readyAtMs', 'feedbackRating', 'feedbackTags',
-          'feedbackComment', 'feedbackSubmittedAtMs', 'createdAtMs', 'updatedAtMs'
+          'feedbackComment', 'feedbackSubmittedAtMs', 'customerGender', 'createdAtMs', 'updatedAtMs'
         ]) &&
         data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
         data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 160 &&
@@ -364,7 +365,8 @@ service cloud.firestore {
         (!('feedbackRating' in data) || (data.feedbackRating is int && data.feedbackRating >= 1 && data.feedbackRating <= 5)) &&
         (!('feedbackTags' in data) || (data.feedbackTags is list && data.feedbackTags.size() <= 8)) &&
         (!('feedbackComment' in data) || (data.feedbackComment is string && data.feedbackComment.size() <= 400)) &&
-        (!('feedbackSubmittedAtMs' in data) || data.feedbackSubmittedAtMs is number);
+        (!('feedbackSubmittedAtMs' in data) || data.feedbackSubmittedAtMs is number) &&
+        (!('customerGender' in data) || data.customerGender in ['male', 'female', 'unspecified']);
     }
 
     function isValidOrderUpdate(data) {
@@ -412,7 +414,7 @@ service cloud.firestore {
         ) || (
           request.auth.uid == userId &&
           !incoming().diff(existing()).affectedKeys().hasAny(['uid', 'email', 'role']) &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'studentStaffId', 'updatedAt']) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'studentStaffId', 'gender', 'updatedAt']) &&
           isValidUserProfile(incoming()) &&
           (!('updatedAt' in incoming()) || incoming().updatedAt is number)
         )
@@ -606,7 +608,9 @@ service cloud.firestore {
         incoming().totalAmount == existing().totalAmount &&
         incoming().paymentMode == existing().paymentMode &&
         incoming().paymentId == existing().paymentId &&
-        incoming().createdAtMs == existing().createdAtMs && (
+        incoming().createdAtMs == existing().createdAtMs &&
+        (!('customerGender' in existing()) || incoming().customerGender == existing().customerGender) &&
+        (
           isAdmin() ||
           (
             request.auth.uid == existing().userId &&
