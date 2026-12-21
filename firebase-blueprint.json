@@ -26,8 +26,7 @@
         },
         "studentStaffId": {
           "type": "string",
-          "description": "Campus roll number or staff ID",
-          "minLength": 1,
+          "description": "Optional campus roll number or staff ID (visitors/parents may leave empty or use VISITOR)",
           "maxLength": 64
         },
         "role": {
@@ -316,7 +315,6 @@
         },
         "studentStaffId": {
           "type": "string",
-          "minLength": 1,
           "maxLength": 64
         },
         "tokenNumber": {
@@ -360,7 +358,7 @@
         },
         "paymentMode": {
           "type": "string",
-          "enum": ["test", "cashfree", "saptienpay"]
+          "enum": ["test", "saptienpay", "wallet"]
         },
         "paymentId": {
           "type": "string",
@@ -439,6 +437,82 @@
         "paymentId",
         "refundStatus"
       ]
+    },
+    "WalletAccount": {
+      "title": "WalletAccount",
+      "description": "Per-user Saptien Wallet balance in whole INR rupees (non-negative).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "balance": {
+          "type": "number",
+          "description": "Whole INR rupee balance (>= 0, <= 50000)"
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["INR"]
+        },
+        "updatedAtMs": {
+          "type": "number"
+        },
+        "lastTxnId": {
+          "type": "string",
+          "maxLength": 128
+        }
+      },
+      "required": ["uid", "balance", "currency", "updatedAtMs"]
+    },
+    "WalletTxn": {
+      "title": "WalletTxn",
+      "description": "Immutable Saptien Wallet activity record for top-ups, order payments, and refunds.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "type": {
+          "type": "string",
+          "enum": ["credit", "debit"]
+        },
+        "amount": {
+          "type": "number"
+        },
+        "reason": {
+          "type": "string",
+          "enum": ["topup", "refund", "order_payment", "adjustment"]
+        },
+        "orderId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "tokenNumber": {
+          "type": "number"
+        },
+        "createdAtMs": {
+          "type": "number"
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 240
+        }
+      },
+      "required": ["id", "uid", "type", "amount", "reason", "createdAtMs", "createdBy", "note"]
     }
   },
   "firestore": {
@@ -473,6 +547,14 @@
     "/orders/{orderId}": {
       "schema": "CanteenOrder",
       "description": "Campus canteen orders"
+    },
+    "/wallets/{uid}": {
+      "schema": "WalletAccount",
+      "description": "Per-user Saptien Wallet balances"
+    },
+    "/wallet_txns/{txnId}": {
+      "schema": "WalletTxn",
+      "description": "Immutable Saptien Wallet history entries"
     }
   }
 }

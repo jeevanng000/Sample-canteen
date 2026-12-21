@@ -6,6 +6,8 @@ import {
   ClipboardList,
   Edit3,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileSpreadsheet,
   KeyRound,
   Landmark,
@@ -20,6 +22,7 @@ import {
   UserPlus,
   Users,
   Utensils,
+  Wallet,
 } from 'lucide-react';
 import { useCanteen } from '../services/canteenContext';
 import { authorizedFetch } from '../utils/apiClient';
@@ -35,6 +38,10 @@ import {
   type ReconciliationRow,
   type UserRole,
 } from '../utils/canteenLogic';
+import {
+  CounterTopUpModal,
+  type CounterTopUpCustomer,
+} from './CounterTopUpModal';
 import { MerchantCollectionSetupCard } from './MerchantCollectionSetupCard';
 import { PhysicalGstBillModal } from './PhysicalGstBillModal';
 
@@ -80,6 +87,8 @@ export const AdminDashboardView: React.FC = () => {
     removeStaffMember,
     orderRateLimit,
     clearAllOrders,
+    lookupUserWallet,
+    topUpCustomerWallet,
   } = useCanteen();
 
   const [activeTab, setActiveTab] = useState<AdminTab>('reconciliation');
@@ -107,6 +116,7 @@ export const AdminDashboardView: React.FC = () => {
   const [roleEmail, setRoleEmail] = useState('');
   const [targetRole, setTargetRole] = useState<UserRole>('kitchen');
   const [roleMessage, setRoleMessage] = useState<string | null>(null);
+  const [revealedAdminUids, setRevealedAdminUids] = useState<Record<string, boolean>>({});
 
   // New Kitchen/Admin Account Creation State
   const [staffFullName, setStaffFullName] = useState('');
@@ -122,13 +132,17 @@ export const AdminDashboardView: React.FC = () => {
     matchedCount: number;
     mismatchCount: number;
     dbTotalRevenue: number;
-    cfTotalCaptured: number;
+    gatewayTotalCaptured: number;
   } | null>(null);
   const [reconcileLoading, setReconcileLoading] = useState(false);
   const [simulateDiscrepancies, setSimulateDiscrepancies] = useState(false);
   const [clearOrdersMessage, setClearOrdersMessage] = useState<string | null>(null);
   const [settingsMessage, setSettingsMessage] = useState<string | null>(null);
   const [menuSaving, setMenuSaving] = useState(false);
+  const [isCounterTopUpOpen, setIsCounterTopUpOpen] = useState(false);
+  const [counterTopUpInitialCustomer, setCounterTopUpInitialCustomer] =
+    useState<CounterTopUpCustomer | null>(null);
+  const [walletBanner, setWalletBanner] = useState<string | null>(null);
 
   /**
    * Every setting/menu write goes through here so a rejected Firestore write is
@@ -148,11 +162,10 @@ export const AdminDashboardView: React.FC = () => {
       );
     }
   };
-  // Live Cashfree readiness from the API server (does not expose secrets).
+  // Live payment API health check (SaptienPay & Saptien Wallet).
   const [gatewayHealth, setGatewayHealth] = useState<{
-    configured: boolean;
-    environment: string;
-    apiTokenRequired: boolean;
+    saptienPay?: { configured: boolean; liveReady?: boolean };
+    wallet?: { enabled: boolean; currency: string };
   } | null>(null);
   const [gatewayHealthError, setGatewayHealthError] = useState<string | null>(null);
   const [reconcileFilter, setReconcileFilter] = useState<'all' | 'matched' | 'mismatch'>('all');
@@ -168,20 +181,20 @@ export const AdminDashboardView: React.FC = () => {
           Admin Access Only
         </h2>
         <p className="mt-1 text-xs text-red-700">
-          Only Canteen Administrators can access menu management, slot settings, analytics, and Cashfree reconciliation.
+          Only Canteen Administrators can access menu management, slot settings, analytics, and payment reconciliation.
         </p>
       </div>
     );
   }
 
-  // Probe the payment API once so the admin can see whether live Cashfree is
-  // actually armed (keys present) or still running the local test ledger.
   useEffect(() => {
     let active = true;
     authorizedFetch('/api/health')
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
       .then((data) => {
-        if (active && data?.cashfree) setGatewayHealth(data.cashfree);
+        if (active && (data?.saptienPay || data?.wallet)) {
+          setGatewayHealth({ saptienPay: data.saptienPay, wallet: data.wallet });
+        }
       })
       .catch(() => {
         if (active) setGatewayHealthError('Payment API server unreachable in this preview.');
@@ -191,7 +204,7 @@ export const AdminDashboardView: React.FC = () => {
     };
   }, []);
 
-  // Run server-side Cashfree reconciliation when tab opens or orders change
+  // Run server-side SaptienPay & Wallet reconciliation when tab opens or orders change
   const isDemoSession = Boolean(currentUser?.uid.startsWith('demo_'));
   useEffect(() => {
     if (isDemoSession) {
@@ -204,7 +217,7 @@ export const AdminDashboardView: React.FC = () => {
     async function runReconciliation() {
       setReconcileLoading(true);
       try {
-        const res = await authorizedFetch('/api/cashfree/reconcile', {
+        const res = await authorizedFetch('/api/reconcile', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -394,8 +407,12 @@ export const AdminDashboardView: React.FC = () => {
     [registeredUsers]
   );
 
+  const allCustomers = useMemo(
+    () => buildCustomerDirectoryDetails(registeredUsers, orders),
+    [registeredUsers, orders]
+  );
+
   const customerDirectory = useMemo(() => {
-    const allCustomers = buildCustomerDirectoryDetails(registeredUsers, orders);
     if (!customerSearch.trim()) return allCustomers;
     const q = customerSearch.trim().toLowerCase();
     return allCustomers.filter(
@@ -404,7 +421,7 @@ export const AdminDashboardView: React.FC = () => {
         c.email.toLowerCase().includes(q) ||
         c.studentStaffId.toLowerCase().includes(q)
     );
-  }, [registeredUsers, orders, customerSearch]);
+  }, [allCustomers, customerSearch]);
 
   const filteredAdminOrders = useMemo(() => {
     const sorted = [...orders].sort((a, b) => b.createdAtMs - a.createdAtMs);
@@ -443,11 +460,24 @@ export const AdminDashboardView: React.FC = () => {
             Saptien Payment Checking &amp; Admin Console
           </h1>
           <p className="text-xs text-slate-500">
-            SAPTHAGIRI NPS UNIVERSITY (/admin) · Cashfree Payment Reconciliation, Order Details, Customer Directory, Analytics &amp; Staff
+            SAPTHAGIRI NPS UNIVERSITY (/admin) · SaptienPay &amp; Wallet Reconciliation, Order Details, Customer Directory, Analytics &amp; Staff
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            data-testid="admin-open-counter-topup-btn"
+            onClick={() => {
+              setWalletBanner(null);
+              setCounterTopUpInitialCustomer(null);
+              setIsCounterTopUpOpen(true);
+            }}
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-amber-500 px-4 py-2 text-xs font-bold text-slate-950 transition hover:bg-amber-400 cursor-pointer whitespace-nowrap"
+          >
+            <Wallet className="h-4 w-4" />
+            <span>Counter Top-Up</span>
+          </button>
           <button
             type="button"
             onClick={() =>
@@ -1321,27 +1351,26 @@ export const AdminDashboardView: React.FC = () => {
                 }
                 className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-slate-50 px-4 py-2 text-xs font-bold text-slate-900 hover:bg-slate-100 cursor-pointer"
               >
-                TEST_MODE Flag: {settings.testMode ? 'ON (Test Pay)' : 'OFF (Live Cashfree)'}
+                TEST_MODE Flag: {settings.testMode ? 'ON (Test Pay)' : 'OFF (Live SaptienPay)'}
               </button>
             </div>
           </div>
 
-          {/* Live payment gateway readiness — SaptienPay built-in gateway is always active;
-              optional Cashfree keys in server .env are also reported. */}
+          {/* Live payment system readiness — SaptienPay (UPI) + Saptien Wallet */}
           <div className="mt-4 rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="font-bold text-slate-900">Payment gateway</span>
+                <span className="font-bold text-slate-900">Payment system</span>
                 <span className="rounded-full bg-emerald-100 px-2 py-0.5 font-semibold text-emerald-800">
-                  SaptienPay Built-In Gateway · ONLINE
+                  SaptienPay UPI · ONLINE
                 </span>
                 {gatewayHealthError ? (
                   <span className="rounded-full bg-amber-100 px-2 py-0.5 font-semibold text-amber-800">
                     {gatewayHealthError}
                   </span>
-                ) : gatewayHealth?.configured ? (
+                ) : gatewayHealth?.wallet?.enabled ? (
                   <span className="rounded-full bg-sky-100 px-2 py-0.5 font-semibold text-sky-800">
-                    Cashfree also connected · {gatewayHealth.environment}
+                    Saptien Wallet · ENABLED ({gatewayHealth.wallet.currency})
                   </span>
                 ) : null}
               </div>
@@ -1355,7 +1384,7 @@ export const AdminDashboardView: React.FC = () => {
               </button>
             </div>
             <p className="mt-1.5 leading-relaxed text-slate-600">
-              SaptienPay handles UPI QR, UPI ID, Debit/Credit Cards, NetBanking, and instant refunds with HMAC-SHA256 verification and automatic reconciliation in Payment Checking.
+              SaptienPay handles direct UPI QR / UPI ID payments with HMAC-SHA256 verification. Saptien Wallet stores prepaid campus balances for instant checkout, counter cash top-ups, and one-tap refunds.
             </p>
           </div>
 
@@ -1773,7 +1802,36 @@ export const AdminDashboardView: React.FC = () => {
                               {u.role}
                             </span>
                           </div>
-                          <p className="font-mono text-slate-500">{u.email}</p>
+                          {u.role === 'admin' ? (
+                            <div className="flex items-center gap-1.5">
+                              <p
+                                className={`font-mono text-slate-500 transition ${
+                                  revealedAdminUids[u.uid] ? '' : 'blur-[5px] select-none'
+                                }`}
+                              >
+                                {u.email}
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setRevealedAdminUids((prev) => ({
+                                    ...prev,
+                                    [u.uid]: !prev[u.uid],
+                                  }))
+                                }
+                                aria-label={revealedAdminUids[u.uid] ? 'Hide admin email' : 'Reveal admin email'}
+                                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:hover:bg-slate-800 cursor-pointer"
+                              >
+                                {revealedAdminUids[u.uid] ? (
+                                  <EyeOff className="h-3.5 w-3.5" />
+                                ) : (
+                                  <Eye className="h-3.5 w-3.5" />
+                                )}
+                              </button>
+                            </div>
+                          ) : (
+                            <p className="font-mono text-slate-500">{u.email}</p>
+                          )}
                         </div>
 
                         <div className="flex items-center gap-2">
@@ -1951,8 +2009,8 @@ export const AdminDashboardView: React.FC = () => {
                         Order ID: {ord.id} · Payment:{' '}
                         {ord.paymentMode === 'saptienpay'
                           ? ord.paymentChannelLabel || 'SaptienPay'
-                          : ord.paymentMode === 'cashfree'
-                            ? 'Cashfree'
+                          : ord.paymentMode === 'wallet'
+                            ? 'Saptien Wallet'
                             : 'Test'}{' '}
                         ({ord.paymentId})
                         {ord.merchantUpiId ? ` → ${ord.merchantUpiId}` : ''}
@@ -2163,6 +2221,25 @@ export const AdminDashboardView: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => {
+                          setWalletBanner(null);
+                          setCounterTopUpInitialCustomer({
+                            uid: cust.uid,
+                            fullName: cust.fullName,
+                            email: cust.email,
+                            studentStaffId: cust.studentStaffId,
+                            role: cust.role,
+                          });
+                          setIsCounterTopUpOpen(true);
+                        }}
+                        className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-[11px] font-bold text-amber-900 hover:bg-amber-100 cursor-pointer"
+                      >
+                        <Wallet className="h-3.5 w-3.5" />
+                        <span>Top up wallet</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
                           setOrderSearch(cust.email);
                           setOrderStatusFilter('all');
                           setActiveTab('orders');
@@ -2211,16 +2288,16 @@ export const AdminDashboardView: React.FC = () => {
         </section>
       )}
 
-      {/* TAB 5: DAILY CASHFREE RECONCILIATION */}
+      {/* TAB 5: DAILY SAPTIENPAY & WALLET RECONCILIATION */}
       {activeTab === 'reconciliation' && (
         <section className="space-y-5 rounded-3xl border border-slate-200 bg-white p-6">
           <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
             <div>
               <h2 className="font-display text-lg font-bold text-slate-900">
-                Daily Cashfree Payment &amp; Settlement Reconciliation
+                Daily SaptienPay &amp; Wallet Reconciliation
               </h2>
               <p className="text-xs text-slate-500">
-                Server-side comparison of paid Firestore orders vs. Cashfree gateway captures &amp; refunds
+                Server-side comparison of paid Firestore orders vs. SaptienPay &amp; Wallet ledger records
               </p>
             </div>
 
@@ -2253,7 +2330,7 @@ export const AdminDashboardView: React.FC = () => {
                 <RefreshCw className="h-3.5 w-3.5" />
                 <span>
                   {simulateDiscrepancies
-                    ? 'Showing Sample Gateway Mismatches'
+                    ? 'Showing Sample Ledger Mismatches'
                     : 'Strict Live Ledger Only'}
                 </span>
               </button>
@@ -2281,9 +2358,9 @@ export const AdminDashboardView: React.FC = () => {
                 </p>
               </div>
               <div className="rounded-2xl bg-slate-50 p-3.5">
-                <p className="text-xs text-slate-500">DB vs Cashfree Net</p>
+                <p className="text-xs text-slate-500">DB vs Ledger Net</p>
                 <p className="mt-1 font-mono text-sm font-bold text-slate-900 tabular-nums">
-                  ₹{reconcileSummary.dbTotalRevenue} vs ₹{reconcileSummary.cfTotalCaptured}
+                  ₹{reconcileSummary.dbTotalRevenue} vs ₹{reconcileSummary.gatewayTotalCaptured}
                 </p>
               </div>
             </div>
@@ -2335,7 +2412,7 @@ export const AdminDashboardView: React.FC = () => {
 
           {reconcileLoading ? (
             <div className="py-8 text-center text-xs text-slate-500">
-              Reconciling database orders with Cashfree gateway...
+              Reconciling database orders with SaptienPay &amp; Wallet ledger...
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -2343,10 +2420,10 @@ export const AdminDashboardView: React.FC = () => {
                 <thead>
                   <tr className="border-b border-slate-200 text-slate-500">
                     <th className="py-3 pr-4 font-semibold">Token &amp; Order ID</th>
-                    <th className="px-4 py-3 font-semibold">Student Email</th>
+                    <th className="px-4 py-3 font-semibold">Email</th>
                     <th className="px-4 py-3 font-semibold">Slot</th>
                     <th className="px-4 py-3 text-right font-semibold">DB Amount</th>
-                    <th className="px-4 py-3 text-right font-semibold">Cashfree Amount</th>
+                    <th className="px-4 py-3 text-right font-semibold">Ledger Amount</th>
                     <th className="px-4 py-3 font-semibold">Reconciliation Status</th>
                     <th className="py-3 pl-4 font-semibold">Audit Note</th>
                   </tr>
@@ -2370,7 +2447,7 @@ export const AdminDashboardView: React.FC = () => {
                           ₹{row.dbAmount}
                         </td>
                         <td className="px-4 py-3.5 text-right font-mono font-bold text-slate-900 tabular-nums">
-                          {row.cfCapturedAmount !== null ? `₹${row.cfCapturedAmount}` : '—'}
+                          {row.gatewayCapturedAmount !== null ? `₹${row.gatewayCapturedAmount}` : '—'}
                         </td>
                         <td className="px-4 py-3.5">
                           <span
@@ -2396,6 +2473,35 @@ export const AdminDashboardView: React.FC = () => {
           )}
         </section>
       )}
+
+      {walletBanner && (
+        <div
+          role="status"
+          className="fixed bottom-5 right-5 z-40 flex items-center gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-bold text-emerald-900 shadow-lg"
+        >
+          <span>{walletBanner}</span>
+          <button
+            type="button"
+            onClick={() => setWalletBanner(null)}
+            className="underline cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      <CounterTopUpModal
+        isOpen={isCounterTopUpOpen}
+        onClose={() => {
+          setIsCounterTopUpOpen(false);
+          setCounterTopUpInitialCustomer(null);
+        }}
+        customers={allCustomers}
+        initialCustomer={counterTopUpInitialCustomer}
+        onLookupWallet={lookupUserWallet}
+        onSubmitTopUp={topUpCustomerWallet}
+        onSuccessBanner={(msg) => setWalletBanner(msg)}
+      />
 
       {/* Physical 80mm Thermal GST Bill Modal */}
       <PhysicalGstBillModal

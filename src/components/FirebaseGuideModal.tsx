@@ -1,6 +1,5 @@
 import React from 'react';
 import { BookOpen, CheckCircle2, ShieldAlert, Terminal, X } from 'lucide-react';
-import { BOOTSTRAPPED_ADMIN_EMAIL } from '../utils/canteenLogic';
 
 interface FirebaseGuideModalProps {
   isOpen: boolean;
@@ -87,7 +86,7 @@ export const FirebaseGuideModal: React.FC<FirebaseGuideModalProps> = ({ isOpen, 
                 Click <strong>Update</strong>. Once you are an admin, you can promote any other user to <code className="font-mono">&quot;kitchen&quot;</code> or <code className="font-mono">&quot;admin&quot;</code> directly from the in-app <strong>Admin → Roles</strong> tab!
               </li>
               <li>
-                <em>Note:</em> Your project owner email (<code className="font-mono font-semibold">{BOOTSTRAPPED_ADMIN_EMAIL}</code>) is also bootstrapped in <code className="font-mono">firestore.rules</code> for immediate admin access.
+                <em>Note:</em> The configured project owner account (set via <code className="font-mono">SAPTIEN_ADMIN_EMAIL</code> on the server and protected in <code className="font-mono">firestore.rules</code>) receives admin access automatically without exposing the email in the browser bundle.
               </li>
             </ol>
           </section>
@@ -95,43 +94,36 @@ export const FirebaseGuideModal: React.FC<FirebaseGuideModalProps> = ({ isOpen, 
           <section className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4">
             <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900">
               <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-              3. How to Connect Cashfree Payment Gateway (Sandbox &amp; Production)
+              3. SaptienPay (UPI) &amp; Saptien Wallet Setup
             </h3>
             <ol className="mt-2 list-decimal space-y-1.5 pl-5 text-xs text-slate-700">
               <li>
-                <strong>Get API Keys:</strong> Log in to{' '}
-                <code className="font-mono font-semibold">merchant.cashfree.com</code> &rarr;{' '}
-                <strong>Developers &rarr; API Keys</strong> and copy your{' '}
-                <code className="font-mono">App ID (x-client-id)</code> and{' '}
-                <code className="font-mono">Secret Key (x-client-secret)</code>.
+                <strong>Configure Your Receiving UPI ID:</strong> Open{' '}
+                <strong>Payment &amp; Admin &rarr; Settings</strong> and enter the canteen&apos;s real UPI ID, business name, and optional payout details.
               </li>
               <li>
-                <strong>Set Server Environment Variables:</strong> Add them to your{' '}
-                <code className="font-mono">.env</code> file (never expose the Secret Key in frontend code):
+                <strong>Set Server Signing Secret:</strong> Add a strong secret in your{' '}
+                <code className="font-mono">.env</code> file (never expose it in frontend code):
                 <pre className="mt-1 overflow-x-auto rounded-lg bg-slate-900 p-2.5 font-mono text-[11px] text-amber-300">
-{`CASHFREE_APP_ID=your_cashfree_app_id
-CASHFREE_SECRET_KEY=your_cashfree_secret_key
-CASHFREE_ENV=SANDBOX   # Change to PRODUCTION when going live`}
+{`SAPTIEN_PAYMENT_API_SECRET=replace_with_a_long_random_secret`}
                 </pre>
               </li>
               <li>
                 <strong>Built-In Backend Endpoints (Already Wired in Saptien):</strong>
                 <ul className="mt-1 list-disc pl-4 space-y-0.5 text-[11px] text-slate-600">
                   <li>
-                    <code className="font-mono font-semibold">POST /api/cashfree/create-order</code>: Calls Cashfree PG v2023-08-01 (<code className="font-mono">/pg/orders</code>) to generate a <code className="font-mono">payment_session_id</code>.
+                    <code className="font-mono font-semibold">POST /api/gateway/sessions</code> &amp; <code className="font-mono">/verify</code>: Creates and verifies HMAC-signed SaptienPay UPI sessions.
                   </li>
                   <li>
-                    <code className="font-mono font-semibold">POST /api/cashfree/refund</code>: Issues instant automated refunds (<code className="font-mono">/pg/orders/&#123;order_id&#125;/refunds</code>) when a student cancels while <code className="font-mono">placed</code> or Kitchen marks an item Sold Out.
+                    <code className="font-mono font-semibold">POST /api/wallet/topup</code>, <code className="font-mono">/pay</code> &amp; <code className="font-mono">/refund</code>: Manages counter cash top-ups, atomic wallet checkouts, and idempotent refunds to Saptien Wallet.
                   </li>
                   <li>
-                    <code className="font-mono font-semibold">POST /api/cashfree/reconcile</code>: Reconciles database orders vs. Cashfree settlement records in the <strong>Admin &rarr; Cashfree</strong> tab.
+                    <code className="font-mono font-semibold">POST /api/reconcile</code>: Compares paid Firestore orders against SaptienPay &amp; Wallet records in the <strong>Admin &rarr; Reconciliation</strong> tab.
                   </li>
                 </ul>
               </li>
               <li>
-                <strong>Switch from Test Mode to Live Cashfree Checkout:</strong> Open{' '}
-                <strong>3. Payment &amp; Admin &rarr; Overview / Controls</strong> and toggle{' '}
-                <strong>Payment Mode</strong> from <em>Test Mode</em> to <em>Live Cashfree PG</em>.
+                <strong>Go Live Safely:</strong> Once your real UPI ID is verified in Admin settings, turn <strong>Test Mode OFF</strong> so students, lecturers, parents, and visitors pay via live UPI or Saptien Wallet.
               </li>
             </ol>
           </section>

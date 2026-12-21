@@ -6,6 +6,8 @@ coverage/
 .DS_Store
 *.log
 .saptien-live-state.json
+.saptien-server-state.json
+.saptien-server-state.json.tmp*
+.tmp-saptien-*
 .env*
 !.env.example
-dev-dist/

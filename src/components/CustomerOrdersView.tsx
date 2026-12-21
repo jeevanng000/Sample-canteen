@@ -864,7 +864,7 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
                       <span>Physical GST Token Bill prints automatically once Kitchen accepts</span>
                     ) : order.refundStatus === 'processed' ? (
                       <span className="font-medium text-emerald-700">
-                        Refunded ₹{order.totalAmount} via Cashfree API
+                        Refunded ₹{order.totalAmount} to Saptien Wallet
                         {order.refundId ? ` (${order.refundId})` : ''}
                       </span>
                     ) : order.refundStatus === 'pending' || order.refundStatus === 'processing' ? (
@@ -995,7 +995,7 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
       <PaymentTermsModal
         isOpen={isPaymentTermsOpen}
         onClose={() => setIsPaymentTermsOpen(false)}
-        contextLabel="Saptien Order, Cancellation, 20-Min Pickup & Cashfree Refund Policy"
+        contextLabel="Saptien Order, Cancellation, 20-Min Pickup & Saptien Wallet Refund Policy"
       />
     </div>
   );

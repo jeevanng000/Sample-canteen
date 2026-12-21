@@ -15,6 +15,7 @@ import {
   SlidersHorizontal,
   Timer,
   Trash2,
+  Wallet,
   XCircle,
 } from 'lucide-react';
 import { useCanteen } from '../services/canteenContext';
@@ -22,6 +23,7 @@ import {
   calculateStartCookingUrgency,
   formatTime12Hour,
   generateGstTaxBill,
+  isOrderRefundableToWallet,
   parseTimeToMinutes,
   resolveMenuItemInventoryCount,
   type CanteenOrder,
@@ -46,6 +48,9 @@ export const KitchenQueueView: React.FC = () => {
     advanceKitchenOrderStatus,
     verifyOrderPaymentUtr,
     rejectKitchenOrderWithRefund,
+    refundOrderToWallet,
+    topUpCustomerWallet,
+    lookupUserWallet,
     simulateOrderAgedReadyForNoShow,
     toggleMenuItemAvailability,
     updateMenuItemInventory,
@@ -61,6 +66,17 @@ export const KitchenQueueView: React.FC = () => {
   const [feedbackBanner, setFeedbackBanner] = useState<string | null>(null);
   const [printedBillOrderId, setPrintedBillOrderId] = useState<string | null>(null);
   const [stockInputDrafts, setStockInputDrafts] = useState<Record<string, string>>({});
+  const [confirmRefundOrder, setConfirmRefundOrder] = useState<CanteenOrder | null>(null);
+  const [refundSubmitting, setRefundSubmitting] = useState(false);
+  const [topUpTarget, setTopUpTarget] = useState<{
+    uid: string;
+    name: string;
+    email: string;
+    currentBalance: number;
+  } | null>(null);
+  const [topUpAmount, setTopUpAmount] = useState('100');
+  const [topUpNote, setTopUpNote] = useState('Counter cash top-up');
+  const [topUpSubmitting, setTopUpSubmitting] = useState(false);
 
   // Restrict access to kitchen and admin roles only
   if (!currentUser || (currentUser.role !== 'kitchen' && currentUser.role !== 'admin')) {
@@ -177,19 +193,65 @@ export const KitchenQueueView: React.FC = () => {
     try {
       const refund = await rejectKitchenOrderWithRefund(
         orderId,
-        'Rejected by kitchen — automatic Cashfree refund issued'
+        'Rejected by kitchen — refunded to Saptien Wallet'
       );
       if (refund?.refundStatus === 'processed') {
         setFeedbackBanner(
-          `Order #${tokenNumber} rejected. Refund ${refund.refundId} processed automatically.`
+          `Order #${tokenNumber} rejected and refunded to wallet (${refund.refundId}).`
         );
       } else if (refund) {
         setFeedbackBanner(
-          `Order #${tokenNumber} rejected — the refund FAILED (${refund.refundReason}). Please retry it from the counter.`
+          `Order #${tokenNumber} rejected — refund needs counter check (${refund.refundReason}).`
         );
       }
     } catch (err) {
       setFeedbackBanner(err instanceof Error ? err.message : 'Could not reject the order.');
+    }
+  };
+
+  const handleConfirmRefundToWallet = async () => {
+    if (!confirmRefundOrder) return;
+    setRefundSubmitting(true);
+    try {
+      const res = await refundOrderToWallet(
+        confirmRefundOrder.id,
+        `Refunded to Saptien Wallet · Token #${confirmRefundOrder.tokenNumber}`
+      );
+      setFeedbackBanner(res.message);
+      setConfirmRefundOrder(null);
+    } catch (err) {
+      setFeedbackBanner(
+        err instanceof Error ? err.message : 'Could not refund order to wallet.'
+      );
+    } finally {
+      setRefundSubmitting(false);
+    }
+  };
+
+  const handleOpenTopUp = async (order: CanteenOrder) => {
+    const acct = await lookupUserWallet(order.userId);
+    setTopUpAmount('100');
+    setTopUpNote('Counter cash top-up');
+    setTopUpTarget({
+      uid: order.userId,
+      name: order.userName,
+      email: order.userEmail,
+      currentBalance: acct.balance,
+    });
+  };
+
+  const handleSubmitTopUp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!topUpTarget) return;
+    setTopUpSubmitting(true);
+    try {
+      const res = await topUpCustomerWallet(topUpTarget.uid, Number(topUpAmount), topUpNote);
+      setFeedbackBanner(res.message);
+      setTopUpTarget(null);
+    } catch (err) {
+      setFeedbackBanner(err instanceof Error ? err.message : 'Could not top up wallet.');
+    } finally {
+      setTopUpSubmitting(false);
     }
   };
 
@@ -204,7 +266,7 @@ export const KitchenQueueView: React.FC = () => {
       setFeedbackBanner(
         nextAvailable
           ? `${itemName} marked Available and restored in stock.`
-          : `${itemName} marked Unavailable (Sold Out). Any unstarted 'placed' orders with this item were automatically refunded via Cashfree.`
+          : `${itemName} marked Unavailable (Sold Out). Any unstarted 'placed' orders with this item were refunded to Saptien Wallet.`
       );
     } catch (err) {
       setFeedbackBanner(
@@ -936,7 +998,26 @@ export const KitchenQueueView: React.FC = () => {
                   </p>
                 </div>
               </div>
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleOpenTopUp(order)}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer"
+                >
+                  <Wallet className="h-3.5 w-3.5" />
+                  <span>Top up wallet</span>
+                </button>
+                {isOrderRefundableToWallet(order) && (
+                  <button
+                    type="button"
+                    data-testid={`kitchen-refund-wallet-${order.id}`}
+                    onClick={() => setConfirmRefundOrder(order)}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-900 hover:bg-emerald-100 cursor-pointer"
+                  >
+                    <Wallet className="h-3.5 w-3.5" />
+                    <span>Refund to wallet</span>
+                  </button>
+                )}
                 {order.status === 'collected' && (
                   <button
                     type="button"
@@ -953,7 +1034,12 @@ export const KitchenQueueView: React.FC = () => {
                   </p>
                   {order.refundStatus === 'processed' && (
                     <p className="font-mono text-[11px] font-semibold text-emerald-700">
-                      Refunded ({order.refundId})
+                      Refunded to wallet ({order.refundId})
+                    </p>
+                  )}
+                  {(order.refundStatus === 'pending' || order.refundStatus === 'processing') && (
+                    <p className="font-mono text-[11px] font-semibold text-amber-700">
+                      Refund pending
                     </p>
                   )}
                 </div>
@@ -1101,6 +1187,129 @@ export const KitchenQueueView: React.FC = () => {
           })}
         </div>
       </section>
+
+      {/* Confirm Refund to Saptien Wallet Sheet */}
+      {confirmRefundOrder && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm refund to Saptien Wallet"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 p-0 sm:items-center sm:p-4"
+          onClick={() => !refundSubmitting && setConfirmRefundOrder(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-t-3xl bg-white p-6 shadow-2xl sm:rounded-3xl dark:bg-slate-900"
+          >
+            <div className="flex items-center gap-3">
+              <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-800">
+                <Wallet className="h-5 w-5" />
+              </div>
+              <div>
+                <h3 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+                  Credit ₹{confirmRefundOrder.totalAmount} to their Saptien Wallet?
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Token #{confirmRefundOrder.tokenNumber} · {confirmRefundOrder.userName}
+                </p>
+              </div>
+            </div>
+            <p className="mt-4 rounded-2xl bg-slate-50 p-3 text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+              This adds <strong>₹{confirmRefundOrder.totalAmount}</strong> to their wallet balance right away. Each order can only be refunded once.
+            </p>
+            <div className="mt-5 grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                disabled={refundSubmitting}
+                onClick={() => setConfirmRefundOrder(null)}
+                className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                data-testid="confirm-refund-wallet-btn"
+                disabled={refundSubmitting}
+                onClick={() => void handleConfirmRefundToWallet()}
+                className="min-h-[44px] rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-50 cursor-pointer"
+              >
+                {refundSubmitting ? 'Refunding...' : `Confirm ₹${confirmRefundOrder.totalAmount}`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Counter Cash Top-Up Modal */}
+      {topUpTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Top up Saptien Wallet"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 p-0 sm:items-center sm:p-4"
+          onClick={() => !topUpSubmitting && setTopUpTarget(null)}
+        >
+          <form
+            onSubmit={handleSubmitTopUp}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md space-y-4 rounded-t-3xl bg-white p-6 shadow-2xl sm:rounded-3xl dark:bg-slate-900"
+          >
+            <div>
+              <h3 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+                Top up Saptien Wallet
+              </h3>
+              <p className="text-xs text-slate-500">
+                {topUpTarget.name} · {topUpTarget.email} · Current balance:{' '}
+                <strong className="font-mono">₹{topUpTarget.currentBalance}</strong>
+              </p>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Cash received (₹1 – ₹10,000)
+              </label>
+              <input
+                type="number"
+                required
+                min={1}
+                max={10000}
+                step={1}
+                value={topUpAmount}
+                onChange={(e) => setTopUpAmount(e.target.value)}
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 px-3.5 py-2 font-mono text-base font-bold text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Note (optional)
+              </label>
+              <input
+                type="text"
+                maxLength={120}
+                value={topUpNote}
+                onChange={(e) => setTopUpNote(e.target.value)}
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 px-3.5 py-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                disabled={topUpSubmitting}
+                onClick={() => setTopUpTarget(null)}
+                className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={topUpSubmitting}
+                className="min-h-[44px] rounded-xl bg-amber-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400 disabled:opacity-50 cursor-pointer"
+              >
+                {topUpSubmitting ? 'Adding...' : `Add ₹${topUpAmount || 0}`}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Physical 80mm Thermal GST Bill & Counter Token Modal */}
       <PhysicalGstBillModal

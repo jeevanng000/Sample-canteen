@@ -96,7 +96,7 @@ export interface CanteenOrder {
   discount: number;
   totalAmount: number;
   status: OrderStatus;
-  paymentMode: 'test' | 'cashfree' | 'saptienpay';
+  paymentMode: 'test' | 'saptienpay' | 'wallet';
   paymentId: string;
   upiUtr?: string;
   paymentVerificationStatus?: PaymentVerificationStatus;
@@ -134,11 +134,78 @@ export interface StartCookingUrgency {
   countdownLabel: string;
 }
 
-export interface CashfreePaymentRecord {
-  cfPaymentId: string;
+export type WalletTxnType = 'credit' | 'debit';
+export type WalletTxnReason = 'topup' | 'refund' | 'order_payment' | 'adjustment';
+
+export interface WalletAccount {
+  uid: string;
+  balance: number; // integer INR rupees >= 0
+  currency: 'INR';
+  updatedAtMs: number;
+  lastTxnId?: string;
+}
+
+export interface WalletTxn {
+  id: string;
+  uid: string;
+  type: WalletTxnType;
+  amount: number; // positive integer INR rupees >= 1
+  reason: WalletTxnReason;
+  orderId?: string;
+  tokenNumber?: number;
+  createdAtMs: number;
+  createdBy: string; // staff uid, user uid, or "kitchen"/"system"
+  note: string;
+}
+
+export function evaluateWalletPayment(balance: number, totalAmount: number): {
+  canPay: boolean;
+  safeBalance: number;
+  safeTotal: number;
+  shortfall: number;
+  message: string | null;
+} {
+  const safeBalance = Math.max(0, Math.floor(Number(balance) || 0));
+  const safeTotal = Math.max(1, Math.round(Number(totalAmount) || 0));
+  if (safeBalance >= safeTotal) {
+    return { canPay: true, safeBalance, safeTotal, shortfall: 0, message: null };
+  }
+  const shortfall = safeTotal - safeBalance;
+  return {
+    canPay: false,
+    safeBalance,
+    safeTotal,
+    shortfall,
+    message: `Wallet balance ₹${safeBalance} — need ₹${shortfall} more. Pay with UPI or ask the counter to top up.`,
+  };
+}
+
+export function isOrderRefundableToWallet(
+  order: Pick<CanteenOrder, 'status' | 'refundStatus' | 'totalAmount'> | null | undefined
+): boolean {
+  if (!order) return false;
+  if (order.refundStatus === 'processed') return false;
+  if ((Number(order.totalAmount) || 0) <= 0) return false;
+  return ['placed', 'preparing', 'ready', 'cancelled', 'rejected'].includes(order.status);
+}
+
+export function buildWalletTxnLabel(txn: Pick<WalletTxn, 'reason' | 'tokenNumber' | 'note'>): string {
+  const tokenPart =
+    typeof txn.tokenNumber === 'number' && txn.tokenNumber > 0
+      ? ` · Order #T-${txn.tokenNumber}`
+      : '';
+  if (txn.reason === 'refund') return `Refund${tokenPart}`;
+  if (txn.reason === 'order_payment') return `Order payment${tokenPart}`;
+  if (txn.reason === 'topup') return txn.note?.trim() || 'Counter top-up';
+  return txn.note?.trim() || 'Wallet adjustment';
+}
+
+export interface PaymentLedgerRecord {
+  paymentRefId: string;
   orderId: string;
   tokenNumber: number;
   customerEmail: string;
+  paymentMode: 'saptienpay' | 'wallet' | 'test';
   capturedAmount: number;
   paymentStatus: 'SUCCESS' | 'REFUNDED' | 'FAILED';
   refundedAmount: number;
@@ -152,45 +219,37 @@ export interface ReconciliationRow {
   customerEmail: string;
   slotTime: string;
   orderStatus: OrderStatus;
+  paymentMode: 'saptienpay' | 'wallet' | 'test';
   dbAmount: number;
-  cfPaymentId: string | null;
-  cfCapturedAmount: number | null;
-  cfStatus: string | null;
+  paymentRefId: string | null;
+  gatewayCapturedAmount: number | null;
+  gatewayStatus: string | null;
   refundStatus: RefundStatus;
   reconciliationStatus:
     | 'MATCHED'
     | 'AMOUNT_MISMATCH'
-    | 'MISSING_IN_CASHFREE'
+    | 'MISSING_IN_LEDGER'
     | 'MISSING_IN_DB'
     | 'REFUND_MISMATCH';
   discrepancyNote: string;
 }
 
-export const BOOTSTRAPPED_ADMIN_EMAIL = 'jeevankingdimpu@gmail.com';
+/**
+ * Validates any standard email address so students, lecturers, parents, and
+ * visitors can sign up, sign in, and place orders without domain restrictions.
+ */
+export function isValidEmail(email: string): boolean {
+  const normalized = email.trim().toLowerCase();
+  if (!normalized || normalized.length < 5 || normalized.length > 160) return false;
+  return /^[^\s@]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}$/.test(normalized);
+}
 
 /**
- * Validates college email address or bootstrapped admin email.
- * Accepts standard college domains (.edu, .ac.in, .edu.in, college.edu, campus.edu)
- * or the bootstrapped admin email so the owner can always sign in.
+ * Kept for backwards compatibility with existing imports.
+ * Ordering is now open to all valid email addresses (not restricted to campus domains).
  */
 export function isValidCollegeEmail(email: string): boolean {
-  const normalized = email.trim().toLowerCase();
-  if (!normalized || !normalized.includes('@')) return false;
-  if (normalized === BOOTSTRAPPED_ADMIN_EMAIL) return true;
-  const domain = normalized.split('@')[1] || '';
-  return (
-    domain.endsWith('.edu') ||
-    domain.endsWith('.ac.in') ||
-    domain.endsWith('.edu.in') ||
-    domain.endsWith('.org.in') ||
-    domain.includes('sapthagiri') ||
-    domain.includes('snpsu') ||
-    domain.includes('college') ||
-    domain.includes('campus') ||
-    domain.includes('univ') ||
-    domain.includes('iit') ||
-    domain.includes('nit')
-  );
+  return isValidEmail(email);
 }
 
 /**
@@ -605,71 +664,74 @@ export function isOrderExpiredNoShow(
 }
 
 /**
- * Reconciles paid orders in our database vs. payments in Cashfree, highlighting mismatches.
+ * Reconciles paid orders in our database vs. SaptienPay & Saptien Wallet records.
  */
-export function reconcileOrdersWithCashfree(
+export function reconcileOrdersWithGateway(
   dbOrders: CanteenOrder[],
-  cfPayments: CashfreePaymentRecord[]
+  ledgerRecords: PaymentLedgerRecord[]
 ): ReconciliationRow[] {
   const rows: ReconciliationRow[] = [];
-  const cfByOrderId = new Map(cfPayments.map((p) => [p.orderId, p]));
+  const byOrderId = new Map(ledgerRecords.map((p) => [p.orderId, p]));
   const seenOrderIds = new Set<string>();
 
   for (const order of dbOrders) {
     seenOrderIds.add(order.id);
-    const cf = cfByOrderId.get(order.id);
+    const rec = byOrderId.get(order.id);
 
-    if (!cf) {
+    if (!rec) {
       rows.push({
         orderId: order.id,
         tokenNumber: order.tokenNumber,
         customerEmail: order.userEmail,
         slotTime: order.slotTime,
         orderStatus: order.status,
+        paymentMode: order.paymentMode,
         dbAmount: order.totalAmount,
-        cfPaymentId: null,
-        cfCapturedAmount: null,
-        cfStatus: null,
+        paymentRefId: null,
+        gatewayCapturedAmount: null,
+        gatewayStatus: null,
         refundStatus: order.refundStatus,
-        reconciliationStatus: 'MISSING_IN_CASHFREE',
-        discrepancyNote: 'Order marked paid in DB but no settlement record found in Cashfree',
+        reconciliationStatus: 'MISSING_IN_LEDGER',
+        discrepancyNote: 'Order recorded in DB without a matching SaptienPay / Wallet record',
       });
       continue;
     }
 
     const shouldBeRefunded = order.status === 'cancelled' || order.status === 'rejected';
-    if (shouldBeRefunded && cf.paymentStatus !== 'REFUNDED' && order.refundStatus !== 'processed') {
+    if (shouldBeRefunded && rec.paymentStatus !== 'REFUNDED' && order.refundStatus !== 'processed') {
       rows.push({
         orderId: order.id,
         tokenNumber: order.tokenNumber,
         customerEmail: order.userEmail,
         slotTime: order.slotTime,
         orderStatus: order.status,
+        paymentMode: order.paymentMode,
         dbAmount: order.totalAmount,
-        cfPaymentId: cf.cfPaymentId,
-        cfCapturedAmount: cf.capturedAmount,
-        cfStatus: cf.paymentStatus,
+        paymentRefId: rec.paymentRefId,
+        gatewayCapturedAmount: rec.capturedAmount,
+        gatewayStatus: rec.paymentStatus,
         refundStatus: order.refundStatus,
         reconciliationStatus: 'REFUND_MISMATCH',
-        discrepancyNote: `Order ${order.status} in DB, refund pending in Cashfree`,
+        discrepancyNote: `Order ${order.status} in DB — wallet refund pending`,
       });
       continue;
     }
 
-    if (cf.capturedAmount !== order.totalAmount) {
+    if (rec.capturedAmount !== order.totalAmount) {
       rows.push({
         orderId: order.id,
         tokenNumber: order.tokenNumber,
         customerEmail: order.userEmail,
         slotTime: order.slotTime,
         orderStatus: order.status,
+        paymentMode: order.paymentMode,
         dbAmount: order.totalAmount,
-        cfPaymentId: cf.cfPaymentId,
-        cfCapturedAmount: cf.capturedAmount,
-        cfStatus: cf.paymentStatus,
+        paymentRefId: rec.paymentRefId,
+        gatewayCapturedAmount: rec.capturedAmount,
+        gatewayStatus: rec.paymentStatus,
         refundStatus: order.refundStatus,
         reconciliationStatus: 'AMOUNT_MISMATCH',
-        discrepancyNote: `DB total ₹${order.totalAmount} vs Cashfree ₹${cf.capturedAmount}`,
+        discrepancyNote: `DB total ₹${order.totalAmount} vs recorded ₹${rec.capturedAmount}`,
       });
       continue;
     }
@@ -680,31 +742,33 @@ export function reconcileOrdersWithCashfree(
       customerEmail: order.userEmail,
       slotTime: order.slotTime,
       orderStatus: order.status,
+      paymentMode: order.paymentMode,
       dbAmount: order.totalAmount,
-      cfPaymentId: cf.cfPaymentId,
-      cfCapturedAmount: cf.capturedAmount,
-      cfStatus: cf.paymentStatus,
+      paymentRefId: rec.paymentRefId,
+      gatewayCapturedAmount: rec.capturedAmount,
+      gatewayStatus: rec.paymentStatus,
       refundStatus: order.refundStatus,
       reconciliationStatus: 'MATCHED',
       discrepancyNote: 'Verified match',
     });
   }
 
-  for (const cf of cfPayments) {
-    if (!seenOrderIds.has(cf.orderId)) {
+  for (const rec of ledgerRecords) {
+    if (!seenOrderIds.has(rec.orderId)) {
       rows.push({
-        orderId: cf.orderId,
-        tokenNumber: cf.tokenNumber,
-        customerEmail: cf.customerEmail,
+        orderId: rec.orderId,
+        tokenNumber: rec.tokenNumber,
+        customerEmail: rec.customerEmail,
         slotTime: '--:--',
         orderStatus: 'placed',
+        paymentMode: rec.paymentMode,
         dbAmount: 0,
-        cfPaymentId: cf.cfPaymentId,
-        cfCapturedAmount: cf.capturedAmount,
-        cfStatus: cf.paymentStatus,
+        paymentRefId: rec.paymentRefId,
+        gatewayCapturedAmount: rec.capturedAmount,
+        gatewayStatus: rec.paymentStatus,
         refundStatus: 'none',
         reconciliationStatus: 'MISSING_IN_DB',
-        discrepancyNote: cf.notes || 'Payment captured in Cashfree with no matching DB order',
+        discrepancyNote: rec.notes || 'Payment captured in SaptienPay/Wallet with no matching order',
       });
     }
   }
@@ -940,17 +1004,15 @@ export function buildPortalShareUrl(origin: string, portal: CanteenPortal): stri
 }
 
 /**
- * Enforces strict role isolation across the 3 separate websites and public gateway:
- * - Ordering website ('order'): accessible to customers (and campus staff)
+ * Enforces strict role isolation across the portals:
+ * - Ordering website ('order'): accessible to customers (and staff)
  * - Kitchen website ('kitchen'): strictly restricted to 'kitchen' and 'admin' roles
  * - Payment & Admin website ('admin'): strictly restricted to 'admin' role
- * - Standalone Gateway ('gateway'): payment processor portal accessible across roles
+ * - Standalone Gateway Console ('gateway'): strictly restricted to 'admin' role
+ *   (students pay via the inline checkout modal, never the standalone gateway console)
  */
 export function canUserAccessPortal(portal: CanteenPortal, role: UserRole): boolean {
-  if (portal === 'gateway') {
-    return true;
-  }
-  if (portal === 'admin') {
+  if (portal === 'gateway' || portal === 'admin') {
     return role === 'admin';
   }
   if (portal === 'kitchen') {
@@ -1102,14 +1164,14 @@ export function resolveEffectiveTheme(
 export const DEFAULT_KITCHEN_CREDENTIALS = {
   staffId: 'SAP-KIT-101',
   uniqueId: 'SAP-KIT-101',
-  email: 'chef.murugan@snpsu.edu.in',
-  fullName: 'Chef Murugan S',
+  email: 'kitchen@saptien.local',
+  fullName: 'Kitchen Staff',
 } as const;
 
 export const DEFAULT_ADMIN_CREDENTIALS = {
   staffId: 'SAP-ADM-001',
   uniqueId: 'SAP-ADM-001',
-  email: BOOTSTRAPPED_ADMIN_EMAIL,
+  email: 'admin@saptien.local',
   fullName: 'Canteen Administrator',
 } as const;
 
@@ -1437,7 +1499,7 @@ export const PROTOTYPE_PORTALS: PrototypePortalMeta[] = [
     id: 'admin',
     stepNumber: 3,
     label: 'Payment & Admin',
-    subtitle: 'Cashfree Audit & Menu',
+    subtitle: 'SaptienPay, Wallet & Menu',
     defaultRole: 'admin',
     routeHint: '/?portal=admin',
   },
@@ -1574,8 +1636,8 @@ export function generateGstTaxBill(
   const paymentModeLabel =
     order.paymentMode === 'saptienpay'
       ? `${order.paymentChannelLabel || 'SAPTIENPAY UPI'}${channelHasUtr ? '' : utrTag}`
-      : order.paymentMode === 'cashfree'
-        ? `CASHFREE UPI / GATEWAY${utrTag}`
+      : order.paymentMode === 'wallet'
+        ? 'SAPTIEN WALLET'
         : 'TEST MODE SANDBOX';
 
   const canteenName =
@@ -1889,7 +1951,9 @@ export const MAX_ORDERABLE_QTY_PER_ITEM = 9;
  * in firestore.rules, where every line item is validated explicitly (the rules
  * language has no .all() macro). Keep the two in sync.
  */
-export const MAX_ORDER_LINES = 10;
+// Capped at 8 so Firestore order create rules (8 menu lookups + settings/global + users/{uid})
+// never exceed the 10-call single-document read limit.
+export const MAX_ORDER_LINES = 8;
 
 export function getMaxOrderableQuantity(
   item: Pick<MenuItem, 'id' | 'available' | 'inventoryCount'>
@@ -1937,7 +2001,7 @@ export function validateRefundRequest(args: {
 
   if (!order) return deny('Order not found.');
   if (order.refundStatus === 'processed') return deny('This order has already been refunded.');
-  if (!['placed', 'preparing', 'ready'].includes(order.status)) {
+  if (!['placed', 'preparing', 'ready', 'cancelled', 'rejected'].includes(order.status)) {
     return deny(`An order that is "${order.status}" cannot be refunded.`);
   }
   const totalAmount = Math.round(Number(order.totalAmount));
@@ -2085,16 +2149,6 @@ export interface PaymentTermsSection {
   clauses: string[];
 }
 
-export interface PaymentTermsSection {
-  id: string;
-  sectionNumber: string;
-  category: Exclude<PaymentTermsCategory, 'all'>;
-  categoryLabel: string;
-  title: string;
-  summaryBadge: string;
-  clauses: string[];
-}
-
 export interface PaymentTermsHighlight {
   id: string;
   label: string;
@@ -2107,15 +2161,15 @@ export const PAYMENT_TERMS_HIGHLIGHTS: PaymentTermsHighlight[] = [
   {
     id: 'cancel_window',
     label: 'Free Cancellation',
-    value: '100% Refund while Placed',
-    detail: 'Cancel anytime before Kitchen accepts and starts cooking',
+    value: '100% Refund to Wallet',
+    detail: 'Cancel while Placed; eligible refunds go to your Saptien Wallet',
     tone: 'emerald',
   },
   {
     id: 'cooking_lock',
     label: 'Once Preparing / Ready',
     value: 'No Cancellation',
-    detail: 'Locked after kitchen acceptance to prevent food wastage',
+    detail: 'Locked after kitchen starts cooking to avoid food wastage',
     tone: 'amber',
   },
   {
@@ -2127,9 +2181,9 @@ export const PAYMENT_TERMS_HIGHLIGHTS: PaymentTermsHighlight[] = [
   },
   {
     id: 'gst_settlement',
-    label: 'GST & Auto-Refunds',
-    value: '5% GST · T+2–5 Days',
-    detail: '2.5% CGST + 2.5% SGST included; instant UPI / Cashfree refunds',
+    label: 'Payments & Wallet',
+    value: 'SaptienPay · Wallet',
+    detail: 'Pay by UPI or Saptien Wallet; counter top-ups & instant wallet refunds',
     tone: 'slate',
   },
 ];
@@ -2140,38 +2194,41 @@ export const PAYMENT_TERMS_AND_CONDITIONS: PaymentTermsSection[] = [
     sectionNumber: '01',
     category: 'gateway_security',
     categoryLabel: 'Payments & Security',
-    title: 'Digital Payment & Gateway Authorization (Cashfree / UPI / Cards)',
-    summaryBadge: 'PCI-DSS & RBI Compliant',
+    title: 'Payments via SaptienPay (UPI) & Saptien Wallet',
+    summaryBadge: 'Verified Order Total',
     clauses: [
-      'All online payments on Saptien (SAPTHAGIRI NPS UNIVERSITY) are processed through Cashfree Payments (RBI-authorized Payment Aggregator, PCI-DSS Level 1 certified) supporting UPI (GPay, PhonePe, Paytm, BHIM), Debit/Credit Cards, and NetBanking.',
-      'Authoritative Server-Side Pricing: Your payable total is computed strictly from official Saptien campus menu prices on the server. Client-side price edits or stale cart values are automatically rejected.',
-      'Zero Credential Storage: Saptien never stores your UPI MPIN, card CVV, or banking passwords. A digital Collection Token (#) is issued immediately upon verified payment confirmation.',
+      'All payments on Saptien (SAPTHAGIRI NPS UNIVERSITY) are processed via SaptienPay (UPI QR / UPI ID) or your Saptien Wallet balance. Test Mode orders are simulated for demos and do not move real money.',
+      'Server-Verified Menu Prices: Your payable total is always checked against the live Saptien menu on our server. Out-of-stock dishes and full pickup slots are blocked before payment.',
+      'Zero Credential Storage: Saptien never stores your UPI MPIN or banking passwords. Your pickup token number (#) is generated immediately after verified payment confirmation.',
+    ],
+  },
+  {
+    id: 'saptien_wallet_terms',
+    sectionNumber: '02',
+    category: 'gateway_security',
+    categoryLabel: 'Payments & Security',
+    title: 'Saptien Wallet Balance, Top-Ups & Usage Rules',
+    summaryBadge: 'Linked to Your Account',
+    clauses: [
+      'Saptien Wallet is a campus canteen balance linked to your signed-in Saptien account — it is not a bank account and cannot be withdrawn as cash or transferred to another user.',
+      'Top-Ups at the Counter: Pay cash at the canteen counter and staff will add the exact amount to your Saptien Wallet immediately. Eligible order refunds are also credited to this same wallet.',
+      'Wallet Payments at Checkout: You can pay using your Saptien Wallet whenever your balance covers the full order total. If your balance is low, pay with SaptienPay (UPI) or top up at the counter first.',
+      'Your wallet balance can never go negative, and every credit or debit is recorded in your Wallet History for transparency.',
     ],
   },
   {
     id: 'cancellation_policy',
-    sectionNumber: '02',
-    category: 'cancellation_refunds',
-    categoryLabel: 'Cancellations & Refunds',
-    title: 'Order Modification & Cancellation Policy (Pre-Order Standard)',
-    summaryBadge: '100% Refund Before Cooking',
-    clauses: [
-      '100% Refund While "Placed": You may cancel your pre-order directly from the "My Orders" screen at any time while the order status is "Placed" (awaiting kitchen acceptance) for an automatic 100% refund.',
-      'Locked Once "Preparing" or "Ready": In accordance with standard food-service terms (Swiggy / Zomato / Campus QSR guidelines), once Kitchen Staff accepts your order and transitions it to "Preparing" or "Ready", ingredients are committed and the order cannot be cancelled or modified by the customer.',
-      'Per-Item Quantity Cap: To ensure fair pickup slot capacity during campus break hours, each dish is capped at a maximum of 9 units per order.',
-    ],
-  },
-  {
-    id: 'refund_settlement',
     sectionNumber: '03',
     category: 'cancellation_refunds',
     categoryLabel: 'Cancellations & Refunds',
-    title: 'Automatic Refunds, Stock-Outs & Failed Debit Settlement Timelines',
-    summaryBadge: 'Auto-Refund via Cashfree',
+    title: 'Order Cancellation Policy & Refund to Saptien Wallet',
+    summaryBadge: 'Refund to Wallet',
     clauses: [
-      'Kitchen Rejection or Item Sold Out: If the kitchen rejects an order or marks a dish Sold Out before preparation begins, a 100% automatic refund is triggered immediately via the Cashfree Refunds API to your original payment method.',
-      'Refund Settlement Speed: Approved refunds reflect within 5–30 minutes for UPI and within T+2 to T+5 banking business days for Debit/Credit Cards and NetBanking, depending on your issuing bank.',
-      'Amount Debited but Token Not Generated: If a network drop or UPI bank timeout debits your account without generating a Saptien Token #, the payment gateway automatically reconciles and reverses the amount to your source account within 24–72 hours.',
+      'Cancel While "Placed": You may cancel your pre-order from "My Orders" while its status is "Placed" (before kitchen accepts and starts cooking).',
+      'Locked Once "Preparing" or "Ready": Once the kitchen starts preparing your meal, ingredients are committed and the order can no longer be cancelled by the customer.',
+      'Refunds Returned to Saptien Wallet: All approved refunds for eligible cancelled or kitchen-rejected orders are credited directly to the Saptien Wallet linked to the same account that placed the order (not to an external UPI ID).',
+      'Kitchen Rejections & Stock-Outs: If the kitchen rejects an order or an item runs out before preparation starts, the kitchen credits 100% of the paid order total to your Saptien Wallet.',
+      'No Duplicate Refunds: Each order can only be refunded once. Refund status and reference ID appear directly on your order card and Wallet History.',
     ],
   },
   {
@@ -2179,12 +2236,12 @@ export const PAYMENT_TERMS_AND_CONDITIONS: PaymentTermsSection[] = [
     sectionNumber: '04',
     category: 'pickup_noshow',
     categoryLabel: 'Pickup & No-Show',
-    title: 'Pickup Slot Punctuality & 20-Minute No-Show Expiry Rule',
+    title: 'Pickup Window, Collected Orders & 20-Minute No-Show Rule',
     summaryBadge: '20-Min Collection Window',
     clauses: [
-      'Fresh Preparation Schedule: Kitchen stations begin cooking your meal based on your selected pickup slot (Start Cooking Time = Slot Time minus Dish Prep Time) so your food is hot on arrival.',
-      '20-Minute Ready Collection Window: When Kitchen marks your order "Ready for Collection" (triggering a browser push alert and counter token display), you must collect your meal within 20 minutes.',
-      'No-Show Forfeiture: Orders left uncollected for more than 20 minutes after being marked "Ready" are automatically flagged as "Expired (No-Show)" under campus food-safety standards and are non-refundable.',
+      'Fresh Preparation Schedule: Kitchen stations time cooking around your selected pickup slot so your food is ready and warm when you arrive.',
+      '20-Minute Pickup Window: Once Kitchen marks your order "Ready for Collection", please collect it within 20 minutes using your token number.',
+      'When Refunds Are Not Available: Orders that have already been Collected or left uncollected past the 20-minute window (expired as No-Show) are not eligible for a refund.',
     ],
   },
   {
@@ -2192,12 +2249,12 @@ export const PAYMENT_TERMS_AND_CONDITIONS: PaymentTermsSection[] = [
     sectionNumber: '05',
     category: 'gst_pricing',
     categoryLabel: 'GST & Campus Offers',
-    title: 'GST Tax Invoice, Packaging & Campus Offer Rules',
+    title: 'GST Tax Invoice & Quiet-Slot Discount Rules',
     summaryBadge: '5% GST (SAC 996331)',
     clauses: [
-      'Official 80mm GST Tax Invoice: Upon kitchen acceptance, Saptien generates a downloadable and printable 80mm GST Tax Invoice under SAC Code 996331 (Restaurant & Canteen Services) with 5% GST split equally into 2.5% CGST and 2.5% SGST.',
-      'Campus Price Offers & Quiet-Slot Discounts: Promotional discounts (such as the Flat ₹3 OFF Campus Offer or Quiet-Slot incentive) are applied automatically to qualifying orders, are non-transferable, and cannot be exchanged for cash.',
-      'Refund Calculation on Discounted Orders: If a discounted order is refunded, the refund equals the exact net amount paid (Grand Total Paid after discount) as recorded on your payment receipt.',
+      'Official 80mm GST Bill: Upon kitchen acceptance, Saptien prepares your printable 80mm GST Tax Invoice under SAC Code 996331 with 5% GST (2.5% CGST + 2.5% SGST) included in the menu total.',
+      'Quiet-Slot Discounts: When enabled during peak hours, automatic discounts apply to eligible quiet slots and cannot be exchanged for cash.',
+      'Refunds on Discounted Orders: Eligible refunds return the exact net amount you paid after any quiet-slot discount.',
     ],
   },
   {
@@ -2205,12 +2262,12 @@ export const PAYMENT_TERMS_AND_CONDITIONS: PaymentTermsSection[] = [
     sectionNumber: '06',
     category: 'gateway_security',
     categoryLabel: 'Payments & Security',
-    title: 'Counter Token Verification, Campus Eligibility & Support',
-    summaryBadge: 'Token # + Campus ID',
+    title: 'Open Ordering, Counter Pickup & Wallet Dispute Help',
+    summaryBadge: 'History Is Your Reference',
     clauses: [
-      'Counter Handover Verification: Please present your live digital Token # or printed 80mm GST Token Slip (with Pickup Verification PIN) at the Saptien pickup counter to collect your order.',
-      'Campus Account Responsibility: Pre-ordering is provided for SAPTHAGIRI NPS UNIVERSITY students, faculty, and authorized guests. Misuse or repeated fraudulent chargebacks may result in account suspension.',
-      'Payment Grievance & Reconciliation Desk: For any billing discrepancy, quote your Order ID (ord_*) or Cashfree Payment Reference (cf_pay_*) at the Saptien Admin Counter for same-day ledger verification.',
+      'Open to Everyone: Students, lecturers, parents, and campus visitors can sign in with any valid email address and place pre-orders. A Student / Staff ID is optional for guests and visitors.',
+      'Counter Handover Verification: Show your live Token # or printed GST Token Slip at the pickup counter to collect your order.',
+      'Wallet & Payment Disputes: If a balance, top-up, or refund ever looks wrong, speak with the canteen counter or admin team. Your Wallet History entry and Order ID are the official reference for checking and resolving any discrepancy.',
     ],
   },
 ];

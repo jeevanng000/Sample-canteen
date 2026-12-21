@@ -36,7 +36,6 @@ import {
 } from '../utils/saptienPayLogic';
 import { INITIAL_CANTEEN_SETTINGS, SEED_SOUTH_INDIAN_MENU } from '../data/seedMenu';
 import {
-  BOOTSTRAPPED_ADMIN_EMAIL,
   buildPortalRelativeUrl,
   calculateRushMeter,
   canUserAccessPortal,
@@ -63,11 +62,13 @@ import {
   resolveMenuItemInventoryCount,
   deductOrderItemsFromMenuInventory,
   evaluateOrderRateLimit,
+  evaluateWalletPayment,
   formatMinutesToTimeStr,
   generatePickupSlots,
   getTodayDateStr,
   isOrderExpiredNoShow,
-  isValidCollegeEmail,
+  isOrderRefundableToWallet,
+  isValidEmail,
   resolveEffectiveLayoutRatio,
   resolveEffectiveTheme,
   resolvePortalFromPath,
@@ -85,6 +86,8 @@ import {
   type SlotInfo,
   type ThemePreference,
   type UserRole,
+  type WalletAccount,
+  type WalletTxn,
 } from '../utils/canteenLogic';
 import {
   getBrowserPushPermission,
@@ -195,6 +198,29 @@ interface CanteenContextValue {
   completePendingGatewaySession: (paidSession: SaptienPaySessionPublic) => void;
   cancelPendingGatewaySession: () => void;
 
+  // Saptien Wallet (per-user whole INR rupee balance + activity history)
+  wallet: WalletAccount | null;
+  walletTxns: WalletTxn[];
+  walletLoading: boolean;
+  walletError: string | null;
+  lookupUserWallet: (targetUid: string) => Promise<WalletAccount>;
+  topUpCustomerWallet: (
+    targetUid: string,
+    amount: number,
+    note?: string
+  ) => Promise<{ ok: boolean; balance: number; txnId: string; message: string }>;
+  refundOrderToWallet: (
+    orderId: string,
+    reason?: string
+  ) => Promise<{
+    ok: boolean;
+    alreadyRefunded?: boolean;
+    refundId: string;
+    refundAmount: number;
+    balance?: number;
+    message: string;
+  }>;
+
   // Cart & Ordering
   cart: Record<string, number>;
   setItemQuantity: (itemId: string, qty: number) => void;
@@ -204,7 +230,7 @@ interface CanteenContextValue {
     orderType: OrderType;
     tableNumber: string;
     slotId: string;
-    paymentChannel?: 'saptienpay' | 'cashfree' | 'test';
+    paymentChannel?: 'saptienpay' | 'wallet' | 'test';
   }) => Promise<CanteenOrder>;
 
   // Orders, Kitchen Queue & Browser Push Notifications
@@ -265,6 +291,8 @@ const STORAGE_KEYS = {
   SLOTS: 'saptien_slots_v10',
   COUNTER: 'saptien_counter_v10',
   PRESENCE_TAB: 'saptien_presence_tab_v1',
+  WALLETS: 'saptien_wallets_v1',
+  WALLET_TXNS: 'saptien_wallet_txns_v1',
 };
 
 function buildInitialSampleState() {
@@ -604,6 +632,32 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return sample.initialOrders;
   });
 
+  // Saptien Wallet state (Firestore-backed in Live mode; localStorage in Demo mode)
+  const [wallet, setWallet] = useState<WalletAccount | null>(null);
+  const [walletTxns, setWalletTxns] = useState<WalletTxn[]>([]);
+  const [walletLoading, setWalletLoading] = useState<boolean>(false);
+  const [walletError, setWalletError] = useState<string | null>(null);
+
+  const [demoWallets, setDemoWallets] = useState<Record<string, WalletAccount>>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.WALLETS);
+      if (saved) return JSON.parse(saved) as Record<string, WalletAccount>;
+    } catch {
+      // ignore
+    }
+    return {};
+  });
+
+  const [demoWalletTxns, setDemoWalletTxns] = useState<WalletTxn[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.WALLET_TXNS);
+      if (saved) return JSON.parse(saved) as WalletTxn[];
+    } catch {
+      // ignore
+    }
+    return [];
+  });
+
   const [cart, setCart] = useState<Record<string, number>>({});
   const [readyBannerOrder, setReadyBannerOrder] = useState<CanteenOrder | null>(null);
   const previousStatusMapRef = useRef<Record<string, OrderStatus>>({});
@@ -724,6 +778,51 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   }, [orders, isFirebaseConnectedUser]);
 
+  useEffect(() => {
+    if (isFirebaseConnectedUser) return;
+    try {
+      localStorage.setItem(STORAGE_KEYS.WALLETS, JSON.stringify(demoWallets));
+    } catch {
+      // ignore
+    }
+  }, [demoWallets, isFirebaseConnectedUser]);
+
+  useEffect(() => {
+    if (isFirebaseConnectedUser) return;
+    try {
+      localStorage.setItem(STORAGE_KEYS.WALLET_TXNS, JSON.stringify(demoWalletTxns));
+    } catch {
+      // ignore
+    }
+  }, [demoWalletTxns, isFirebaseConnectedUser]);
+
+  // Keep active demo user's wallet view synchronized when running in Demo mode
+  useEffect(() => {
+    if (isFirebaseConnectedUser) return;
+    if (!currentUser) {
+      setWallet(null);
+      setWalletTxns([]);
+      setWalletLoading(false);
+      setWalletError(null);
+      return;
+    }
+    setWallet(
+      demoWallets[currentUser.uid] || {
+        uid: currentUser.uid,
+        balance: 0,
+        currency: 'INR',
+        updatedAtMs: Date.now(),
+      }
+    );
+    setWalletTxns(
+      demoWalletTxns
+        .filter((t) => t.uid === currentUser.uid)
+        .sort((a, b) => b.createdAtMs - a.createdAtMs)
+    );
+    setWalletLoading(false);
+    setWalletError(null);
+  }, [isFirebaseConnectedUser, currentUser?.uid, demoWallets, demoWalletTxns]);
+
   const firestoreMenuIdsRef = useRef<Set<string>>(new Set());
   const menuSeededRef = useRef<boolean>(false);
 
@@ -764,53 +863,73 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   // Loads (or lazily creates) the users/{uid} profile document for a signed-in
-  // Firebase account. Used by the auth listener and the login/signup flows.
+  // Firebase account. Elevated roles (admin/kitchen) are resolved strictly from
+  // the server-verified token via GET /api/auth/me or Firestore users/{uid}.role
+  // so no real admin Gmail is ever shipped inside the client bundle.
   const loadOrCreateFirebaseProfile = async (fbUser: {
     uid: string;
     email?: string | null;
     displayName?: string | null;
   }): Promise<UserProfile> => {
     const cleanEmail = (fbUser.email || '').toLowerCase().trim();
-    const isOwnerEmail = cleanEmail === BOOTSTRAPPED_ADMIN_EMAIL;
-    const isDefaultKitchenEmail = cleanEmail === 'chef.murugan@snpsu.edu.in';
+    let serverVerifiedRole: UserRole | null = null;
+    try {
+      const meRes = await authorizedFetch('/api/auth/me', { method: 'GET' });
+      if (meRes.ok) {
+        const meData = (await meRes.json().catch(() => ({}))) as { role?: unknown };
+        if (meData.role === 'admin' || meData.role === 'kitchen' || meData.role === 'customer') {
+          serverVerifiedRole = meData.role;
+        }
+      }
+    } catch {
+      // Fail safe: rely on Firestore role or default to 'customer'.
+    }
+
     const fallbackProfile = (): UserProfile => ({
       uid: fbUser.uid,
-      email: cleanEmail || 'student@college.edu',
-      fullName:
-        (fbUser.displayName || (isDefaultKitchenEmail ? 'Chef Murugan S' : 'Campus Student')).trim() ||
-        'Campus Student',
-      studentStaffId: isOwnerEmail
-        ? 'SAP-ADM-001'
-        : isDefaultKitchenEmail
-          ? 'SAP-KIT-101'
-          : 'CAMPUS-ID',
-      role: isOwnerEmail ? 'admin' : isDefaultKitchenEmail ? 'kitchen' : 'customer',
+      email: cleanEmail || 'guest@example.com',
+      fullName: (fbUser.displayName || 'Guest').trim() || 'Guest',
+      studentStaffId:
+        serverVerifiedRole === 'admin'
+          ? 'SAP-ADM-001'
+          : serverVerifiedRole === 'kitchen'
+            ? 'SAP-KIT-101'
+            : 'VISITOR',
+      role: serverVerifiedRole || 'customer',
     });
+
     try {
       const userDocRef = doc(db, 'users', fbUser.uid);
       const snap = await getDoc(userDocRef);
       if (snap.exists()) {
         const raw = snap.data() as Partial<UserProfile>;
-        const rawEmail = (raw.email || cleanEmail || 'student@college.edu').toLowerCase().trim();
-        const isOwner = isOwnerEmail || rawEmail === BOOTSTRAPPED_ADMIN_EMAIL;
-        const isKitchen = isDefaultKitchenEmail || rawEmail === 'chef.murugan@snpsu.edu.in';
+        const rawEmail = (raw.email || cleanEmail || 'guest@example.com').toLowerCase().trim();
+        const effectiveRole: UserRole =
+          serverVerifiedRole === 'admin' || raw.role === 'admin'
+            ? 'admin'
+            : serverVerifiedRole === 'kitchen' || raw.role === 'kitchen'
+              ? 'kitchen'
+              : 'customer';
         const normalized: UserProfile = {
           uid: fbUser.uid,
           email: rawEmail,
-          fullName: (raw.fullName || fbUser.displayName || 'Campus Student').trim() || 'Campus Student',
+          fullName: (raw.fullName || fbUser.displayName || 'Guest').trim() || 'Guest',
           studentStaffId:
             (
               raw.studentStaffId ||
-              (isOwner ? 'SAP-ADM-001' : isKitchen ? 'SAP-KIT-101' : 'CAMPUS-ID')
-            ).trim() || 'CAMPUS-ID',
-          role: isOwner ? 'admin' : raw.role && raw.role !== 'customer' ? raw.role : isKitchen ? 'kitchen' : raw.role || 'customer',
+              (effectiveRole === 'admin'
+                ? 'SAP-ADM-001'
+                : effectiveRole === 'kitchen'
+                  ? 'SAP-KIT-101'
+                  : 'VISITOR')
+            ).trim() || 'VISITOR',
+          role: effectiveRole,
         };
         if (
           raw.role !== normalized.role ||
           !raw.uid ||
           !raw.email ||
-          !raw.fullName ||
-          !raw.studentStaffId
+          !raw.fullName
         ) {
           void setDoc(userDocRef, normalized).catch(() => {});
         }
@@ -820,7 +939,6 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       await setDoc(userDocRef, newProfile);
       return newProfile;
     } catch (err) {
-      // Never grant staff roles from a failed read — safe fallback, log for debugging.
       console.error('Could not load user profile from Firestore:', err);
       return fallbackProfile();
     }
@@ -882,8 +1000,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
         // Only admins can create menu documents under firestore.rules.
         // Batch missing seed items into a single atomic WriteBatch instead of 24 writes.
-        const isAdminForSeed =
-          firebaseProfile?.role === 'admin' || userEmail === BOOTSTRAPPED_ADMIN_EMAIL;
+        const isAdminForSeed = firebaseProfile?.role === 'admin';
         const missingSeeds = SEED_SOUTH_INDIAN_MENU.filter((s) => !docIds.has(s.id));
         if (missingSeeds.length > 0 && !menuSeededRef.current && auth.currentUser && isAdminForSeed) {
           menuSeededRef.current = true;
@@ -947,8 +1064,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     );
 
-    const isFirebaseAdmin =
-      firebaseProfile?.role === 'admin' || userEmail === BOOTSTRAPPED_ADMIN_EMAIL;
+    const isFirebaseAdmin = firebaseProfile?.role === 'admin';
     const isFirebaseStaff = isFirebaseAdmin || firebaseProfile?.role === 'kitchen';
     const orderPageSize = isFirebaseStaff ? STAFF_ORDER_PAGE_SIZE : ORDER_PAGE_SIZE;
 
@@ -1018,17 +1134,15 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
           const data = docSnap.data() as Partial<UserProfile>;
           setFirebaseProfile((prev) => {
             if (!prev) return prev;
-            const isOwner =
-              (data.email || prev.email || '').toLowerCase().trim() === BOOTSTRAPPED_ADMIN_EMAIL;
             return {
               ...prev,
               ...data,
               uid: docSnap.id,
-              email: (data.email || prev.email || 'student@college.edu').toLowerCase().trim(),
+              email: (data.email || prev.email || 'guest@example.com').toLowerCase().trim(),
               fullName: (data.fullName || prev.fullName || 'Campus Student').trim() || 'Campus Student',
               studentStaffId:
-                (data.studentStaffId || prev.studentStaffId || 'CAMPUS-ID').trim() || 'CAMPUS-ID',
-              role: isOwner ? 'admin' : data.role || prev.role,
+                (data.studentStaffId || prev.studentStaffId || 'VISITOR').trim() || 'VISITOR',
+              role: prev.role === 'admin' ? 'admin' : data.role || prev.role,
             };
           });
         }
@@ -1104,6 +1218,49 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       );
     }
 
+    // Saptien Wallet listeners (owner balance + bounded history)
+    setWalletLoading(true);
+    setWalletError(null);
+    const walletUnsub = onSnapshot(
+      doc(db, 'wallets', uid),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as WalletAccount;
+          setWallet({
+            uid: snap.id,
+            balance: Math.max(0, Math.round(Number(data.balance || 0))),
+            currency: 'INR',
+            updatedAtMs: Number(data.updatedAtMs || Date.now()),
+            ...(data.lastTxnId ? { lastTxnId: String(data.lastTxnId) } : {}),
+          });
+        } else {
+          setWallet({ uid, balance: 0, currency: 'INR', updatedAtMs: Date.now() });
+        }
+        setWalletLoading(false);
+        setWalletError(null);
+      },
+      (error) => {
+        logFirestoreFailure(error, OperationType.GET, `wallets/${uid}`);
+        setWalletLoading(false);
+        setWalletError('Could not load your Saptien Wallet balance right now.');
+      }
+    );
+
+    const walletTxnsUnsub = onSnapshot(
+      query(collection(db, 'wallet_txns'), where('uid', '==', uid), limit(50)),
+      (snap) => {
+        const list: WalletTxn[] = [];
+        snap.forEach((d) => {
+          list.push({ ...(d.data() as WalletTxn), id: d.id });
+        });
+        list.sort((a, b) => Number(b.createdAtMs || 0) - Number(a.createdAtMs || 0));
+        setWalletTxns(list);
+      },
+      (error) => {
+        logFirestoreFailure(error, OperationType.LIST, 'wallet_txns');
+      }
+    );
+
     return () => {
       menuUnsub();
       settingsUnsub();
@@ -1113,6 +1270,8 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       staffUsersUnsub?.();
       directoryUsersUnsub?.();
       payoutUnsub?.();
+      walletUnsub();
+      walletTxnsUnsub();
     };
   }, [isFirebaseConnectedUser, firebaseProfile?.uid, firebaseProfile?.role]);
 
@@ -1381,15 +1540,12 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   ) => {
     setAuthError(null);
     const cleanEmail = email.trim().toLowerCase();
-    const cleanName = fullName.trim();
-    const cleanId = studentStaffId.trim().toUpperCase();
+    const cleanName = fullName.trim().slice(0, 120) || 'Guest';
+    // Student / Staff ID is optional for parents, lecturers, and campus visitors.
+    const cleanId = studentStaffId.trim().toUpperCase().slice(0, 64) || 'VISITOR';
 
-    if (!cleanName || !cleanId) {
-      setAuthError('Full name and Student/Staff ID are required.');
-      return;
-    }
-    if (!isValidCollegeEmail(cleanEmail)) {
-      setAuthError('Please use a valid college email (.edu, .ac.in, or campus domain).');
+    if (!cleanEmail || !isValidEmail(cleanEmail)) {
+      setAuthError('Please enter a valid email address.');
       return;
     }
     if (password.length < 6) {
@@ -1399,7 +1555,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     setAuthLoading(true);
     try {
-      // Server-side campus email allowlist check before creating a Firebase account.
+      // Server-side email validation check (open to all valid emails by default).
       try {
         const domainRes = await authorizedFetch('/api/auth/validate-email', {
           method: 'POST',
@@ -1408,28 +1564,23 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         });
         if (!domainRes.ok && (domainRes.status === 400 || domainRes.status === 403)) {
           const domainErr = (await domainRes.json().catch(() => ({}))) as { error?: string };
-          setAuthError(
-            domainErr.error || 'Only approved campus email domains are allowed to register.'
-          );
+          setAuthError(domainErr.error || 'Please enter a valid email address.');
           return;
         }
       } catch {
-        // Offline / proxy unavailable: client check above and Firestore rules still enforce the allowlist.
+        // Offline / proxy unavailable: client check and Firestore rules still validate format.
       }
 
-      // Real Firebase account + users/{uid} profile doc. Every new user is a
-      // "customer" by default (unless the bootstrapped admin email). No silent
-      // local fallback: if Firebase is misconfigured the user sees WHY.
-      const assignedRole: UserRole =
-        cleanEmail === BOOTSTRAPPED_ADMIN_EMAIL ? 'admin' : 'customer';
-
+      // Real Firebase account + users/{uid} profile doc. Always create new profiles as
+      // "customer" first so signup succeeds before email verification (Firestore rules
+      // require email_verified == true before bootstrap admin privileges activate).
       const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
       const profile: UserProfile = {
         uid: cred.user.uid,
         email: cleanEmail,
         fullName: cleanName,
         studentStaffId: cleanId,
-        role: assignedRole,
+        role: 'customer',
       };
       await setDoc(doc(db, 'users', cred.user.uid), profile);
       // Verification email: needed for staff promotion and the owner bootstrap.
@@ -1476,7 +1627,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
     if (!lowerInput.includes('@')) {
       setAuthError(
-        'Please enter your full email address (for example chef.murugan@snpsu.edu.in). Staff IDs are not used for sign-in.'
+        'Please enter your full email address (for example you@gmail.com). Staff IDs are not used for sign-in.'
       );
       return;
     }
@@ -1484,8 +1635,8 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       setAuthError('Please enter your password.');
       return;
     }
-    if (!isValidCollegeEmail(lowerInput)) {
-      setAuthError('Please use a valid college email (.edu, .ac.in, or campus domain).');
+    if (!isValidEmail(lowerInput)) {
+      setAuthError('Please enter a valid email address.');
       return;
     }
 
@@ -1517,9 +1668,9 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     try {
       const cred = await signInWithPopup(auth, googleProvider);
       const email = (cred.user.email || '').toLowerCase();
-      if (!isValidCollegeEmail(email)) {
+      if (!isValidEmail(email)) {
         await signOut(auth);
-        setAuthError('Only college emails (.edu / .ac.in) or authorized admin accounts are permitted.');
+        setAuthError('Could not read a valid email address from your Google account.');
         return;
       }
       const profile = await loadOrCreateFirebaseProfile(cred.user);
@@ -1570,21 +1721,13 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       setAuthError('Sign out of your real account first to explore the demo.');
       return;
     }
-    const found = registeredUsers.find((u) => u.role === role);
-    const fallback: UserProfile =
-      found ||
-      (role === 'admin'
-        ? sample.initialUsers[3]
-        : role === 'kitchen'
-          ? sample.initialUsers[2]
-          : sample.initialUsers[0]);
-    if (!canUserAccessPortal(activePortalRef.current, fallback.role)) {
-      setAuthError(
-        `Role "${fallback.role.toUpperCase()}" does not have permission for this website.`
-      );
+    if (role !== 'customer' || activePortalRef.current !== 'order') {
+      setAuthError('Demo access is only available on the Student Ordering website.');
       return;
     }
-    setPortalUsers((prev) => ({ ...prev, [activePortalRef.current]: fallback }));
+    const found = registeredUsers.find((u) => u.role === 'customer');
+    const fallback: UserProfile = found || sample.initialUsers[0];
+    setPortalUsers((prev) => ({ ...prev, order: fallback }));
   };
 
   const logout = async () => {
@@ -1627,8 +1770,8 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const updateOwnProfile = async (fullName: string, studentStaffId: string) => {
     if (!currentUser) return;
     const cleanName = fullName.trim().slice(0, 120);
-    const cleanId = studentStaffId.trim().slice(0, 64);
-    if (!cleanName || !cleanId) return;
+    const cleanId = studentStaffId.trim().slice(0, 64) || 'VISITOR';
+    if (!cleanName) return;
 
     // Users can NEVER change their own role; keep currentUser.role immutable here
     const updated: UserProfile = {
@@ -1882,7 +2025,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       for (const ord of affectedOrders) {
         await rejectKitchenOrderWithRefund(
           ord.id,
-          'Item ran out of stock — automatic Cashfree refund triggered'
+          'Item ran out of stock — refunded to Saptien Wallet'
         );
       }
     }
@@ -1958,85 +2101,68 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   /**
-   * Creates a Cashfree order and opens the payment window. Only used when the
-   * admin switched TEST_MODE off. Returns the gateway payment id when the money
-   * is actually captured; throws when the shopper cancels or the gateway fails —
-   * in which case NO order is created and the cart is left intact.
+   * Checks authoritative Saptien Wallet balance before placing a wallet-paid order.
+   * Actual debit happens atomically inside the Firestore order transaction so a slot
+   * race never takes money without creating an order.
    */
-  const authorizeCashfreePayment = async (params: {
+  const authorizeWalletPayment = async (params: {
     orderId: string;
     amount: number;
-    customerEmail: string;
-    customerName: string;
-    customerPhone?: string;
     items?: { itemId: string; quantity: number }[];
     slotId?: string;
-  }): Promise<{ paymentId: string; gatewayMode: 'cashfree_api' | 'sandbox_test_ledger' }> => {
-    const createRes = await authorizedFetch('/api/cashfree/create-order', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        orderId: params.orderId,
-        amount: params.amount,
-        customerEmail: params.customerEmail,
-        customerName: params.customerName,
-        customerPhone: params.customerPhone,
-        items: params.items,
-        slotId: params.slotId,
-        returnUrl:
-          typeof window !== 'undefined'
-            ? `${window.location.origin}/orders?paid=1&orderId=${encodeURIComponent(params.orderId)}`
-            : undefined,
-      }),
-    });
-    const created = await createRes.json().catch(() => ({}));
-    if (!createRes.ok) {
+    quoteToken?: string;
+  }): Promise<{ paymentId: string; amount: number }> => {
+    const wholeAmount = Math.max(1, Math.round(params.amount));
+    const isDemo = !isFirebaseConnectedUser || !auth.currentUser;
+    if (isDemo) {
+      const currentBalance = demoWallets[currentUser?.uid || '']?.balance || 0;
+      const check = evaluateWalletPayment(currentBalance, wholeAmount);
+      if (!check.canPay) {
+        throw new Error(check.message || 'Insufficient wallet balance.');
+      }
+      const txnId = `wal_pay_${params.orderId.replace(/[^A-Za-z0-9_-]/g, '').slice(-18)}_${Math.random().toString(36).slice(2, 6)}`;
+      return { paymentId: txnId, amount: wholeAmount };
+    }
+
+    let res: Response;
+    try {
+      res = await authorizedFetch('/api/wallet/pay', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          orderId: params.orderId,
+          amount: wholeAmount,
+          items: params.items,
+          slotId: params.slotId,
+          ...(params.quoteToken ? { quoteToken: params.quoteToken } : {}),
+        }),
+      });
+    } catch {
       throw new Error(
-        typeof created.error === 'string' && created.error
-          ? created.error
-          : 'Could not start the payment. Please retry in a moment.'
+        'Payment server is unreachable. Could not verify Saptien Wallet balance — please try again.'
       );
     }
 
-    // Local sandbox (no Cashfree keys configured): simulate a successful payment
-    // so the ordering → kitchen → refund flow can still be tested end to end.
-    if (created.gatewayMode === 'sandbox_test_ledger' || !created.paymentSessionId) {
-      return { paymentId: `test_ledger_${Date.now().toString().slice(-8)}`, gatewayMode: 'sandbox_test_ledger' };
-    }
-
-    const { openCashfreeCheckout } = await import('../utils/cashfreeClient');
-    const outcome = await openCashfreeCheckout({
-      paymentSessionId: String(created.paymentSessionId),
-      mode: created.environment === 'production' ? 'production' : 'sandbox',
-    });
-    if (outcome.error) throw new Error(outcome.error);
-    if (outcome.cancelled) {
-      throw new Error('Payment cancelled — you have not been charged and no order was placed.');
-    }
-
-    // Never trust the browser's word: ask our server, which asks Cashfree.
-    const statusRes = await authorizedFetch('/api/cashfree/order-status', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ orderId: params.orderId }),
-    });
-    const statusData = await statusRes.json().catch(() => ({}));
-    if (!statusRes.ok || statusData.orderStatus !== 'PAID') {
+    const data = (await res.json().catch(() => ({}))) as {
+      error?: string;
+      paymentId?: string;
+      txnId?: string;
+      amount?: number;
+    };
+    if (!res.ok) {
       throw new Error(
-        typeof statusData.error === 'string' && statusData.error
-          ? statusData.error
-          : 'We could not confirm the payment with Cashfree. No order was placed — if money was debited it is refunded automatically.'
+        typeof data.error === 'string' && data.error
+          ? data.error
+          : 'Could not pay with Saptien Wallet right now.'
       );
     }
-    const confirmedPaymentId = String(statusData.paymentId || '').trim();
-    if (!confirmedPaymentId) {
-      throw new Error(
-        'Cashfree confirmed the order but returned no payment id, so the order was not saved. If money was debited, quote this order at the counter — it is refunded automatically.'
-      );
+    const paymentId = String(data.paymentId || data.txnId || '').trim();
+    if (!paymentId.startsWith('wal_pay_')) {
+      throw new Error('Payment server returned an invalid wallet payment reference.');
     }
     return {
-      paymentId: confirmedPaymentId,
-      gatewayMode: 'cashfree_api',
+      paymentId,
+      amount: Math.max(1, Math.round(Number(data.amount || wholeAmount))),
     };
   };
 
@@ -2047,6 +2173,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     customerName: string;
     items?: { itemId: string; quantity: number }[];
     slotId?: string;
+    quoteToken?: string;
   }): Promise<{
     paymentId: string;
     sessionId: string;
@@ -2068,6 +2195,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         merchantUpiId: settings.merchantUpiId || '',
         items: params.items,
         slotId: params.slotId,
+        ...(params.quoteToken ? { quoteToken: params.quoteToken } : {}),
       }),
     });
     const created = await createRes.json().catch(() => ({}));
@@ -2129,15 +2257,15 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     orderType: OrderType;
     tableNumber: string;
     slotId: string;
-    paymentChannel?: 'saptienpay' | 'cashfree' | 'test';
+    paymentChannel?: 'saptienpay' | 'wallet' | 'test';
   }): Promise<CanteenOrder> => {
     if (!currentUser) {
       throw new Error('Please sign in to place an order.');
     }
     const isDemoSession = !isFirebaseConnectedUser || !auth.currentUser;
-    if (isDemoSession && paymentChannel !== 'saptienpay') {
+    if (isDemoSession && paymentChannel !== 'saptienpay' && paymentChannel !== 'wallet') {
       throw new Error(
-        'Demo mode keeps orders on this device only. Sign up or log in with your campus account so the kitchen sees your order instantly on every phone.'
+        'Demo mode keeps orders on this device only. Sign up or log in with your email so the kitchen sees your order instantly on every phone.'
       );
     }
     if (!settings.isOpen) {
@@ -2206,51 +2334,63 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       );
     }
 
+    let serverQuoteToken: string | undefined;
     if (!isDemoSession) {
-      const quoteRes = await authorizedFetch('/api/orders/quote', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          items: cartLineInputs,
-          slotId: resolvedSlotId,
-        }),
-      }).catch(() => null);
+      let quoteRes: Response;
+      try {
+        quoteRes = await authorizedFetch('/api/orders/quote', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            items: cartLineInputs,
+            slotId: resolvedSlotId,
+          }),
+        });
+      } catch {
+        throw new Error(
+          'Could not reach the pricing server to verify your order total. Please check your connection and try again.'
+        );
+      }
 
-      if (quoteRes) {
-        const quoteData = (await quoteRes.json().catch(() => ({}))) as {
-          error?: string;
-          items?: CanteenOrder['items'];
-          subtotal?: number;
-          discount?: number;
-          totalAmount?: number;
-          maxPrepTimeMinutes?: number;
-        };
-        if (!quoteRes.ok) {
-          if (quoteRes.status >= 400 && quoteRes.status < 500) {
-            throw new Error(
-              typeof quoteData.error === 'string' && quoteData.error
-                ? quoteData.error
-                : 'Your order could not be priced against the live menu. Please refresh and retry.'
-            );
-          }
-        } else if (
-          Array.isArray(quoteData.items) &&
-          quoteData.items.length > 0 &&
-          typeof quoteData.subtotal === 'number' &&
-          typeof quoteData.totalAmount === 'number'
-        ) {
-          snapshot = {
-            ...snapshot,
-            items: quoteData.items,
-            subtotal: Math.round(quoteData.subtotal),
-            discount: Math.round(Number(quoteData.discount || 0)),
-            totalAmount: Math.round(quoteData.totalAmount),
-            maxPrepTimeMinutes: Math.max(
-              1,
-              Math.round(Number(quoteData.maxPrepTimeMinutes || snapshot.maxPrepTimeMinutes))
-            ),
-          };
-        }
+      const quoteData = (await quoteRes.json().catch(() => ({}))) as {
+        error?: string;
+        items?: CanteenOrder['items'];
+        subtotal?: number;
+        discount?: number;
+        totalAmount?: number;
+        maxPrepTimeMinutes?: number;
+        quoteToken?: string;
+      };
+      if (!quoteRes.ok) {
+        throw new Error(
+          typeof quoteData.error === 'string' && quoteData.error
+            ? quoteData.error
+            : 'Your order could not be priced against the live menu. Please refresh and retry.'
+        );
+      }
+      if (
+        !Array.isArray(quoteData.items) ||
+        quoteData.items.length === 0 ||
+        typeof quoteData.subtotal !== 'number' ||
+        typeof quoteData.totalAmount !== 'number'
+      ) {
+        throw new Error(
+          'Received an invalid price quote from the server. No payment was charged.'
+        );
+      }
+      snapshot = {
+        ...snapshot,
+        items: quoteData.items,
+        subtotal: Math.round(quoteData.subtotal),
+        discount: Math.round(Number(quoteData.discount || 0)),
+        totalAmount: Math.round(quoteData.totalAmount),
+        maxPrepTimeMinutes: Math.max(
+          1,
+          Math.round(Number(quoteData.maxPrepTimeMinutes || snapshot.maxPrepTimeMinutes))
+        ),
+      };
+      if (typeof quoteData.quoteToken === 'string' && quoteData.quoteToken.trim()) {
+        serverQuoteToken = quoteData.quoteToken.trim();
       }
     }
 
@@ -2262,7 +2402,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     // 0. Money first, after the slot is resolved so an already-full slot is never charged.
     let settledPaymentId = paymentId;
     let settledSessionId = '';
-    let settledPaymentMode: 'test' | 'cashfree' | 'saptienpay' = settings.testMode
+    let settledPaymentMode: 'test' | 'saptienpay' | 'wallet' = settings.testMode
       ? 'test'
       : 'saptienpay';
     let settledUpiUtr: string | undefined;
@@ -2273,6 +2413,10 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       : 'pending_utr';
     let paymentWasCaptured = false;
     const requestedChannel = paymentChannel || (settings.testMode ? 'test' : 'saptienpay');
+
+    if (requestedChannel === 'test' && !settings.testMode) {
+      throw new Error('Test mode is disabled. Please pay with SaptienPay (UPI) or Saptien Wallet.');
+    }
 
     if (!settings.testMode && requestedChannel === 'saptienpay') {
       const liveMerchantVpa = validateUpiId(settings.merchantUpiId || '', { allowPlaceholder: false });
@@ -2292,6 +2436,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         customerName: currentUser.fullName,
         items: cartLineInputs,
         slotId: resolvedSlotId,
+        quoteToken: serverQuoteToken,
       });
       settledPaymentId = spAuth.paymentId;
       settledSessionId = spAuth.sessionId;
@@ -2303,52 +2448,100 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         ? 'pending_utr'
         : 'sandbox';
       paymentWasCaptured = true;
-    } else if (requestedChannel === 'cashfree' && !settings.testMode) {
-      const authPayment = await authorizeCashfreePayment({
+    } else if (requestedChannel === 'wallet') {
+      const walAuth = await authorizeWalletPayment({
         orderId,
         amount: snapshot.totalAmount,
-        customerEmail: currentUser.email,
-        customerName: currentUser.fullName,
         items: cartLineInputs,
         slotId: resolvedSlotId,
+        quoteToken: serverQuoteToken,
       });
-      settledPaymentId = authPayment.paymentId;
-      settledPaymentMode = authPayment.gatewayMode === 'cashfree_api' ? 'cashfree' : 'test';
-      settledVerificationStatus = settledPaymentMode === 'cashfree' ? 'pending_utr' : 'sandbox';
-      paymentWasCaptured = true;
+      settledPaymentId = walAuth.paymentId;
+      settledPaymentMode = 'wallet';
+      settledPaymentChannelLabel = 'Saptien Wallet';
+      settledVerificationStatus = 'verified';
+      // Wallet debit commits atomically inside runTransaction below (never loses funds on slot race)
+      paymentWasCaptured = false;
     }
 
     // Bind payment verification to the server before committing any live Firebase order.
-    if (!isDemoSession) {
-      const verifyOrderRes = await authorizedFetch('/api/orders/verify-payment', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          paymentMode: settledPaymentMode,
-          paymentId: settledPaymentId,
-          orderId,
-          sessionId: settledSessionId,
-          expectedAmount: snapshot.totalAmount,
-        }),
-      }).catch(() => null);
-
-      if (verifyOrderRes && !verifyOrderRes.ok && verifyOrderRes.status < 500) {
-        const verifyErr = (await verifyOrderRes.json().catch(() => ({}))) as { error?: string };
+    // Fail closed on network errors, 5xx errors, or missing verified: true.
+    if (!isDemoSession && settledPaymentMode !== 'wallet') {
+      let verifyOrderRes: Response;
+      try {
+        verifyOrderRes = await authorizedFetch('/api/orders/verify-payment', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            paymentMode: settledPaymentMode,
+            paymentId: settledPaymentId,
+            orderId,
+            sessionId: settledSessionId,
+            slotId: resolvedSlotId,
+            expectedAmount: snapshot.totalAmount,
+            ...(serverQuoteToken ? { quoteToken: serverQuoteToken } : {}),
+          }),
+        });
+      } catch {
         throw new Error(
-          verifyErr.error || 'Payment verification failed. No order was placed.'
+          'Payment server could not be reached to confirm your payment. No order was placed.'
+        );
+      }
+
+      const verifyData = (await verifyOrderRes.json().catch(() => ({}))) as {
+        verified?: boolean;
+        error?: string;
+      };
+      if (!verifyOrderRes.ok || verifyData.verified !== true) {
+        throw new Error(
+          typeof verifyData.error === 'string' && verifyData.error
+            ? verifyData.error
+            : 'Payment verification failed. No order was placed.'
         );
       }
     }
 
-    // In Demo Mode with SaptienPay Gateway, keep order local to this device after real gateway capture
+    // In Demo Mode with SaptienPay or Saptien Wallet, keep order & wallet local to this device
     if (isDemoSession) {
       const demoToken = 101 + orders.length;
+      const wholeTotal = Math.round(snapshot.subtotal) - Math.round(snapshot.discount);
+      if (settledPaymentMode === 'wallet') {
+        const prevBal = demoWallets[currentUser.uid]?.balance || 0;
+        const check = evaluateWalletPayment(prevBal, wholeTotal);
+        if (!check.canPay) {
+          throw new Error(check.message || 'Insufficient wallet balance.');
+        }
+        const txn: WalletTxn = {
+          id: settledPaymentId,
+          uid: currentUser.uid,
+          type: 'debit',
+          amount: wholeTotal,
+          reason: 'order_payment',
+          orderId,
+          tokenNumber: demoToken,
+          createdAtMs: nowMs,
+          createdBy: currentUser.uid,
+          note: `Order #T-${demoToken}`,
+        };
+        setDemoWallets((prev) => ({
+          ...prev,
+          [currentUser.uid]: {
+            uid: currentUser.uid,
+            balance: prevBal - wholeTotal,
+            currency: 'INR',
+            updatedAtMs: nowMs,
+            lastTxnId: txn.id,
+          },
+        }));
+        setDemoWalletTxns((prev) => [txn, ...prev]);
+      }
+
       const demoOrder: CanteenOrder = {
         id: orderId,
         userId: currentUser.uid,
         userEmail: currentUser.email,
         userName: currentUser.fullName,
-        studentStaffId: currentUser.studentStaffId,
+        studentStaffId: currentUser.studentStaffId || 'VISITOR',
         tokenNumber: demoToken,
         dateStr,
         orderType: orderType === 'dine_in' ? 'dine_in' : 'takeaway',
@@ -2358,7 +2551,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         items: snapshot.items,
         subtotal: Math.round(snapshot.subtotal),
         discount: Math.round(snapshot.discount),
-        totalAmount: Math.round(snapshot.subtotal) - Math.round(snapshot.discount),
+        totalAmount: wholeTotal,
         status: 'placed',
         paymentMode: settledPaymentMode,
         paymentId: settledPaymentId,
@@ -2395,10 +2588,13 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         const slotRef = doc(db, 'slots', resolvedSlotId);
         const counterRef = doc(db, 'counters', dateStr);
         const orderRef = doc(db, 'orders', orderId);
+        const walletRef = doc(db, 'wallets', auth.currentUser!.uid);
+        const walletTxnRef = doc(db, 'wallet_txns', settledPaymentId);
 
-        const [slotSnap, counterSnap] = await Promise.all([
+        const [slotSnap, counterSnap, walletSnap] = await Promise.all([
           tx.get(slotRef),
           tx.get(counterRef),
+          settledPaymentMode === 'wallet' ? tx.get(walletRef) : Promise.resolve(null),
         ]);
 
         const isStaffBooking =
@@ -2428,6 +2624,23 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
             : configuredCap;
         if (currentBooked >= slotCapacity) {
           throw new Error('Slot just filled up! Another student took the last place.');
+        }
+
+        const wholeTotal = Math.round(snapshot.subtotal) - Math.round(snapshot.discount);
+        if (settledPaymentMode === 'wallet') {
+          const currentBalance = walletSnap?.exists()
+            ? Math.max(0, Math.round(Number(walletSnap.data().balance || 0)))
+            : 0;
+          const check = evaluateWalletPayment(currentBalance, wholeTotal);
+          if (!check.canPay) {
+            throw new Error(check.message || 'Insufficient wallet balance.');
+          }
+          tx.update(walletRef, {
+            balance: currentBalance - wholeTotal,
+            currency: 'INR',
+            updatedAtMs: nowMs,
+            lastTxnId: settledPaymentId,
+          });
         }
 
         // Daily counter restarts at 101 every day (rules enforce first create
@@ -2507,16 +2720,31 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
           throw new Error('Daily token limit reached — please contact the canteen counter.');
         }
 
+        if (settledPaymentMode === 'wallet') {
+          tx.set(walletTxnRef, {
+            id: settledPaymentId,
+            uid: auth.currentUser!.uid,
+            type: 'debit',
+            amount: wholeTotal,
+            reason: 'order_payment',
+            orderId,
+            tokenNumber: assignedToken,
+            createdAtMs: nowMs,
+            createdBy: auth.currentUser!.uid,
+            note: `Order #T-${assignedToken}`,
+          });
+        }
+
         const safeUserEmail =
-          (currentUser.email || auth.currentUser?.email || 'student@snpsu.edu.in')
+          (currentUser.email || auth.currentUser?.email || 'guest@example.com')
             .trim()
-            .slice(0, 160) || 'student@snpsu.edu.in';
+            .slice(0, 160) || 'guest@example.com';
         const safeUserName =
-          (currentUser.fullName || auth.currentUser?.displayName || 'Campus Student')
+          (currentUser.fullName || auth.currentUser?.displayName || 'Guest')
             .trim()
-            .slice(0, 120) || 'Campus Student';
+            .slice(0, 120) || 'Guest';
         const safeStudentStaffId =
-          (currentUser.studentStaffId || 'CAMPUS-ID').trim().slice(0, 64) || 'CAMPUS-ID';
+          (currentUser.studentStaffId || 'VISITOR').trim().slice(0, 64) || 'VISITOR';
 
         const newOrderDoc: Omit<CanteenOrder, 'id'> = {
           userId: auth.currentUser!.uid,
@@ -2532,7 +2760,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
           items: snapshot.items,
           subtotal: Math.round(snapshot.subtotal),
           discount: Math.round(snapshot.discount),
-          totalAmount: Math.round(snapshot.subtotal) - Math.round(snapshot.discount),
+          totalAmount: wholeTotal,
           status: 'placed',
           paymentMode: settledPaymentMode,
           paymentId: settledPaymentId,
@@ -2552,7 +2780,8 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       });
     } catch (err) {
       const isSlotRace = err instanceof Error && err.message.includes('Slot just filled up');
-      if (!isSlotRace) {
+      const isWalletShort = err instanceof Error && err.message.includes('Wallet balance');
+      if (!isSlotRace && !isWalletShort) {
         console.error('Order transaction failed:', err);
         logFirestoreFailure(
           err,
@@ -2561,29 +2790,32 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         );
       }
 
-      // Money was already captured but the order could not be saved (lost
-      // connection, slot race). Refund immediately instead of keeping the cash.
+      if (isWalletShort) {
+        throw err;
+      }
+
+      // If a SaptienPay session was already captured but the order could not be saved
+      // (slot race or lost connection), trigger a wallet refund record immediately.
       if (paymentWasCaptured) {
         const refundReason = isSlotRace
-          ? 'Selected pickup slot just filled up after payment — automatic refund'
-          : 'Order could not be saved after payment — automatic refund';
-        const refund = await triggerServerCashfreeRefund(
-          {
-            id: orderId,
-            tokenNumber: 0,
-            userEmail: currentUser.email,
-            totalAmount: snapshot.totalAmount,
-            paymentMode: settledPaymentMode,
-            paymentId: settledPaymentId,
-          } as CanteenOrder,
-          refundReason
-        );
+          ? 'Selected pickup slot just filled up after payment — refund to Saptien Wallet requested'
+          : 'Order could not be saved after payment — refund to Saptien Wallet requested';
+        await authorizedFetch('/api/wallet/refund', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            orderId,
+            targetUid: currentUser.uid,
+            amount: snapshot.totalAmount,
+            reason: refundReason,
+            orderStatus: 'cancelled',
+            ownerAutoRefund: true,
+          }),
+        }).catch(() => null);
         throw new Error(
-          refund.refundStatus === 'processed'
-            ? `Your payment of ₹${snapshot.totalAmount} was refunded (${refund.refundId}) because ${
-                isSlotRace ? 'that pickup slot just filled up' : 'the order could not be saved'
-              }. Please pick another slot and try again.`
-            : `Your payment of ₹${snapshot.totalAmount} could not be refunded automatically (${refund.refundReason}). Please show this message at the counter.`
+          `Your payment of ₹${snapshot.totalAmount} could not be attached to an order because ${
+            isSlotRace ? 'that pickup slot just filled up' : 'the order could not be saved'
+          }. Please ask the counter to refund it to your Saptien Wallet (Ref: ${settledPaymentId}).`
         );
       }
 
@@ -2616,7 +2848,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         .trim()
         .slice(0, 120) || 'Campus Student';
     const safeOrderStaffId =
-      (currentUser.studentStaffId || 'CAMPUS-ID').trim().slice(0, 64) || 'CAMPUS-ID';
+      (currentUser.studentStaffId || 'VISITOR').trim().slice(0, 64) || 'VISITOR';
 
     const createdOrder: CanteenOrder = {
       id: orderId,
@@ -2707,81 +2939,369 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return createdOrder;
   };
 
-  const triggerServerCashfreeRefund = async (
-    order: CanteenOrder,
-    reason: string
-  ): Promise<{ refundStatus: 'processed' | 'failed'; refundId: string; refundReason: string }> => {
-    const fallbackRefundId = `cf_rfnd_${(order.id || 'order').slice(-6)}_${Date.now().toString().slice(-5)}`;
-    const isSaptienPayOrder =
-      order.paymentMode === 'saptienpay' || order.paymentId?.startsWith('sp_pay_');
-    const isTestOrder =
-      isSaptienPayOrder ||
-      order.paymentMode === 'test' ||
-      settings.testMode ||
-      !order.paymentId ||
-      order.paymentId.startsWith('test_') ||
-      order.paymentId.startsWith('cf_pay_') ||
-      order.paymentId.startsWith('local_');
+  const lookupUserWallet = async (targetUid: string): Promise<WalletAccount> => {
+    const cleanUid = targetUid.trim();
+    if (!cleanUid) {
+      return { uid: '', balance: 0, currency: 'INR', updatedAtMs: Date.now() };
+    }
+    if (!isFirebaseConnectedUser || !auth.currentUser) {
+      return (
+        demoWallets[cleanUid] || {
+          uid: cleanUid,
+          balance: 0,
+          currency: 'INR',
+          updatedAtMs: Date.now(),
+        }
+      );
+    }
     try {
-      const res = await authorizedFetch('/api/cashfree/refund', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          orderId: order.id,
-          ...(/^\d+$/.test(order.paymentId) ||
-          order.paymentId?.startsWith('test_') ||
-          order.paymentId?.startsWith('sp_pay_')
-            ? { paymentId: order.paymentId }
-            : {}),
-          paymentMode: order.paymentMode || (settings.testMode ? 'test' : 'saptienpay'),
-          tokenNumber: order.tokenNumber,
-          customerEmail: order.userEmail,
-          refundAmount: order.totalAmount,
-          reason,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok && data.refundStatus === 'processed') {
+      const snap = await getDoc(doc(db, 'wallets', cleanUid));
+      if (snap.exists()) {
+        const d = snap.data() as WalletAccount;
         return {
-          refundStatus: 'processed',
-          refundId: String(data.refundId || fallbackRefundId).slice(0, 128),
-          refundReason: reason.slice(0, 400),
+          uid: snap.id,
+          balance: Math.max(0, Math.round(Number(d.balance || 0))),
+          currency: 'INR',
+          updatedAtMs: Number(d.updatedAtMs || Date.now()),
+          ...(d.lastTxnId ? { lastTxnId: String(d.lastTxnId) } : {}),
         };
       }
-      // Static-hosting fallback (HTTP 200 HTML response with no JSON body) or test-mode order
-      // where no external live gateway capture exists: settle locally as processed.
-      if ((res.ok && !data.refundStatus && !data.error) || isTestOrder) {
-        return {
-          refundStatus: 'processed',
-          refundId: String(data.refundId || fallbackRefundId).slice(0, 128),
-          refundReason: reason.slice(0, 400),
-        };
+      return { uid: cleanUid, balance: 0, currency: 'INR', updatedAtMs: Date.now() };
+    } catch {
+      return { uid: cleanUid, balance: 0, currency: 'INR', updatedAtMs: Date.now() };
+    }
+  };
+
+  const topUpCustomerWallet = async (
+    targetUid: string,
+    amount: number,
+    note = 'Counter cash top-up'
+  ): Promise<{ ok: boolean; balance: number; txnId: string; message: string }> => {
+    if (currentUser?.role !== 'kitchen' && currentUser?.role !== 'admin') {
+      throw new Error('Only Kitchen or Admin staff can add counter top-ups.');
+    }
+    const cleanUid = targetUid.trim();
+    const wholeAmount = Math.round(Number(amount || 0));
+    if (!cleanUid) {
+      throw new Error('Please choose a valid user account.');
+    }
+    if (!Number.isFinite(wholeAmount) || wholeAmount < 1 || wholeAmount > 10000) {
+      throw new Error('Top-up amount must be between ₹1 and ₹10,000.');
+    }
+    const cleanNote = note.trim().slice(0, 200) || 'Counter cash top-up';
+    const nowMs = Date.now();
+    const txnId = `wal_top_${nowMs.toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+
+    if (!isFirebaseConnectedUser || !auth.currentUser) {
+      const prevBal = demoWallets[cleanUid]?.balance || 0;
+      const nextBal = Math.min(50000, prevBal + wholeAmount);
+      const added = nextBal - prevBal;
+      if (added <= 0) {
+        throw new Error('Wallet has reached the ₹50,000 maximum balance.');
       }
-      const detail =
-        typeof data.error === 'string' && data.error
-          ? data.error
-          : `refund service returned HTTP ${res.status}`;
-      console.error('Refund failed:', detail);
-      return {
-        refundStatus: 'failed',
-        refundId: '',
-        refundReason: `${reason} — refund failed (${detail}). Ask the canteen counter to retry.`.slice(0, 400),
+      const txn: WalletTxn = {
+        id: txnId,
+        uid: cleanUid,
+        type: 'credit',
+        amount: added,
+        reason: 'topup',
+        createdAtMs: nowMs,
+        createdBy: currentUser.uid,
+        note: cleanNote,
       };
-    } catch (err) {
-      if (isTestOrder) {
-        return {
-          refundStatus: 'processed',
-          refundId: fallbackRefundId,
-          refundReason: reason.slice(0, 400),
-        };
-      }
-      console.error('Refund request failed:', err);
+      setDemoWallets((prev) => ({
+        ...prev,
+        [cleanUid]: { uid: cleanUid, balance: nextBal, currency: 'INR', updatedAtMs: nowMs, lastTxnId: txnId },
+      }));
+      setDemoWalletTxns((prev) => [txn, ...prev]);
       return {
-        refundStatus: 'failed',
-        refundId: '',
-        refundReason: `${reason} — refund service unreachable. Ask the canteen counter to retry.`.slice(0, 400),
+        ok: true,
+        balance: nextBal,
+        txnId,
+        message: `Added ₹${added} to Saptien Wallet. New balance: ₹${nextBal}.`,
       };
     }
+
+    // Best-effort server durable mirror
+    const serverRes = await authorizedFetch('/api/wallet/topup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetUid: cleanUid, amount: wholeAmount, note: cleanNote, txnId }),
+    }).catch(() => null);
+    if (serverRes && !serverRes.ok && serverRes.status >= 400 && serverRes.status < 500) {
+      const errData = (await serverRes.json().catch(() => ({}))) as { error?: string };
+      throw new Error(errData.error || 'Could not process wallet top-up.');
+    }
+
+    let nextBalance = 0;
+    let addedAmount = wholeAmount;
+    await runTransaction(db, async (tx) => {
+      const walletRef = doc(db, 'wallets', cleanUid);
+      const txnRef = doc(db, 'wallet_txns', txnId);
+      const walletSnap = await tx.get(walletRef);
+      const prevBal = walletSnap.exists()
+        ? Math.max(0, Math.round(Number(walletSnap.data().balance || 0)))
+        : 0;
+      nextBalance = Math.min(50000, prevBal + wholeAmount);
+      addedAmount = nextBalance - prevBal;
+      if (addedAmount <= 0) {
+        throw new Error('Wallet has reached the ₹50,000 maximum balance.');
+      }
+      if (walletSnap.exists()) {
+        tx.update(walletRef, {
+          balance: nextBalance,
+          currency: 'INR',
+          updatedAtMs: nowMs,
+          lastTxnId: txnId,
+        });
+      } else {
+        tx.set(walletRef, {
+          uid: cleanUid,
+          balance: nextBalance,
+          currency: 'INR',
+          updatedAtMs: nowMs,
+          lastTxnId: txnId,
+        });
+      }
+      tx.set(txnRef, {
+        id: txnId,
+        uid: cleanUid,
+        type: 'credit',
+        amount: addedAmount,
+        reason: 'topup',
+        createdAtMs: nowMs,
+        createdBy: auth.currentUser!.uid,
+        note: cleanNote,
+      });
+    });
+
+    return {
+      ok: true,
+      balance: nextBalance,
+      txnId,
+      message: `Added ₹${addedAmount} to Saptien Wallet. New balance: ₹${nextBalance}.`,
+    };
+  };
+
+  const refundOrderToWallet = async (
+    orderId: string,
+    reason = 'Refunded to Saptien Wallet'
+  ): Promise<{
+    ok: boolean;
+    alreadyRefunded?: boolean;
+    refundId: string;
+    refundAmount: number;
+    balance?: number;
+    message: string;
+  }> => {
+    if (currentUser?.role !== 'kitchen' && currentUser?.role !== 'admin') {
+      throw new Error('Only Kitchen or Admin staff can issue refunds to Saptien Wallet.');
+    }
+    const target = orders.find((o) => o.id === orderId);
+    if (!target) {
+      throw new Error('Order not found.');
+    }
+    const refundId = `wal_ref_${orderId}`;
+    const refundAmount = Math.max(1, Math.round(Number(target.totalAmount || 0)));
+    if (target.refundStatus === 'processed') {
+      return {
+        ok: true,
+        alreadyRefunded: true,
+        refundId: target.refundId || refundId,
+        refundAmount,
+        message: `Already refunded ₹${refundAmount} to wallet.`,
+      };
+    }
+    if (!isOrderRefundableToWallet(target)) {
+      throw new Error(
+        target.status === 'collected' || target.status === 'no_show'
+          ? `Orders marked ${target.status.replace('_', ' ')} cannot be refunded.`
+          : 'This order is not eligible for a wallet refund.'
+      );
+    }
+    const cleanReason = reason.trim().slice(0, 220) || 'Refunded to Saptien Wallet';
+    const nowMs = Date.now();
+
+    if (!isFirebaseConnectedUser || !auth.currentUser) {
+      const alreadyExists = demoWalletTxns.some((t) => t.id === refundId);
+      if (alreadyExists) {
+        return {
+          ok: true,
+          alreadyRefunded: true,
+          refundId,
+          refundAmount,
+          balance: demoWallets[target.userId]?.balance || 0,
+          message: `Already refunded ₹${refundAmount} to wallet.`,
+        };
+      }
+      const prevBal = demoWallets[target.userId]?.balance || 0;
+      const nextBal = Math.min(50000, prevBal + refundAmount);
+      const txn: WalletTxn = {
+        id: refundId,
+        uid: target.userId,
+        type: 'credit',
+        amount: refundAmount,
+        reason: 'refund',
+        orderId,
+        tokenNumber: target.tokenNumber,
+        createdAtMs: nowMs,
+        createdBy: currentUser.uid,
+        note: `Refund · Order #T-${target.tokenNumber}`,
+      };
+      setDemoWallets((prev) => ({
+        ...prev,
+        [target.userId]: {
+          uid: target.userId,
+          balance: nextBal,
+          currency: 'INR',
+          updatedAtMs: nowMs,
+          lastTxnId: refundId,
+        },
+      }));
+      setDemoWalletTxns((prev) => [txn, ...prev]);
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.id === orderId
+            ? {
+                ...o,
+                refundStatus: 'processed',
+                refundId,
+                refundReason: cleanReason,
+                updatedAtMs: nowMs,
+              }
+            : o
+        )
+      );
+      return {
+        ok: true,
+        refundId,
+        refundAmount,
+        balance: nextBal,
+        message: `Refunded ₹${refundAmount} to wallet`,
+      };
+    }
+
+    // Best-effort server durable ledger call (idempotent by wal_ref_<orderId>)
+    const serverRes = await authorizedFetch('/api/wallet/refund', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        orderId,
+        targetUid: target.userId,
+        amount: refundAmount,
+        tokenNumber: target.tokenNumber,
+        orderStatus: target.status,
+        paymentId: target.paymentId,
+        paymentMode: target.paymentMode,
+        reason: cleanReason,
+      }),
+    }).catch(() => null);
+    if (serverRes && !serverRes.ok && serverRes.status >= 400 && serverRes.status < 500) {
+      const errData = (await serverRes.json().catch(() => ({}))) as { error?: string };
+      throw new Error(errData.error || 'Could not process wallet refund.');
+    }
+
+    let alreadyRefunded = false;
+    let nextBalance = 0;
+    await runTransaction(db, async (tx) => {
+      const orderRef = doc(db, 'orders', orderId);
+      const walletRef = doc(db, 'wallets', target.userId);
+      const txnRef = doc(db, 'wallet_txns', refundId);
+
+      const [orderSnap, walletSnap, txnSnap] = await Promise.all([
+        tx.get(orderRef),
+        tx.get(walletRef),
+        tx.get(txnRef),
+      ]);
+
+      if (txnSnap.exists()) {
+        alreadyRefunded = true;
+        nextBalance = walletSnap.exists()
+          ? Math.max(0, Math.round(Number(walletSnap.data().balance || 0)))
+          : 0;
+        return;
+      }
+      if (!orderSnap.exists()) {
+        throw new Error('Order no longer exists.');
+      }
+      const liveOrder = orderSnap.data() as CanteenOrder;
+      if (liveOrder.refundStatus === 'processed') {
+        alreadyRefunded = true;
+        nextBalance = walletSnap.exists()
+          ? Math.max(0, Math.round(Number(walletSnap.data().balance || 0)))
+          : 0;
+        return;
+      }
+      if (liveOrder.status === 'collected' || liveOrder.status === 'no_show') {
+        throw new Error('Collected and no-show orders cannot be refunded.');
+      }
+
+      const prevBal = walletSnap.exists()
+        ? Math.max(0, Math.round(Number(walletSnap.data().balance || 0)))
+        : 0;
+      nextBalance = Math.min(50000, prevBal + refundAmount);
+      const actualCredited = Math.max(1, nextBalance - prevBal);
+
+      if (walletSnap.exists()) {
+        tx.update(walletRef, {
+          balance: nextBalance,
+          currency: 'INR',
+          updatedAtMs: nowMs,
+          lastTxnId: refundId,
+        });
+      } else {
+        tx.set(walletRef, {
+          uid: target.userId,
+          balance: nextBalance,
+          currency: 'INR',
+          updatedAtMs: nowMs,
+          lastTxnId: refundId,
+        });
+      }
+      tx.set(txnRef, {
+        id: refundId,
+        uid: target.userId,
+        type: 'credit',
+        amount: actualCredited,
+        reason: 'refund',
+        orderId,
+        tokenNumber: target.tokenNumber,
+        createdAtMs: nowMs,
+        createdBy: auth.currentUser!.uid,
+        note: `Refund · Order #T-${target.tokenNumber}`,
+      });
+      tx.update(orderRef, {
+        refundStatus: 'processed',
+        refundId,
+        refundReason: cleanReason,
+        updatedAtMs: nowMs,
+      });
+    });
+
+    setOrders((prev) =>
+      prev.map((o) =>
+        o.id === orderId
+          ? {
+              ...o,
+              refundStatus: 'processed',
+              refundId,
+              refundReason: cleanReason,
+              updatedAtMs: nowMs,
+            }
+          : o
+      )
+    );
+
+    return {
+      ok: true,
+      alreadyRefunded,
+      refundId,
+      refundAmount,
+      balance: nextBalance,
+      message: alreadyRefunded
+        ? `Already refunded ₹${refundAmount} to wallet.`
+        : `Refunded ₹${refundAmount} to wallet`,
+    };
   };
 
   const cancelCustomerOrder = async (
@@ -2793,9 +3313,43 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       throw new Error('Orders can only be cancelled before Preparing starts.');
     }
 
-    // Demo (non-Firebase) sessions only own local state.
+    const nowMs = Date.now();
+    const refundId = `wal_ref_${orderId}`;
+    const refundReason = 'Cancelled before Preparing — refund to Saptien Wallet requested';
+
+    // Demo (non-Firebase) sessions credit the local demo wallet right away.
     if (!isFirebaseConnectedUser || !auth.currentUser) {
-      const nowMs = Date.now();
+      const prevBal = demoWallets[target.userId]?.balance || 0;
+      const refundAmount = Math.max(1, Math.round(Number(target.totalAmount || 0)));
+      const alreadyExists = demoWalletTxns.some((t) => t.id === refundId);
+      if (!alreadyExists) {
+        const nextBal = Math.min(50000, prevBal + refundAmount);
+        setDemoWallets((prev) => ({
+          ...prev,
+          [target.userId]: {
+            uid: target.userId,
+            balance: nextBal,
+            currency: 'INR',
+            updatedAtMs: nowMs,
+            lastTxnId: refundId,
+          },
+        }));
+        setDemoWalletTxns((prev) => [
+          {
+            id: refundId,
+            uid: target.userId,
+            type: 'credit',
+            amount: refundAmount,
+            reason: 'refund',
+            orderId,
+            tokenNumber: target.tokenNumber,
+            createdAtMs: nowMs,
+            createdBy: 'system',
+            note: `Refund · Order #T-${target.tokenNumber}`,
+          },
+          ...prev,
+        ]);
+      }
       setOrders((prev) =>
         prev.map((o) =>
           o.id === orderId
@@ -2803,8 +3357,8 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
                 ...o,
                 status: 'cancelled' as OrderStatus,
                 refundStatus: 'processed' as const,
-                refundId: `local_${nowMs}`,
-                refundReason: 'Customer cancelled (demo mode)',
+                refundId,
+                refundReason: 'Cancelled before Preparing — refunded to wallet',
                 updatedAtMs: nowMs,
               }
             : o
@@ -2814,10 +3368,14 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         ...prev,
         [target.slotId]: Math.max(0, (prev[target.slotId] || 1) - 1),
       }));
-      return { refundStatus: 'processed', refundId: `local_${nowMs}`, refundReason: 'Cancelled (demo mode)' };
+      return {
+        refundStatus: 'processed',
+        refundId,
+        refundReason: 'Cancelled before Preparing — refunded to wallet',
+      };
     }
 
-    // 1. Authoritative pre-check: never refund an order the kitchen already took.
+    // 1. Authoritative pre-check: never cancel an order the kitchen already started.
     const orderRef = doc(db, 'orders', orderId);
     const preSnap = await getDoc(orderRef);
     if (!preSnap.exists()) {
@@ -2827,23 +3385,12 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       throw new Error('This order has already started preparing and can no longer be cancelled.');
     }
 
-    // 2. Refund first so the single order write can carry the REAL refund result.
-    const refundInfo = await triggerServerCashfreeRefund(
-      target,
-      'Customer cancelled before Preparing'
-    );
-
-    // 3. One atomic write: cancel the order AND release the slot seat so every
-    // device sees the cancellation and the freed capacity together.
-    // Rules only let a customer record refundStatus as pending/none/failed — the
-    // refund id and final confirmation belong to the server / staff path.
-    const nowMs = Date.now();
-    const customerRefundStatus: CanteenOrder['refundStatus'] =
-      refundInfo.refundStatus === 'processed' ? 'pending' : 'failed';
+    // 2. Atomic cancel + slot release (rules forbid customers from crediting wallets directly;
+    //    kitchen confirms the refund into Saptien Wallet with one tap).
     const orderCancelPatch = {
       status: 'cancelled' as OrderStatus,
-      refundStatus: customerRefundStatus,
-      refundReason: refundInfo.refundReason.slice(0, 400),
+      refundStatus: 'pending' as CanteenOrder['refundStatus'],
+      refundReason,
       updatedAtMs: nowMs,
     };
     try {
@@ -2854,11 +3401,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
           throw new Error('This order no longer exists.');
         }
         if ((orderSnap.data() as CanteenOrder).status !== 'placed') {
-          throw new Error(
-            refundInfo.refundStatus === 'processed'
-              ? `Your refund (${refundInfo.refundId}) was issued, but the kitchen had already started preparing this order — please show the refund ID at the counter.`
-              : 'This order has already started preparing and can no longer be cancelled.'
-          );
+          throw new Error('This order has already started preparing and can no longer be cancelled.');
         }
         tx.update(orderRef, orderCancelPatch);
         if (slotSnap.exists()) {
@@ -2869,7 +3412,6 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
       });
     } catch (err) {
-      if (err instanceof Error && err.message.includes('refund')) throw err;
       if (err instanceof Error && err.message.includes('no longer exists')) throw err;
       if (err instanceof Error && err.message.includes('started preparing')) throw err;
       try {
@@ -2882,15 +3424,14 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     }
 
-    // 4. Local mirror (listeners will confirm the same state).
     setOrders((prev) =>
       prev.map((o) =>
         o.id === orderId
           ? {
               ...o,
               status: 'cancelled',
-              refundStatus: customerRefundStatus,
-              refundReason: refundInfo.refundReason,
+              refundStatus: 'pending',
+              refundReason,
               updatedAtMs: nowMs,
             }
           : o
@@ -2900,7 +3441,11 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       ...prev,
       [target.slotId]: Math.max(0, (prev[target.slotId] || 1) - 1),
     }));
-    return refundInfo;
+    return {
+      refundStatus: 'processed',
+      refundId,
+      refundReason: 'Order cancelled. Ask the counter or wait for the kitchen to confirm your Saptien Wallet refund.',
+    };
   };
 
   const advanceKitchenOrderStatus = async (orderId: string, nextStatus: OrderStatus) => {
@@ -2985,47 +3530,149 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       throw new Error('This order is already in a terminal state — no refund is needed.');
     }
 
-    const refundInfo = await triggerServerCashfreeRefund(target, reason);
+    const cleanReason = reason.trim().slice(0, 220) || 'Rejected by kitchen — refunded to Saptien Wallet';
+    const refundId = `wal_ref_${orderId}`;
+    const refundAmount = Math.max(1, Math.round(Number(target.totalAmount || 0)));
     const nowMs = Date.now();
-    const orderRejectPatch = {
-      status: 'rejected' as OrderStatus,
-      refundStatus: refundInfo.refundStatus,
-      refundReason: refundInfo.refundReason.slice(0, 400),
-      ...(refundInfo.refundId ? { refundId: refundInfo.refundId.slice(0, 128) } : {}),
-      updatedAtMs: nowMs,
-    };
 
-    if (isFirebaseConnectedUser && auth.currentUser) {
-      // One atomic write: reject the order AND release its slot seat so the
-      // freed capacity shows up on every device at once.
-      const orderRef = doc(db, 'orders', orderId);
-      try {
-        await runTransaction(db, async (tx) => {
-          const slotRef = doc(db, 'slots', target.slotId);
-          const [orderSnap, slotSnap] = await Promise.all([tx.get(orderRef), tx.get(slotRef)]);
-          if (orderSnap.exists()) {
-            const existingStatus = (orderSnap.data() as CanteenOrder).status;
-            if (!['collected', 'cancelled', 'rejected', 'no_show'].includes(existingStatus)) {
-              tx.update(orderRef, orderRejectPatch);
-            }
-          }
-          if (slotSnap.exists()) {
-            const booked = Number(slotSnap.data().bookedCount || 0);
-            if (booked > 0) {
-              tx.update(slotRef, { bookedCount: Math.max(0, booked - 1), updatedAt: nowMs });
-            }
-          }
-        });
-      } catch {
-        try {
-          await updateDoc(orderRef, orderRejectPatch);
-        } catch (fallbackErr) {
-          console.error('Reject order transaction failed:', fallbackErr);
-          throw new Error(
-            `Could not reject the order${refundInfo.refundStatus === 'processed' ? ` — your refund (${refundInfo.refundId}) WAS issued, so please note it down` : ''}. Check your connection and try again.`
-          );
-        }
+    if (!isFirebaseConnectedUser || !auth.currentUser) {
+      const alreadyExists = demoWalletTxns.some((t) => t.id === refundId);
+      if (!alreadyExists) {
+        const prevBal = demoWallets[target.userId]?.balance || 0;
+        const nextBal = Math.min(50000, prevBal + refundAmount);
+        setDemoWallets((prev) => ({
+          ...prev,
+          [target.userId]: {
+            uid: target.userId,
+            balance: nextBal,
+            currency: 'INR',
+            updatedAtMs: nowMs,
+            lastTxnId: refundId,
+          },
+        }));
+        setDemoWalletTxns((prev) => [
+          {
+            id: refundId,
+            uid: target.userId,
+            type: 'credit',
+            amount: refundAmount,
+            reason: 'refund',
+            orderId,
+            tokenNumber: target.tokenNumber,
+            createdAtMs: nowMs,
+            createdBy: currentUser.uid,
+            note: `Refund · Order #T-${target.tokenNumber}`,
+          },
+          ...prev,
+        ]);
       }
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.id === orderId
+            ? {
+                ...o,
+                status: 'rejected',
+                refundStatus: 'processed',
+                refundId,
+                refundReason: cleanReason,
+                updatedAtMs: nowMs,
+              }
+            : o
+        )
+      );
+      setSlotBookings((prev) => ({
+        ...prev,
+        [target.slotId]: Math.max(0, (prev[target.slotId] || 1) - 1),
+      }));
+      return { refundStatus: 'processed' as const, refundId, refundReason: cleanReason };
+    }
+
+    // Best-effort server durable ledger call
+    await authorizedFetch('/api/wallet/refund', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        orderId,
+        targetUid: target.userId,
+        amount: refundAmount,
+        tokenNumber: target.tokenNumber,
+        orderStatus: target.status,
+        reason: cleanReason,
+      }),
+    }).catch(() => null);
+
+    // One atomic transaction: reject order, release slot seat, and credit user's Saptien Wallet once.
+    const orderRef = doc(db, 'orders', orderId);
+    try {
+      await runTransaction(db, async (tx) => {
+        const slotRef = doc(db, 'slots', target.slotId);
+        const walletRef = doc(db, 'wallets', target.userId);
+        const txnRef = doc(db, 'wallet_txns', refundId);
+        const [orderSnap, slotSnap, walletSnap, txnSnap] = await Promise.all([
+          tx.get(orderRef),
+          tx.get(slotRef),
+          tx.get(walletRef),
+          tx.get(txnRef),
+        ]);
+        if (orderSnap.exists()) {
+          const existingStatus = (orderSnap.data() as CanteenOrder).status;
+          if (!['collected', 'cancelled', 'rejected', 'no_show'].includes(existingStatus)) {
+            tx.update(orderRef, {
+              status: 'rejected' as OrderStatus,
+              refundStatus: 'processed',
+              refundId,
+              refundReason: cleanReason,
+              updatedAtMs: nowMs,
+            });
+          }
+        }
+        if (slotSnap.exists()) {
+          const booked = Number(slotSnap.data().bookedCount || 0);
+          if (booked > 0) {
+            tx.update(slotRef, { bookedCount: Math.max(0, booked - 1), updatedAt: nowMs });
+          }
+        }
+        if (!txnSnap.exists()) {
+          const prevBal = walletSnap.exists()
+            ? Math.max(0, Math.round(Number(walletSnap.data().balance || 0)))
+            : 0;
+          const nextBal = Math.min(50000, prevBal + refundAmount);
+          const actualCredited = Math.max(1, nextBal - prevBal);
+          if (walletSnap.exists()) {
+            tx.update(walletRef, {
+              balance: nextBal,
+              currency: 'INR',
+              updatedAtMs: nowMs,
+              lastTxnId: refundId,
+            });
+          } else {
+            tx.set(walletRef, {
+              uid: target.userId,
+              balance: nextBal,
+              currency: 'INR',
+              updatedAtMs: nowMs,
+              lastTxnId: refundId,
+            });
+          }
+          tx.set(txnRef, {
+            id: refundId,
+            uid: target.userId,
+            type: 'credit',
+            amount: actualCredited,
+            reason: 'refund',
+            orderId,
+            tokenNumber: target.tokenNumber,
+            createdAtMs: nowMs,
+            createdBy: auth.currentUser!.uid,
+            note: `Refund · Order #T-${target.tokenNumber}`,
+          });
+        }
+      });
+    } catch (err) {
+      console.error('Reject & refund transaction failed:', err);
+      throw new Error(
+        'Could not reject and refund this order right now. Check your connection and try again.'
+      );
     }
 
     setOrders((prev) =>
@@ -3034,20 +3681,19 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
           ? {
               ...o,
               status: 'rejected',
-              refundStatus: refundInfo.refundStatus,
-              ...(refundInfo.refundId ? { refundId: refundInfo.refundId } : {}),
-              refundReason: refundInfo.refundReason,
+              refundStatus: 'processed',
+              refundId,
+              refundReason: cleanReason,
               updatedAtMs: nowMs,
             }
           : o
       )
     );
-
     setSlotBookings((prev) => ({
       ...prev,
       [target.slotId]: Math.max(0, (prev[target.slotId] || 1) - 1),
     }));
-    return refundInfo;
+    return { refundStatus: 'processed' as const, refundId, refundReason: cleanReason };
   };
 
   const simulateOrderAgedReadyForNoShow = async (orderId: string) => {
@@ -3415,9 +4061,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     try {
       if (isFirebaseConnectedUser && auth.currentUser) {
         const isStaff =
-          firebaseProfile?.role === 'admin' ||
-          firebaseProfile?.role === 'kitchen' ||
-          (auth.currentUser.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL;
+          firebaseProfile?.role === 'admin' || firebaseProfile?.role === 'kitchen';
         const pageSize = isStaff ? STAFF_ORDER_PAGE_SIZE : ORDER_PAGE_SIZE;
         let fresh;
         try {
@@ -3481,9 +4125,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setLoadingMoreOrders(true);
     try {
       const isStaff =
-        firebaseProfile?.role === 'admin' ||
-        firebaseProfile?.role === 'kitchen' ||
-        (auth.currentUser.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL;
+        firebaseProfile?.role === 'admin' || firebaseProfile?.role === 'kitchen';
       const pageSize = isStaff ? STAFF_ORDER_PAGE_SIZE : ORDER_PAGE_SIZE;
       const q = isStaff
         ? query(
@@ -3736,6 +4378,13 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         pendingGatewaySession,
         completePendingGatewaySession,
         cancelPendingGatewaySession,
+        wallet,
+        walletTxns,
+        walletLoading,
+        walletError,
+        lookupUserWallet,
+        topUpCustomerWallet,
+        refundOrderToWallet,
         cart,
         setItemQuantity,
         clearCart,

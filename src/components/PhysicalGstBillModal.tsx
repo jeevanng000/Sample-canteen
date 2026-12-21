@@ -172,7 +172,7 @@ export const PhysicalGstBillModal: React.FC<PhysicalGstBillModalProps> = ({
               )}
               <span>
                 {isRefunded
-                  ? `REFUNDED (${order.refundId || 'CASHFREE'})`
+                  ? `REFUNDED (${order.refundId || 'SAPTIEN WALLET'})`
                   : bill.lifecycleStageLabel}
               </span>
             </div>

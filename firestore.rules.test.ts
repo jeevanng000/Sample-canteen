@@ -84,9 +84,9 @@ const DEFAULT_MENU_CATALOG: Record<string, SimulatedMenuCatalogEntry> = {
   },
 };
 
-function isAllowedCampusEmailRule(email: unknown): boolean {
+function isValidEmailRule(email: unknown): boolean {
   if (typeof email !== 'string' || email.length < 5 || email.length > 160) return false;
-  return /^[^@\s]+@([a-z0-9-]+\.)*(snpsu\.edu\.in|edu|ac\.in)$/.test(email.toLowerCase());
+  return /^[^@\s]+@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/.test(email.toLowerCase());
 }
 
 /**
@@ -94,9 +94,9 @@ function isAllowedCampusEmailRule(email: unknown): boolean {
  * so unit tests verify rule decisions against valid and adversarial payloads.
  */
 function evaluateFirestoreRuleBehavior(
-  collection: 'users' | 'menu' | 'settings' | 'merchant_payout' | 'slots' | 'counters' | 'orders',
+  collection: 'users' | 'menu' | 'settings' | 'merchant_payout' | 'slots' | 'counters' | 'orders' | 'wallets' | 'wallet_txns',
   operation: 'get' | 'create' | 'update' | 'delete',
-  ctx: SimulatedRequestContext
+  ctx: SimulatedRequestContext & { pairedWalletDebit?: boolean }
 ): boolean {
   const isValidId =
     typeof ctx.id === 'string' &&
@@ -140,13 +140,16 @@ function evaluateFirestoreRuleBehavior(
       const incomingEmail = String(incoming.email || '').toLowerCase();
       const emailMatchesToken =
         !tokenEmail || incomingEmail === String(tokenEmail).toLowerCase();
-      const domainOk =
-        isAllowedCampusEmailRule(incoming.email) || isBootstrappedAdmin || isBootstrappedKitchen;
+      const emailOk =
+        isValidEmailRule(incoming.email) || isBootstrappedAdmin || isBootstrappedKitchen;
+      const staffIdOk =
+        typeof incoming.studentStaffId === 'string' && incoming.studentStaffId.length <= 64;
       return (
         ctx.auth.uid === ctx.id &&
         incoming.uid === ctx.auth.uid &&
         emailMatchesToken &&
-        domainOk &&
+        emailOk &&
+        staffIdOk &&
         (incoming.role === 'customer' || isBootstrappedAdmin)
       );
     }
@@ -157,9 +160,7 @@ function evaluateFirestoreRuleBehavior(
         incoming.fullName.length >= 1 &&
         incoming.fullName.length <= 120;
       const staffIdOk =
-        typeof incoming.studentStaffId === 'string' &&
-        incoming.studentStaffId.length >= 1 &&
-        incoming.studentStaffId.length <= 64;
+        typeof incoming.studentStaffId === 'string' && incoming.studentStaffId.length <= 64;
       const changedKeys = Object.keys(incoming).filter((k) => incoming[k] !== existing[k]);
       return (
         ctx.auth.uid === ctx.id &&
@@ -229,11 +230,13 @@ function evaluateFirestoreRuleBehavior(
   }
 
   if (collection === 'slots') {
-    const bookedCount = Number(incoming.bookedCount);
-    const capacity = Number(incoming.capacity);
+    const bookedCount = incoming.bookedCount;
+    const capacity = incoming.capacity;
     if (
-      !Number.isFinite(bookedCount) ||
-      !Number.isFinite(capacity) ||
+      typeof bookedCount !== 'number' ||
+      typeof capacity !== 'number' ||
+      !Number.isInteger(bookedCount) ||
+      !Number.isInteger(capacity) ||
       bookedCount < 0 ||
       capacity < 1 ||
       capacity > 100 ||
@@ -262,11 +265,20 @@ function evaluateFirestoreRuleBehavior(
   }
 
   if (collection === 'counters') {
-    if (operation === 'create') return Number(incoming.lastToken) === 101;
+    if (operation === 'create') {
+      return typeof incoming.lastToken === 'number' && Number.isInteger(incoming.lastToken) && incoming.lastToken === 101;
+    }
     if (operation === 'update') {
-      const prevToken = Number(existing.lastToken);
-      const nextToken = Number(incoming.lastToken);
-      if (!Number.isFinite(prevToken) || !Number.isFinite(nextToken)) return false;
+      const prevToken = existing.lastToken;
+      const nextToken = incoming.lastToken;
+      if (
+        typeof prevToken !== 'number' ||
+        typeof nextToken !== 'number' ||
+        !Number.isInteger(prevToken) ||
+        !Number.isInteger(nextToken)
+      ) {
+        return false;
+      }
       if (!('dateStr' in existing)) {
         return (isKitchenOrAdmin && nextToken === prevToken) || nextToken === prevToken + 1;
       }
@@ -276,21 +288,113 @@ function evaluateFirestoreRuleBehavior(
     if (operation === 'delete') return false;
   }
 
+  if (collection === 'wallets') {
+    if (operation === 'get') return ctx.auth.uid === ctx.id || isKitchenOrAdmin;
+    if (operation === 'delete') return false;
+    const balance = incoming.balance;
+    const validWallet =
+      incoming.uid === ctx.id &&
+      typeof balance === 'number' &&
+      Number.isInteger(balance) &&
+      balance >= 0 &&
+      balance <= 50000 &&
+      incoming.currency === 'INR' &&
+      typeof incoming.updatedAtMs === 'number';
+    if (!validWallet) return false;
+    if (operation === 'create') {
+      return (ctx.auth.uid === ctx.id && balance === 0) || isKitchenOrAdmin;
+    }
+    if (operation === 'update') {
+      if (isKitchenOrAdmin && incoming.uid === existing.uid && incoming.currency === existing.currency) {
+        return true;
+      }
+      const prevBal = Number(existing.balance);
+      return (
+        ctx.auth.uid === ctx.id &&
+        incoming.uid === existing.uid &&
+        incoming.currency === existing.currency &&
+        Number(balance) < prevBal &&
+        ctx.pairedWalletDebit === true
+      );
+    }
+  }
+
+  if (collection === 'wallet_txns') {
+    if (operation === 'get') return isKitchenOrAdmin || existing.uid === ctx.auth.uid;
+    if (operation === 'update' || operation === 'delete') return false;
+    if (operation === 'create') {
+      const amount = incoming.amount;
+      const validBase =
+        typeof incoming.id === 'string' &&
+        incoming.id === ctx.id &&
+        typeof incoming.uid === 'string' &&
+        typeof amount === 'number' &&
+        Number.isInteger(amount) &&
+        amount >= 1 &&
+        amount <= 50000 &&
+        ['credit', 'debit'].includes(String(incoming.type));
+      if (!validBase) return false;
+      if (
+        isKitchenOrAdmin &&
+        incoming.type === 'credit' &&
+        ['topup', 'refund'].includes(String(incoming.reason))
+      ) {
+        if (incoming.reason === 'refund') {
+          return typeof incoming.orderId === 'string' && ctx.id === `wal_ref_${incoming.orderId}`;
+        }
+        return true;
+      }
+      return (
+        ctx.auth.uid === incoming.uid &&
+        incoming.type === 'debit' &&
+        incoming.reason === 'order_payment' &&
+        ctx.pairedWalletDebit === true
+      );
+    }
+  }
+
   if (collection === 'orders') {
-    const subtotal = Number(incoming.subtotal);
-    const discount = Number(incoming.discount);
-    const totalAmount = Number(incoming.totalAmount);
+    const subtotal = incoming.subtotal;
+    const discount = incoming.discount;
+    const totalAmount = incoming.totalAmount;
     const items = Array.isArray(incoming.items) ? (incoming.items as Record<string, unknown>[]) : [];
+    const seenIds = new Set<string>();
+    const uniqueIds = items.every((line) => {
+      const id = String(line.itemId || '');
+      if (!id || seenIds.has(id)) return false;
+      seenIds.add(id);
+      return true;
+    });
     const allLinesValid =
       items.length >= 1 &&
-      items.length <= 10 &&
+      items.length <= 8 &&
+      uniqueIds &&
       items.every(
         (line) =>
-          Number(line.price) >= 1 &&
-          Number(line.price) <= 5000 &&
-          Number(line.quantity) >= 1 &&
-          Number(line.quantity) <= 9
+          typeof line.price === 'number' &&
+          Number.isInteger(line.price) &&
+          line.price >= 1 &&
+          line.price <= 5000 &&
+          typeof line.quantity === 'number' &&
+          Number.isInteger(line.quantity) &&
+          line.quantity >= 1 &&
+          line.quantity <= 9 &&
+          typeof line.prepTimeMinutes === 'number' &&
+          Number.isInteger(line.prepTimeMinutes)
       );
+    const intsValid =
+      typeof subtotal === 'number' &&
+      Number.isInteger(subtotal) &&
+      typeof discount === 'number' &&
+      Number.isInteger(discount) &&
+      typeof totalAmount === 'number' &&
+      Number.isInteger(totalAmount) &&
+      typeof incoming.tokenNumber === 'number' &&
+      Number.isInteger(incoming.tokenNumber) &&
+      (!('maxPrepTimeMinutes' in incoming) ||
+        (typeof incoming.maxPrepTimeMinutes === 'number' &&
+          Number.isInteger(incoming.maxPrepTimeMinutes)));
+    if (!intsValid) return false;
     const lineSum = items.reduce(
       (sum, line) => sum + Number(line.price) * Number(line.quantity),
       0
@@ -299,8 +403,9 @@ function evaluateFirestoreRuleBehavior(
     const paymentId = String(incoming.paymentId ?? '');
     const validPayment =
       (paymentMode === 'test' && isTestMode && /^test_/.test(paymentId)) ||
-      (paymentMode === 'cashfree' &&
-        paymentId.length >= 6 &&
+      (paymentMode === 'wallet' &&
+        paymentId.length >= 12 &&
+        /^wal_pay_/.test(paymentId) &&
         !/^test_/.test(paymentId) &&
         !/^sp_pay_test_/.test(paymentId)) ||
       (paymentMode === 'saptienpay' &&
@@ -418,6 +523,19 @@ function evaluateFirestoreRuleBehavior(
       ) {
         return true;
       }
+      // Dedicated idempotent refund-to-wallet settlement path for Kitchen/Admin
+      if (
+        isKitchenOrAdmin &&
+        !['collected', 'no_show'].includes(prevStatus) &&
+        existing.refundStatus !== 'processed' &&
+        incoming.refundStatus === 'processed' &&
+        /^wal_ref_/.test(String(incoming.refundId || '')) &&
+        changedKeys.every((k) =>
+          ['refundStatus', 'refundId', 'refundReason', 'updatedAtMs'].includes(k)
+        )
+      ) {
+        return true;
+      }
       return false;
     }
   }
@@ -436,7 +554,7 @@ test('firestore.rules and DRAFT_firestore.rules are identical and enforce catalo
   assert.ok(rules.includes("isCanteenInTestMode() && data.paymentId.matches('^sp_pay_test_.*')"), 'Must restrict sp_pay_test_* to test mode');
   assert.ok(rules.includes("data.paymentMode == 'test' &&\n        isCanteenInTestMode() &&"), 'Must restrict test payment mode to settings.testMode == true');
   assert.ok(!rules.includes('isCustomerStockDeduction'), 'Customer stock deduction loophole must be removed');
-  assert.ok(rules.includes('function isAllowedCampusEmail(email)'), 'Must enforce campus email domain allowlist in rules');
+  assert.ok(rules.includes('function isValidEmail(email)'), 'Must validate email shape in rules while allowing any domain');
   assert.ok(rules.includes('function isDiscountWithinPolicy(data)'), 'Must cap discount against settings/global.quietSlotDiscount');
   assert.ok(rules.includes('data.totalAmount == data.subtotal - data.discount'), 'Must enforce order money math');
   assert.ok(rules.includes('data.discount <= 500'), 'Discount must be capped at 500');
@@ -444,6 +562,13 @@ test('firestore.rules and DRAFT_firestore.rules are identical and enforce catalo
   assert.ok(rules.includes('data.subtotal == orderLineSum(data.items)'), 'Must verify subtotal equals sum of line items');
   assert.ok(rules.includes('incoming().lastToken == 101'), 'New daily counters must start at 101');
   assert.ok(rules.includes('incoming().lastToken == existing().lastToken + 1'), 'Counter increments by +1');
+  assert.ok(!rules.includes('cashfree'), 'firestore.rules must contain zero Cashfree references');
+  assert.ok(rules.includes('match /wallets/{uid}'), 'Must define wallets rules');
+  assert.ok(rules.includes('match /wallet_txns/{txnId}'), 'Must define wallet_txns rules');
+  assert.ok(rules.includes("data.paymentMode == 'wallet'"), 'Must support wallet paymentMode');
+  assert.ok(rules.includes('function hasUniqueOrderItemIds(items)'), 'Must reject duplicate itemIds in orders');
+  assert.ok(rules.includes('data.items.size() <= 8'), 'Must cap order lines at 8 to stay within Firestore get() limits');
+  assert.ok(rules.includes('is int'), 'Must enforce integer types on numeric counters, quantities, and INR amounts');
   assert.ok(rules.includes("affectedKeys().hasOnly(['bookedCount', 'updatedAt'])"), 'Slot updates move only bookedCount/updatedAt');
 });
 
@@ -464,16 +589,32 @@ test('Dirty Dozen + extended security cases reject all adversarial payloads', ()
     false
   );
 
-  // 2. Non-campus email profile create -> DENIED
+  // 2. Parent / visitor Gmail profile create with optional empty Student ID -> ALLOWED as customer
   assert.equal(
     evaluateFirestoreRuleBehavior('users', 'create', {
-      auth: { uid: 'uid_ext', email: 'attacker@gmail.com', role: 'customer' },
-      id: 'uid_ext',
+      auth: { uid: 'uid_parent', email: 'parent.guest@gmail.com', role: 'customer' },
+      id: 'uid_parent',
       incoming: {
-        uid: 'uid_ext',
-        email: 'attacker@gmail.com',
-        fullName: 'Ext',
-        studentStaffId: 'EXT1',
+        uid: 'uid_parent',
+        email: 'parent.guest@gmail.com',
+        fullName: 'Parent Guest',
+        studentStaffId: '',
+        role: 'customer',
+      },
+    }),
+    true
+  );
+
+  // 2b. Malformed email on profile create -> DENIED
+  assert.equal(
+    evaluateFirestoreRuleBehavior('users', 'create', {
+      auth: { uid: 'uid_bad', email: 'not-an-email', role: 'customer' },
+      id: 'uid_bad',
+      incoming: {
+        uid: 'uid_bad',
+        email: 'not-an-email',
+        fullName: 'Bad',
+        studentStaffId: 'VISITOR',
         role: 'customer',
       },
     }),
@@ -905,5 +1046,236 @@ test('every order line is validated against catalog and index bounds', () => {
   assert.equal(create([dosaLine, { ...idliLine, price: 0 }]), false);
   assert.equal(create([dosaLine, { ...idliLine, price: 20000 }]), false);
   assert.equal(create([dosaLine, { ...idliLine, quantity: 10 }]), false);
-  assert.equal(create(Array.from({ length: 11 }, () => idliLine)), false);
+  // Duplicate itemIds rejected
+  assert.equal(
+    evaluateFirestoreRuleBehavior('orders', 'create', {
+      auth,
+      id: 'ord_dup',
+      incoming: {
+        ...base,
+        items: [idliLine, idliLine],
+        subtotal: 90,
+        totalAmount: 90,
+      },
+    }),
+    false
+  );
+  // Non-integer price/quantity/bookedCount/lastToken rejected
+  assert.equal(
+    evaluateFirestoreRuleBehavior('orders', 'create', {
+      auth,
+      id: 'ord_float_qty',
+      incoming: {
+        ...base,
+        items: [{ ...idliLine, quantity: 1.5 }],
+        subtotal: 67.5,
+        totalAmount: 67.5,
+      },
+    }),
+    false
+  );
+  assert.equal(
+    evaluateFirestoreRuleBehavior('slots', 'create', {
+      auth,
+      id: '2026-12-18_12:10',
+      incoming: {
+        slotId: '2026-12-18_12:10',
+        dateStr: '2026-12-18',
+        timeStr: '12:10',
+        bookedCount: 0.5,
+        capacity: 4,
+      },
+    }),
+    false
+  );
+  assert.equal(
+    evaluateFirestoreRuleBehavior('counters', 'create', {
+      auth,
+      id: '2026-12-18',
+      incoming: { dateStr: '2026-12-18', lastToken: 101.5 },
+    }),
+    false
+  );
+  // 8 unique items allowed; 9 unique items rejected
+  const eightCatalog: Record<string, SimulatedMenuCatalogEntry> = {};
+  const nineItems = Array.from({ length: 9 }, (_, i) => {
+    const id = `dish_${i}`;
+    eightCatalog[id] = {
+      name: `Dish ${i}`,
+      price: 10,
+      isVeg: true,
+      prepTimeMinutes: 5,
+      available: true,
+      inventoryCount: 20,
+    };
+    return {
+      itemId: id,
+      name: `Dish ${i}`,
+      price: 10,
+      quantity: 1,
+      isVeg: true,
+      prepTimeMinutes: 5,
+    };
+  });
+  assert.equal(
+    evaluateFirestoreRuleBehavior('orders', 'create', {
+      auth,
+      id: 'ord_8_ok',
+      menuCatalog: eightCatalog,
+      incoming: {
+        ...base,
+        items: nineItems.slice(0, 8),
+        subtotal: 80,
+        totalAmount: 80,
+      },
+    }),
+    true
+  );
+  assert.equal(
+    evaluateFirestoreRuleBehavior('orders', 'create', {
+      auth,
+      id: 'ord_9_blocked',
+      menuCatalog: eightCatalog,
+      incoming: {
+        ...base,
+        items: nineItems,
+        subtotal: 90,
+        totalAmount: 90,
+      },
+    }),
+    false
+  );
+});
+
+test('Saptien Wallet and refund-to-wallet rules block tampering, self-credits, negative balances, and double refunds', () => {
+  // Cross-user wallet read -> DENIED
+  assert.equal(
+    evaluateFirestoreRuleBehavior('wallets', 'get', {
+      auth: { uid: 'uid_student', role: 'customer' },
+      id: 'uid_other',
+    }),
+    false
+  );
+
+  // Customer creating wallet with balance 0 -> ALLOWED; with balance > 0 -> DENIED
+  assert.equal(
+    evaluateFirestoreRuleBehavior('wallets', 'create', {
+      auth: { uid: 'uid_student', role: 'customer' },
+      id: 'uid_student',
+      incoming: { uid: 'uid_student', balance: 0, currency: 'INR', updatedAtMs: 1 },
+    }),
+    true
+  );
+  assert.equal(
+    evaluateFirestoreRuleBehavior('wallets', 'create', {
+      auth: { uid: 'uid_student', role: 'customer' },
+      id: 'uid_student',
+      incoming: { uid: 'uid_student', balance: 500, currency: 'INR', updatedAtMs: 1 },
+    }),
+    false
+  );
+
+  // Customer self-credit or negative balance -> DENIED
+  assert.equal(
+    evaluateFirestoreRuleBehavior('wallets', 'update', {
+      auth: { uid: 'uid_student', role: 'customer' },
+      id: 'uid_student',
+      existing: { uid: 'uid_student', balance: 100, currency: 'INR', updatedAtMs: 1 },
+      incoming: { uid: 'uid_student', balance: 200, currency: 'INR', updatedAtMs: 2 },
+    }),
+    false
+  );
+  assert.equal(
+    evaluateFirestoreRuleBehavior('wallets', 'update', {
+      auth: { uid: 'uid_student', role: 'customer' },
+      id: 'uid_student',
+      existing: { uid: 'uid_student', balance: 100, currency: 'INR', updatedAtMs: 1 },
+      incoming: { uid: 'uid_student', balance: -10, currency: 'INR', updatedAtMs: 2 },
+      pairedWalletDebit: true,
+    }),
+    false
+  );
+
+  // Customer debit without paired order+txn -> DENIED; with paired batch -> ALLOWED
+  assert.equal(
+    evaluateFirestoreRuleBehavior('wallets', 'update', {
+      auth: { uid: 'uid_student', role: 'customer' },
+      id: 'uid_student',
+      existing: { uid: 'uid_student', balance: 100, currency: 'INR', updatedAtMs: 1 },
+      incoming: { uid: 'uid_student', balance: 45, currency: 'INR', updatedAtMs: 2 },
+      pairedWalletDebit: false,
+    }),
+    false
+  );
+  assert.equal(
+    evaluateFirestoreRuleBehavior('wallets', 'update', {
+      auth: { uid: 'uid_student', role: 'customer' },
+      id: 'uid_student',
+      existing: { uid: 'uid_student', balance: 100, currency: 'INR', updatedAtMs: 1 },
+      incoming: { uid: 'uid_student', balance: 45, currency: 'INR', updatedAtMs: 2 },
+      pairedWalletDebit: true,
+    }),
+    true
+  );
+
+  // Kitchen refund txn requires deterministic wal_ref_<orderId> id
+  assert.equal(
+    evaluateFirestoreRuleBehavior('wallet_txns', 'create', {
+      auth: { uid: 'uid_kitchen', role: 'kitchen' },
+      id: 'random_id_123',
+      incoming: { id: 'random_id_123', uid: 'uid_student', type: 'credit', reason: 'refund', amount: 55, orderId: 'ord_1' },
+    }),
+    false
+  );
+  assert.equal(
+    evaluateFirestoreRuleBehavior('wallet_txns', 'create', {
+      auth: { uid: 'uid_kitchen', role: 'kitchen' },
+      id: 'wal_ref_ord_1',
+      incoming: { id: 'wal_ref_ord_1', uid: 'uid_student', type: 'credit', reason: 'refund', amount: 55, orderId: 'ord_1' },
+    }),
+    true
+  );
+
+  // Customer cannot mark own order refundStatus processed; Kitchen can settle cancelled order once
+  const cancelledOrder = {
+    userId: 'uid_student',
+    tokenNumber: 101,
+    items: [{ itemId: 'dosa', name: 'Benne Masala Dosa', price: 55, quantity: 1, isVeg: true, prepTimeMinutes: 8 }],
+    subtotal: 55,
+    discount: 0,
+    totalAmount: 55,
+    status: 'cancelled',
+    paymentMode: 'wallet',
+    paymentId: 'wal_pay_ord_1234',
+    refundStatus: 'pending',
+    refundId: '',
+  };
+  assert.equal(
+    evaluateFirestoreRuleBehavior('orders', 'update', {
+      auth: { uid: 'uid_student', role: 'customer' },
+      id: 'ord_1',
+      existing: cancelledOrder,
+      incoming: { ...cancelledOrder, refundStatus: 'processed', refundId: 'wal_ref_ord_1', updatedAtMs: 2 },
+    }),
+    false
+  );
+  assert.equal(
+    evaluateFirestoreRuleBehavior('orders', 'update', {
+      auth: { uid: 'uid_kitchen', role: 'kitchen' },
+      id: 'ord_1',
+      existing: cancelledOrder,
+      incoming: { ...cancelledOrder, refundStatus: 'processed', refundId: 'wal_ref_ord_1', updatedAtMs: 2 },
+    }),
+    true
+  );
+  // Double-refund blocked when already processed
+  assert.equal(
+    evaluateFirestoreRuleBehavior('orders', 'update', {
+      auth: { uid: 'uid_kitchen', role: 'kitchen' },
+      id: 'ord_1',
+      existing: { ...cancelledOrder, refundStatus: 'processed', refundId: 'wal_ref_ord_1' },
+      incoming: { ...cancelledOrder, refundStatus: 'processed', refundId: 'wal_ref_ord_1_again', updatedAtMs: 3 },
+    }),
+    false
+  );
 });

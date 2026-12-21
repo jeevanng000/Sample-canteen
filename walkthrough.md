@@ -5,7 +5,7 @@ This document summarizes the verified security architecture, UPI payment integri
 1. **Authenticated Backend APIs & Strict Role-Based Access (`src/server/canteenServerPlugin.ts`, `src/utils/apiClient.ts`)**:
    - All client requests to `/api/*` go through `authorizedFetch`, attaching the signed-in user's Firebase ID token (`Authorization: Bearer <token>`) and custom anti-CSRF header (`X-Requested-With: SaptienCanteenClient`).
    - The server independently verifies Firebase RS256 ID tokens against Google's public x509 certificates (`securetoken@system.gserviceaccount.com`) and resolves user roles (`admin`, `kitchen`, `customer`) from verified claims and Firestore user profiles.
-   - Administrative endpoints (`POST /api/merchant/verify-vpa`, `POST /api/cashfree/reconcile`) strictly enforce `admin` role (`401`/`403` otherwise); manual capture recording (`POST /api/cashfree/record-payment`) enforces `kitchen` or `admin`; refunds (`POST /api/cashfree/refund`) require ownership or staff role plus validated refund amounts; session reads/authorizations/cancellations enforce ownership and mask sensitive PII on `GET /api/gateway/ledger` for non-staff viewers.
+   - Administrative endpoints (`POST /api/merchant/verify-vpa`, `POST /api/reconcile`) strictly enforce `admin` role or scoped reconcile token (`401`/`403` otherwise); wallet counter top-ups (`POST /api/wallet/topup`) and idempotent order refunds to Saptien Wallet (`POST /api/wallet/refund`) enforce `kitchen` or `admin`; wallet reads/debits (`GET /api/wallet/:uid`, `POST /api/wallet/pay`) enforce ownership and non-negative integer balances; session reads/authorizations/cancellations enforce ownership and mask sensitive PII on `GET /api/gateway/ledger` for non-staff viewers.
 
 2. **Real-World UPI Intent Sanitization & Live Collection Guardrails (`src/utils/saptienPayLogic.ts`, `src/components/MerchantCollectionSetupCard.tsx`, `src/components/SaptienPayCheckoutPanel.tsx`)**:
    - Eliminated non-ASCII punctuation (`·` / `%C2%B7`) from UPI payee (`pn`) and note (`tn`) fields, stripped underscores from transaction references (`tr`), and encoded URI components strictly with `%20` instead of `+` so bank/PSP apps like Paytm, Google Pay, and PhonePe parse the merchant name and amount cleanly.
@@ -16,7 +16,7 @@ This document summarizes the verified security architecture, UPI payment integri
    - Enforced same-origin checks (`Origin` / `ALLOWED_ORIGINS` / `returnUrl` validation), 64 KB JSON body size limits (`413`), prototype-pollution key rejection (`__proto__`, `constructor`, `prototype` -> `400`), sliding-window per-IP rate limiting (`429` + `Retry-After`), disabled `X-Powered-By`, set `trust proxy`, and emitted `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, and `Cache-Control: no-store` on API responses.
 
 4. **Firestore Rules Integrity (`firestore.rules`, `DRAFT_firestore.rules`)**:
-   - Rules enforce per-user order isolation, immutable order totals matching `subtotal - discount`, bounded discounts, monotonic `+1`/`-1` pickup slot booking deltas with immutable slot capacity, and admin-only merchant settings updates.
+   - Rules enforce per-user order and wallet isolation, non-negative integer wallet balances, atomic wallet-debit + order + transaction pairing via `getAfter()`, idempotent `wal_ref_<orderId>` kitchen refunds, immutable order totals matching `subtotal - discount`, bounded discounts, monotonic `+1`/`-1` pickup slot booking deltas with immutable slot capacity, and admin-only merchant settings updates.
 
 ---
 

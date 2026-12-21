@@ -23,6 +23,7 @@ interface InvokeOptions {
   skipVerifyCallerOverride?: boolean;
   canteenSettings?: ServerCanteenSettings | null;
   firestoreDocs?: Record<string, Record<string, unknown> | null>;
+  firestoreCollections?: Record<string, Array<Record<string, unknown>>>;
 }
 
 const ADMIN_CALLER: VerifiedCallerContext = {
@@ -175,6 +176,7 @@ async function invokeApi(opts: InvokeOptions): Promise<{
   });
 
   const docs = opts.firestoreDocs || SAMPLE_DOCS;
+  const collections = opts.firestoreCollections || {};
   const handlePromise = handleCanteenApiRequest(reqStream, mockRes, {
     ...(opts.skipVerifyCallerOverride
       ? {}
@@ -182,6 +184,7 @@ async function invokeApi(opts: InvokeOptions): Promise<{
     resolveCanteenSettings:
       opts.canteenSettings === undefined ? undefined : async () => opts.canteenSettings ?? null,
     readFirestoreDoc: async (docPath) => docs[docPath] ?? null,
+    readFirestoreCollection: async (collectionPath) => collections[collectionPath] ?? [],
   });
 
   if (opts.rawBody !== undefined) {
@@ -216,6 +219,9 @@ describe('Saptien server API security, authoritative pricing & durable state', (
       'CANTEEN_API_TOKEN',
       'CANTEEN_RECONCILE_TOKEN',
       'CANTEEN_HEALTH_TOKEN',
+      'TRUST_PROXY',
+      'REDIS_REST_URL',
+      'REDIS_REST_TOKEN',
     ]) {
       prevEnv[k] = process.env[k];
     }
@@ -331,14 +337,16 @@ describe('Saptien server API security, authoritative pricing & durable state', (
     });
     assert.equal(unauthSpoof.status, 401);
 
-    const nonCampusLive = await invokeApi({
+    // Visitors/parents with Gmail accounts may initiate live payment sessions (still forced to isTestMode=false)
+    const visitorLive = await invokeApi({
       method: 'POST',
       url: '/api/gateway/sessions',
       caller: NON_CAMPUS_CALLER,
       canteenSettings: LIVE_SETTINGS,
       body: { orderId: 'ord_ext_1', amount: 55, isTestMode: true },
     });
-    assert.equal(nonCampusLive.status, 403);
+    assert.equal(visitorLive.status, 201);
+    assert.equal(visitorLive.json.session.isTestMode, false);
 
     // Authenticated live session forces isTestMode=false and overrides tampered client amount with catalog price (2 * 55 = 110)
     const createdLive = await invokeApi({
@@ -609,16 +617,26 @@ describe('Saptien server API security, authoritative pricing & durable state', (
       409
     );
 
-    // Campus email domain allowlist
+    // Open email validation by default (students, lecturers, parents, visitors)
     assert.equal(
       (
         await invokeApi({
           method: 'POST',
           url: '/api/auth/validate-email',
-          body: { email: 'user@gmail.com' },
+          body: { email: 'not-an-email' },
         })
       ).status,
-      403
+      400
+    );
+    assert.equal(
+      (
+        await invokeApi({
+          method: 'POST',
+          url: '/api/auth/validate-email',
+          body: { email: 'parent.visitor@gmail.com' },
+        })
+      ).status,
+      200
     );
     assert.equal(
       (
@@ -635,21 +653,40 @@ describe('Saptien server API security, authoritative pricing & durable state', (
         await invokeApi({
           method: 'POST',
           url: '/api/auth/validate-email',
-          body: { email: 'alice@stanford.edu' },
-        })
-      ).status,
-      200
-    );
-    assert.equal(
-      (
-        await invokeApi({
-          method: 'POST',
-          url: '/api/auth/validate-email',
           body: { email: 'bob@iitb.ac.in' },
         })
       ).status,
       200
     );
+
+    // Optional ALLOWED_EMAIL_DOMAINS restriction still works when explicitly set
+    const prevDomains = process.env.ALLOWED_EMAIL_DOMAINS;
+    process.env.ALLOWED_EMAIL_DOMAINS = 'snpsu.edu.in';
+    try {
+      assert.equal(
+        (
+          await invokeApi({
+            method: 'POST',
+            url: '/api/auth/validate-email',
+            body: { email: 'outsider@gmail.com' },
+          })
+        ).status,
+        403
+      );
+      assert.equal(
+        (
+          await invokeApi({
+            method: 'POST',
+            url: '/api/auth/validate-email',
+            body: { email: 'student@snpsu.edu.in' },
+          })
+        ).status,
+        200
+      );
+    } finally {
+      if (prevDomains === undefined) delete process.env.ALLOWED_EMAIL_DOMAINS;
+      else process.env.ALLOWED_EMAIL_DOMAINS = prevDomains;
+    }
   });
 
   it('scopes CANTEEN_API_TOKEN strictly to health:read and reconcile:run (never full admin)', async () => {
@@ -668,12 +705,33 @@ describe('Saptien server API security, authoritative pricing & durable state', (
 
     const reconcile = await invokeApi({
       method: 'POST',
-      url: '/api/cashfree/reconcile',
+      url: '/api/reconcile',
       skipVerifyCallerOverride: true,
       headers: tokenHeaders,
       body: { dbOrders: [] },
     });
     assert.equal(reconcile.status, 200);
+
+    // Removed Cashfree routes always 404
+    for (const removedUrl of [
+      '/api/cashfree/reconcile',
+      '/api/cashfree/refund',
+      '/api/cashfree/record-payment',
+      '/api/cashfree/create-order',
+    ]) {
+      assert.equal(
+        (
+          await invokeApi({
+            method: 'POST',
+            url: removedUrl,
+            skipVerifyCallerOverride: true,
+            headers: tokenHeaders,
+            body: {},
+          })
+        ).status,
+        404
+      );
+    }
 
     // Denied: all admin/customer mutation endpoints
     assert.equal(
@@ -692,10 +750,10 @@ describe('Saptien server API security, authoritative pricing & durable state', (
       (
         await invokeApi({
           method: 'POST',
-          url: '/api/cashfree/refund',
+          url: '/api/wallet/refund',
           skipVerifyCallerOverride: true,
           headers: tokenHeaders,
-          body: { orderId: 'ord_1', paymentId: 'test_pay_1', paymentMode: 'test', refundAmount: 10 },
+          body: { orderId: 'ord_1', refundAmount: 10 },
         })
       ).status,
       403
@@ -704,10 +762,10 @@ describe('Saptien server API security, authoritative pricing & durable state', (
       (
         await invokeApi({
           method: 'POST',
-          url: '/api/cashfree/record-payment',
+          url: '/api/wallet/topup',
           skipVerifyCallerOverride: true,
           headers: tokenHeaders,
-          body: { orderId: 'ord_1', capturedAmount: 10 },
+          body: { targetUid: 'student_uid_1', amount: 100 },
         })
       ).status,
       403
@@ -837,69 +895,154 @@ describe('Saptien server API security, authoritative pricing & durable state', (
     assert.equal(adminLedger.json.sessions.length, 2);
   });
 
-  it('enforces RBAC and caps on /api/cashfree/record-payment, /api/cashfree/refund, and /api/cashfree/reconcile', async () => {
+  it('enforces RBAC, exact shortfall copy, idempotency, and payment verification for Saptien Wallet & /api/reconcile', async () => {
+    // Old cashfree payment mode is rejected on verify-payment
     assert.equal(
       (
         await invokeApi({
           method: 'POST',
-          url: '/api/cashfree/record-payment',
+          url: '/api/orders/verify-payment',
           caller: STUDENT_CALLER,
-          body: { orderId: 'ord_1', capturedAmount: 50 },
+          canteenSettings: LIVE_SETTINGS,
+          body: {
+            paymentMode: 'cashfree',
+            paymentId: 'cf_pay_legacy_1',
+            orderId: 'ord_legacy',
+            expectedAmount: 55,
+          },
+        })
+      ).status,
+      400
+    );
+
+    // Student cannot self top-up wallet
+    assert.equal(
+      (
+        await invokeApi({
+          method: 'POST',
+          url: '/api/wallet/topup',
+          caller: STUDENT_CALLER,
+          body: { targetUid: STUDENT_CALLER.uid, amount: 500 },
         })
       ).status,
       403
     );
 
+    // Top-up bounds enforced
     assert.equal(
       (
         await invokeApi({
           method: 'POST',
-          url: '/api/cashfree/record-payment',
+          url: '/api/wallet/topup',
           caller: KITCHEN_CALLER,
-          body: { orderId: 'ord_1', capturedAmount: 50 },
+          body: { targetUid: STUDENT_CALLER.uid, amount: 25000 },
         })
       ).status,
-      200
+      400
     );
 
+    // Kitchen tops up student wallet ₹100
+    const topup = await invokeApi({
+      method: 'POST',
+      url: '/api/wallet/topup',
+      caller: KITCHEN_CALLER,
+      body: { targetUid: STUDENT_CALLER.uid, amount: 100, note: 'Counter cash' },
+    });
+    assert.equal(topup.status, 200);
+    assert.equal(topup.json.wallet.balance, 100);
+
+    // Student cannot read another user's wallet
     assert.equal(
       (
         await invokeApi({
-          method: 'POST',
-          url: '/api/cashfree/refund',
+          method: 'GET',
+          url: `/api/wallet/${STUDENT_CALLER.uid}`,
           caller: OTHER_STUDENT_CALLER,
-          body: { orderId: 'ord_1', paymentId: 'test_pay_1', paymentMode: 'test', refundAmount: 50 },
         })
       ).status,
       403
     );
 
+    // Insufficient wallet payment returns 409 with exact message
+    const shortPay = await invokeApi({
+      method: 'POST',
+      url: '/api/wallet/pay',
+      caller: STUDENT_CALLER,
+      canteenSettings: LIVE_SETTINGS,
+      body: { orderId: 'ord_wal_short', amount: 165 },
+    });
+    assert.equal(shortPay.status, 409);
+    assert.equal(
+      shortPay.json.error,
+      'Wallet balance ₹100 — need ₹65 more. Pay with UPI or ask the counter to top up.'
+    );
+
+    // Sufficient wallet payment succeeds and returns wal_pay_* paymentId
+    const paid = await invokeApi({
+      method: 'POST',
+      url: '/api/wallet/pay',
+      caller: STUDENT_CALLER,
+      canteenSettings: LIVE_SETTINGS,
+      body: { orderId: 'ord_wal_1', amount: 60 },
+    });
+    assert.equal(paid.status, 200);
+    assert.match(String(paid.json.paymentId), /^wal_pay_/);
+    assert.equal(paid.json.newBalance, 40);
+
+    // Customer cannot refund via staff route without ownerAutoRefund flag
     assert.equal(
       (
         await invokeApi({
           method: 'POST',
-          url: '/api/cashfree/refund',
+          url: '/api/wallet/refund',
+          caller: OTHER_STUDENT_CALLER,
+          body: { orderId: 'ord_wal_1', refundAmount: 60 },
+        })
+      ).status,
+      403
+    );
+
+    // Collected / no_show orders cannot be refunded
+    assert.equal(
+      (
+        await invokeApi({
+          method: 'POST',
+          url: '/api/wallet/refund',
           caller: KITCHEN_CALLER,
-          body: { orderId: 'ord_1', paymentId: 'test_pay_1', paymentMode: 'test', refundAmount: 500 },
+          body: { orderId: 'ord_collected', targetUid: STUDENT_CALLER.uid, orderStatus: 'collected', refundAmount: 60 },
         })
       ).status,
       409
     );
 
-    const okRefund = await invokeApi({
+    // Kitchen refunds ord_wal_1 to wallet (idempotent across double calls)
+    const firstRefund = await invokeApi({
       method: 'POST',
-      url: '/api/cashfree/refund',
+      url: '/api/wallet/refund',
       caller: KITCHEN_CALLER,
-      body: { orderId: 'ord_1', paymentId: 'test_pay_1', paymentMode: 'test', refundAmount: 50 },
+      body: { orderId: 'ord_wal_1', targetUid: STUDENT_CALLER.uid, orderStatus: 'cancelled', refundAmount: 60 },
     });
-    assert.equal(okRefund.status, 200);
-    assert.equal(okRefund.json.refundStatus, 'processed');
+    assert.equal(firstRefund.status, 200);
+    assert.equal(firstRefund.json.refundStatus, 'processed');
+    assert.equal(firstRefund.json.refundId, 'wal_ref_ord_wal_1');
+    assert.equal(firstRefund.json.newBalance, 100);
 
+    const secondRefund = await invokeApi({
+      method: 'POST',
+      url: '/api/wallet/refund',
+      caller: KITCHEN_CALLER,
+      body: { orderId: 'ord_wal_1', targetUid: STUDENT_CALLER.uid, orderStatus: 'cancelled', refundAmount: 60 },
+    });
+    assert.equal(secondRefund.status, 200);
+    assert.equal(secondRefund.json.alreadyRefunded, true);
+    assert.equal(secondRefund.json.newBalance, 100);
+
+    // Reconciliation RBAC & 500-order cap
     assert.equal(
       (
         await invokeApi({
           method: 'POST',
-          url: '/api/cashfree/reconcile',
+          url: '/api/reconcile',
           caller: KITCHEN_CALLER,
           body: { dbOrders: [] },
         })
@@ -910,7 +1053,7 @@ describe('Saptien server API security, authoritative pricing & durable state', (
       (
         await invokeApi({
           method: 'POST',
-          url: '/api/cashfree/reconcile',
+          url: '/api/reconcile',
           caller: ADMIN_CALLER,
           body: { dbOrders: new Array(501).fill({}) },
         })
@@ -940,5 +1083,368 @@ describe('Saptien server API security, authoritative pricing & durable state', (
     });
     assert.equal(blocked.status, 429);
     assert.equal(blocked.headers['retry-after'], '60');
+  });
+
+  it('computes quiet-slot discounts across day slots and enforces MAX_ORDER_LINES = 8', async () => {
+    const nineItemsDocs: Record<string, Record<string, unknown> | null> = { ...SAMPLE_DOCS };
+    const nineLineItems = Array.from({ length: 9 }, (_, i) => {
+      const id = `dish_${i}`;
+      nineItemsDocs[`menu/${id}`] = {
+        name: `Dish ${i}`,
+        price: 10,
+        isVeg: true,
+        prepTimeMinutes: 5,
+        available: true,
+        inventoryCount: 10,
+      };
+      return { itemId: id, quantity: 1 };
+    });
+
+    const tooMany = await invokeApi({
+      method: 'POST',
+      url: '/api/orders/quote',
+      caller: STUDENT_CALLER,
+      canteenSettings: LIVE_SETTINGS,
+      firestoreDocs: nineItemsDocs,
+      body: { items: nineLineItems, slotId: '2026-12-18_12:10' },
+    });
+    assert.equal(tooMany.status, 400);
+
+    // When a peak slot >= 75% full exists in the same day, quiet slot gets discount
+    const withPeak = await invokeApi({
+      method: 'POST',
+      url: '/api/orders/quote',
+      caller: STUDENT_CALLER,
+      canteenSettings: LIVE_SETTINGS,
+      firestoreCollections: {
+        slots: [
+          { slotId: '2026-12-18_12:10', dateStr: '2026-12-18', timeStr: '12:10', bookedCount: 0, capacity: 4 },
+          { slotId: '2026-12-18_12:20', dateStr: '2026-12-18', timeStr: '12:20', bookedCount: 4, capacity: 4 },
+        ],
+      },
+      body: { items: [{ itemId: 'dosa', quantity: 2 }], slotId: '2026-12-18_12:10' },
+    });
+    assert.equal(withPeak.status, 200);
+    assert.ok(withPeak.json.discount > 0, 'Expected quiet-slot discount when a peak slot exists');
+    assert.equal(withPeak.json.totalAmount, withPeak.json.subtotal - withPeak.json.discount);
+
+    // When no peak slot exists, discount is 0
+    const withoutPeak = await invokeApi({
+      method: 'POST',
+      url: '/api/orders/quote',
+      caller: STUDENT_CALLER,
+      canteenSettings: LIVE_SETTINGS,
+      firestoreCollections: {
+        slots: [
+          { slotId: '2026-12-18_12:10', dateStr: '2026-12-18', timeStr: '12:10', bookedCount: 0, capacity: 4 },
+          { slotId: '2026-12-18_12:20', dateStr: '2026-12-18', timeStr: '12:20', bookedCount: 1, capacity: 4 },
+        ],
+      },
+      body: { items: [{ itemId: 'dosa', quantity: 2 }], slotId: '2026-12-18_12:10' },
+    });
+    assert.equal(withoutPeak.status, 200);
+    assert.equal(withoutPeak.json.discount, 0);
+  });
+
+  it('verifies quoteToken on gateway sessions, wallet pay, and verify-payment', async () => {
+    const quoteResp = await invokeApi({
+      method: 'POST',
+      url: '/api/orders/quote',
+      caller: STUDENT_CALLER,
+      canteenSettings: LIVE_SETTINGS,
+      body: { items: [{ itemId: 'dosa', quantity: 2 }], slotId: '2026-12-18_12:10' },
+    });
+    assert.equal(quoteResp.status, 200);
+    const quoteToken = String(quoteResp.json.quoteToken);
+    const tamperedQuoteToken = `${quoteToken.slice(0, -4)}zzzz`;
+
+    // Gateway session rejects tampered, wrong-user, wrong-slot, and wrong-amount quoteTokens
+    assert.equal(
+      (
+        await invokeApi({
+          method: 'POST',
+          url: '/api/gateway/sessions',
+          caller: STUDENT_CALLER,
+          canteenSettings: LIVE_SETTINGS,
+          body: { orderId: 'ord_qt_1', amount: 110, slotId: '2026-12-18_12:10', quoteToken: tamperedQuoteToken },
+        })
+      ).status,
+      403
+    );
+    assert.equal(
+      (
+        await invokeApi({
+          method: 'POST',
+          url: '/api/gateway/sessions',
+          caller: OTHER_STUDENT_CALLER,
+          canteenSettings: LIVE_SETTINGS,
+          body: { orderId: 'ord_qt_2', amount: 110, slotId: '2026-12-18_12:10', quoteToken },
+        })
+      ).status,
+      403
+    );
+    assert.equal(
+      (
+        await invokeApi({
+          method: 'POST',
+          url: '/api/gateway/sessions',
+          caller: STUDENT_CALLER,
+          canteenSettings: LIVE_SETTINGS,
+          body: { orderId: 'ord_qt_3', amount: 110, slotId: '2026-12-18_12:20', quoteToken },
+        })
+      ).status,
+      409
+    );
+    assert.equal(
+      (
+        await invokeApi({
+          method: 'POST',
+          url: '/api/gateway/sessions',
+          caller: STUDENT_CALLER,
+          canteenSettings: LIVE_SETTINGS,
+          body: { orderId: 'ord_qt_4', amount: 55, slotId: '2026-12-18_12:10', quoteToken },
+        })
+      ).status,
+      409
+    );
+
+    // Valid quoteToken accepted on gateway session + wallet pay + verify-payment
+    const goodSession = await invokeApi({
+      method: 'POST',
+      url: '/api/gateway/sessions',
+      caller: STUDENT_CALLER,
+      canteenSettings: LIVE_SETTINGS,
+      body: { orderId: 'ord_qt_ok', amount: 110, slotId: '2026-12-18_12:10', quoteToken },
+    });
+    assert.equal(goodSession.status, 201);
+
+    await invokeApi({
+      method: 'POST',
+      url: '/api/wallet/topup',
+      caller: KITCHEN_CALLER,
+      body: { targetUid: STUDENT_CALLER.uid, amount: 200 },
+    });
+    const badWalPay = await invokeApi({
+      method: 'POST',
+      url: '/api/wallet/pay',
+      caller: STUDENT_CALLER,
+      canteenSettings: LIVE_SETTINGS,
+      body: { orderId: 'ord_qt_wal_bad', amount: 55, slotId: '2026-12-18_12:10', quoteToken },
+    });
+    assert.equal(badWalPay.status, 409);
+
+    const goodWalPay = await invokeApi({
+      method: 'POST',
+      url: '/api/wallet/pay',
+      caller: STUDENT_CALLER,
+      canteenSettings: LIVE_SETTINGS,
+      body: { orderId: 'ord_qt_wal_ok', amount: 110, slotId: '2026-12-18_12:10', quoteToken },
+    });
+    assert.equal(goodWalPay.status, 200);
+
+    const badVerify = await invokeApi({
+      method: 'POST',
+      url: '/api/orders/verify-payment',
+      caller: STUDENT_CALLER,
+      canteenSettings: LIVE_SETTINGS,
+      body: {
+        paymentMode: 'wallet',
+        paymentId: goodWalPay.json.paymentId,
+        orderId: 'ord_qt_wal_ok',
+        expectedAmount: 110,
+        quoteToken: tamperedQuoteToken,
+      },
+    });
+    assert.equal(badVerify.status, 403);
+
+    const okVerify = await invokeApi({
+      method: 'POST',
+      url: '/api/orders/verify-payment',
+      caller: STUDENT_CALLER,
+      canteenSettings: LIVE_SETTINGS,
+      body: {
+        paymentMode: 'wallet',
+        paymentId: goodWalPay.json.paymentId,
+        orderId: 'ord_qt_wal_ok',
+        expectedAmount: 110,
+        slotId: '2026-12-18_12:10',
+        quoteToken,
+      },
+    });
+    assert.equal(okVerify.status, 200);
+    assert.equal(okVerify.json.verified, true);
+  });
+
+  it('uses separate rate-limit buckets per client IP when TRUST_PROXY=true', async () => {
+    process.env.TRUST_PROXY = 'true';
+    for (let i = 0; i < 45; i++) {
+      const resp = await invokeApi({
+        method: 'POST',
+        url: '/api/gateway/sessions',
+        remoteAddress: '10.0.0.1',
+        headers: { 'x-forwarded-for': '203.0.113.10, 10.0.0.1' },
+        canteenSettings: TEST_SETTINGS,
+        body: { orderId: `demo_xff_a_${i}`, amount: 30 },
+      });
+      assert.notEqual(resp.status, 429);
+    }
+    const blockedA = await invokeApi({
+      method: 'POST',
+      url: '/api/gateway/sessions',
+      remoteAddress: '10.0.0.1',
+      headers: { 'x-forwarded-for': '203.0.113.10, 10.0.0.1' },
+      canteenSettings: TEST_SETTINGS,
+      body: { orderId: 'demo_xff_a_46', amount: 30 },
+    });
+    assert.equal(blockedA.status, 429);
+
+    // Different forwarded IP behind same proxy is NOT blocked
+    const allowedB = await invokeApi({
+      method: 'POST',
+      url: '/api/gateway/sessions',
+      remoteAddress: '10.0.0.1',
+      headers: { 'x-forwarded-for': '203.0.113.20, 10.0.0.1' },
+      canteenSettings: TEST_SETTINGS,
+      body: { orderId: 'demo_xff_b_1', amount: 30 },
+    });
+    assert.equal(allowedB.status, 201);
+  });
+
+  it('disables synthetic reconciliation hooks in production and clarifies live-UPI refunds go to Saptien Wallet', async () => {
+    const liveUpiRefund = await invokeApi({
+      method: 'POST',
+      url: '/api/wallet/refund',
+      caller: KITCHEN_CALLER,
+      body: {
+        orderId: 'ord_live_upi_ref',
+        targetUid: STUDENT_CALLER.uid,
+        orderStatus: 'cancelled',
+        paymentMode: 'saptienpay',
+        paymentId: 'sp_pay_live_abc12345',
+        refundAmount: 55,
+      },
+    });
+    assert.equal(liveUpiRefund.status, 200);
+    assert.equal(liveUpiRefund.json.refundTarget, 'saptien_wallet');
+    assert.equal(liveUpiRefund.json.externalUpiReversalPerformed, false);
+    assert.match(String(liveUpiRefund.json.reason), /Saptien Wallet/i);
+
+    process.env.NODE_ENV = 'production';
+    const simBlocked = await invokeApi({
+      method: 'POST',
+      url: '/api/reconcile',
+      caller: ADMIN_CALLER,
+      body: { dbOrders: [], includeSimulatedDiscrepancies: true },
+    });
+    assert.equal(simBlocked.status, 403);
+
+    const noSyntheticHooks = await invokeApi({
+      method: 'POST',
+      url: '/api/reconcile',
+      caller: ADMIN_CALLER,
+      body: {
+        dbOrders: [
+          {
+            id: 'ord_mismatch_1',
+            tokenNumber: 101,
+            userEmail: 's@snpsu.edu.in',
+            paymentMode: 'saptienpay',
+            paymentId: 'sp_pay_live_m1',
+            totalAmount: 55,
+            refundStatus: 'none',
+            createdAtMs: Date.now(),
+          },
+          {
+            id: 'ord_missing_ledger_1',
+            tokenNumber: 102,
+            userEmail: 's@snpsu.edu.in',
+            paymentMode: 'saptienpay',
+            paymentId: 'sp_pay_live_m2',
+            totalAmount: 60,
+            refundStatus: 'none',
+            createdAtMs: Date.now(),
+          },
+        ],
+      },
+    });
+    assert.equal(noSyntheticHooks.status, 200);
+    assert.equal(noSyntheticHooks.json.summary.mismatchCount, 0);
+  });
+
+  it('serializes concurrent DurableServerStore persists cleanly, prunes stale UTRs, and fails loudly on Redis errors', async () => {
+    const tmpDir = process.cwd();
+    const tmpFile = path.resolve(tmpDir, `.tmp-saptien-concurrent-${process.pid}.json`);
+    try {
+      process.env.SAPTIEN_STORE_BACKEND = 'file';
+      process.env.SAPTIEN_STATE_FILE = tmpFile;
+
+      const store = new DurableServerStore();
+      const now = Date.now();
+      // Record one expired UTR (> 30 days old) and one fresh UTR
+      store.recordLiveUpiUtr('400000000001', 'ord_old', now - 31 * 24 * 60 * 60 * 1000);
+      store.recordLiveUpiUtr('400000000002', 'ord_fresh', now);
+
+      await Promise.all(
+        Array.from({ length: 8 }, (_, idx) => {
+          store.wallets.set(`uid_${idx}`, {
+            uid: `uid_${idx}`,
+            balance: 100 + idx,
+            currency: 'INR',
+            updatedAtMs: now,
+          });
+          return store.persist();
+        })
+      );
+
+      assert.equal(store.liveUpiUtrToOrderId.has('400000000001'), false);
+      assert.equal(store.liveUpiUtrToOrderId.get('400000000002'), 'ord_fresh');
+
+      // Valid JSON and zero leftover temp files
+      const parsed = JSON.parse(fs.readFileSync(tmpFile, 'utf8'));
+      assert.equal(parsed.wallets.uid_7.balance, 107);
+      const leftoverTmps = fs
+        .readdirSync(tmpDir)
+        .filter((f) => f.startsWith(`.tmp-saptien-concurrent-${process.pid}.json.tmp.`));
+      assert.equal(leftoverTmps.length, 0);
+
+      // Redis mode must throw loudly when credentials are missing instead of falling back to disk
+      process.env.SAPTIEN_STORE_BACKEND = 'redis';
+      delete process.env.REDIS_REST_URL;
+      delete process.env.REDIS_REST_TOKEN;
+      const redisStore = new DurableServerStore();
+      await assert.rejects(() => redisStore.persist(), /Redis/i);
+      await assert.rejects(() => redisStore.syncIn(), /Redis/i);
+    } finally {
+      if (fs.existsSync(tmpFile)) {
+        fs.unlinkSync(tmpFile);
+      }
+    }
+  });
+
+  it('returns server-verified role flags on GET /api/auth/me without leaking admin emails', async () => {
+    const anon = await invokeApi({ method: 'GET', url: '/api/auth/me' });
+    assert.equal(anon.status, 401);
+
+    const student = await invokeApi({
+      method: 'GET',
+      url: '/api/auth/me',
+      caller: STUDENT_CALLER,
+    });
+    assert.equal(student.status, 200);
+    assert.equal(student.json.role, 'customer');
+    assert.equal(student.json.isAdmin, false);
+    assert.equal(student.json.isStaff, false);
+    assert.equal('adminEmail' in student.json, false);
+
+    const admin = await invokeApi({
+      method: 'GET',
+      url: '/api/auth/me',
+      caller: ADMIN_CALLER,
+    });
+    assert.equal(admin.status, 200);
+    assert.equal(admin.json.role, 'admin');
+    assert.equal(admin.json.isAdmin, true);
+    assert.equal(admin.json.isStaff, true);
+    assert.equal('email' in admin.json, false);
   });
 });

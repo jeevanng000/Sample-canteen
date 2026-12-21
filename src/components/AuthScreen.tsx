@@ -87,9 +87,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
         ? {
             badge: 'SAPTHAGIRI NPS UNIVERSITY · Admin Portal',
             brand: 'Saptien Payment & Admin',
-            headline: 'Daily Cashfree payment reconciliation, sales analytics & menu control.',
+            headline: 'Daily payment reconciliation, wallet top-ups, sales analytics & menu control.',
             subtext:
-              'Strictly restricted to Canteen Administrators. Verify Cashfree gateway settlements against database orders and manage SAPTHAGIRI NPS UNIVERSITY campus operations.',
+              'Strictly restricted to Canteen Administrators. Verify SaptienPay & Wallet activity against database orders and manage SAPTHAGIRI NPS UNIVERSITY campus operations.',
             formTitle: 'Administrator Sign In',
             formSubtext: 'Enter your administrator email to access payment checking & admin tools.',
             submitLabel: 'Sign In to Payment & Admin Website',
@@ -98,19 +98,19 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
             Icon: ShieldCheck,
           }
         : {
-            badge: 'SAPTHAGIRI NPS UNIVERSITY · Student & Faculty Portal',
+            badge: 'SAPTHAGIRI NPS UNIVERSITY · Open to Everyone',
             brand: 'Saptien',
             headline: 'Skip the break-hour queue. Pre-order fresh Namma Bengaluru tiffin.',
             subtext:
-              'Official campus pre-ordering for SAPTHAGIRI NPS UNIVERSITY (Bengaluru) students and faculty with automatic ₹3 discount and live token tracking.',
-            formTitle: mode === 'login' ? 'Sign in with SAPTHAGIRI NPS UNIVERSITY Email' : 'Create Campus Account',
+              'Open to students, lecturers, parents, and campus visitors at SAPTHAGIRI NPS UNIVERSITY — order with any email, get live token tracking, and earn quiet-slot discounts.',
+            formTitle: mode === 'login' ? 'Sign in to Pre-Order' : 'Create Your Account',
             formSubtext:
               mode === 'login'
-                ? 'Enter your SAPTHAGIRI NPS UNIVERSITY email (@snpsu.edu.in) and password to pre-order.'
-                : 'All new accounts are created with the Customer role by default.',
-            submitLabel: mode === 'login' ? 'Log In to Ordering Website' : 'Sign Up as Customer',
+                ? 'Use any email address (student, faculty, Gmail, parent, or visitor) to sign in and order.'
+                : 'Open to everyone — all new accounts start as Customer by default.',
+            submitLabel: mode === 'login' ? 'Log In to Ordering Website' : 'Create Account & Order',
             demoRole: 'customer' as const,
-            demoLabel: 'Explore Student Demo (this device only)',
+            demoLabel: 'Explore Ordering Demo (this device only)',
             Icon: UtensilsCrossed,
           };
 
@@ -207,7 +207,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
                 <div className="flex items-center justify-between border-t border-slate-200/60 pt-2.5">
                   <span>Slot &amp; Payment Protection</span>
                   <span className="font-mono font-semibold text-sky-700">
-                    Atomic Transactions &amp; Cashfree
+                    SaptienPay UPI &amp; Saptien Wallet
                   </span>
                 </div>
               </div>
@@ -230,10 +230,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
                     <span>Sign Out &amp; Switch Account</span>
                   </button>
                 </div>
-              ) : (
+              ) : activePortal === 'order' ? (
                 <>
                   <p className="text-xs font-semibold text-slate-700">
-                    Just looking around? Demo access for this website
+                    Just looking around? Demo access for ordering
                   </p>
                   <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
                     Demo sessions stay on this device — orders are never sent to the kitchen.
@@ -241,20 +241,18 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
                   <div className="mt-3">
                     <button
                       type="button"
-                      onClick={() => quickDemoLogin(portalMeta.demoRole)}
+                      onClick={() => quickDemoLogin('customer')}
                       className="mac-pill-active flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold cursor-pointer"
                     >
-                      {activePortal === 'order' ? (
-                        <GraduationCap className="h-4 w-4" />
-                      ) : activePortal === 'kitchen' ? (
-                        <ChefHat className="h-4 w-4" />
-                      ) : (
-                        <ShieldCheck className="h-4 w-4" />
-                      )}
+                      <GraduationCap className="h-4 w-4" />
                       <span>{portalMeta.demoLabel}</span>
                     </button>
                   </div>
                 </>
+              ) : (
+                <p className="text-xs leading-relaxed text-slate-500">
+                  Demo access is disabled on staff portals. Sign in with an authorized account to continue.
+                </p>
               )}
             </div>
           </div>
@@ -317,14 +315,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
                   </p>
                 )}
 
-                <button
-                  type="button"
-                  onClick={onOpenGuide}
-                  className="mac-pill-inactive inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold text-slate-700 cursor-pointer whitespace-nowrap"
-                >
-                  <BookOpen className="h-3.5 w-3.5 text-amber-600" />
-                  <span>Firebase Guide</span>
-                </button>
+                {activePortal === 'admin' && (
+                  <button
+                    type="button"
+                    onClick={onOpenGuide}
+                    className="mac-pill-inactive inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold text-slate-700 cursor-pointer whitespace-nowrap"
+                  >
+                    <BookOpen className="h-3.5 w-3.5 text-amber-600" />
+                    <span>Firebase Guide</span>
+                  </button>
+                )}
               </div>
 
               <h2 className="mt-6 font-display text-2xl font-bold text-slate-900">
@@ -369,16 +369,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
                         htmlFor="signup-id"
                         className="block text-xs font-semibold text-slate-700"
                       >
-                        Student / Staff ID
+                        Student / Staff ID{' '}
+                        <span className="font-normal text-slate-400">(optional for parents &amp; visitors)</span>
                       </label>
                       <input
                         id="signup-id"
                         type="text"
-                        required
                         maxLength={64}
                         value={studentStaffId}
                         onChange={(e) => setStudentStaffId(e.target.value)}
-                        placeholder="e.g. CS23B018 or STAFF-104"
+                        placeholder="e.g. CS23B018, STAFF-104, or leave blank"
                         className="mt-1.5 block min-h-[44px] w-full rounded-xl border border-slate-200/90 px-3.5 py-2 font-mono text-sm text-slate-900 focus:border-amber-500 focus:outline-hidden"
                       />
                     </div>
@@ -391,24 +391,24 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
                     className="block text-xs font-semibold text-slate-700"
                   >
                     {activePortal === 'order'
-                      ? 'SAPTHAGIRI NPS UNIVERSITY Email'
+                      ? 'Email Address'
                       : activePortal === 'kitchen'
                         ? 'Kitchen Staff Email'
                         : 'Administrator Email'}
                   </label>
                   <input
                     id="auth-email"
-                    type={activePortal === 'order' && mode === 'signup' ? 'email' : 'text'}
+                    type="email"
                     required
                     maxLength={160}
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder={
                       activePortal === 'kitchen'
-                        ? 'chef.murugan@snpsu.edu.in'
+                        ? 'kitchen@snpsu.edu.in'
                         : activePortal === 'admin'
                           ? 'admin@snpsu.edu.in'
-                          : 'student@snpsu.edu.in'
+                          : 'you@gmail.com or name@snpsu.edu.in'
                     }
                     className="mt-1.5 block min-h-[44px] w-full rounded-xl border border-slate-200/90 px-3.5 py-2 font-mono text-sm text-slate-900 focus:border-amber-500 focus:outline-hidden"
                   />
@@ -473,7 +473,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
                   disabled={authLoading}
                   className="mac-pill-inactive flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold text-slate-700 cursor-pointer"
                 >
-                  <span>Sign in with Google ({activePortal === 'order' ? 'College Email' : 'Authorized Staff Email'})</span>
+                  <span>{activePortal === 'order' ? 'Sign in with Google' : 'Sign in with Google (Authorized Staff Email)'}</span>
                 </button>
               </div>
             </div>

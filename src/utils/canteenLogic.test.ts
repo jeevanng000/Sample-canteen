@@ -7,7 +7,7 @@ import {
   computeAuthoritativeOrderSnapshot,
   calculateStartCookingUrgency,
   isOrderExpiredNoShow,
-  reconcileOrdersWithCashfree,
+  reconcileOrdersWithGateway,
   calculateOrderEtaAndProgress,
   resolvePortalFromPath,
   buildPortalRelativeUrl,
@@ -24,11 +24,14 @@ import {
   type CanteenOrder,
 } from './canteenLogic';
 
-test('college email validation enforces campus domain or bootstrapped admin', () => {
+test('email validation allows any valid email (students, lecturers, parents, visitors) and rejects malformed addresses', () => {
   assert.equal(isValidCollegeEmail('arjun@snpsu.edu.in'), true);
   assert.equal(isValidCollegeEmail('priya@sapthagiri.edu.in'), true);
-  assert.equal(isValidCollegeEmail('jeevankingdimpu@gmail.com'), true);
-  assert.equal(isValidCollegeEmail('randomuser@gmail.com'), false);
+  assert.equal(isValidCollegeEmail('visitor.sample@gmail.com'), true);
+  assert.equal(isValidCollegeEmail('parent.visitor@gmail.com'), true);
+  assert.equal(isValidCollegeEmail('lecturer.name@yahoo.co.in'), true);
+  assert.equal(isValidCollegeEmail('not-an-email'), false);
+  assert.equal(isValidCollegeEmail('missing@domain'), false);
 });
 
 test('quiet-slot discount applies ₹3 only when an upcoming slot is >= 75% full and target slot is <= 25% full', () => {
@@ -138,7 +141,7 @@ test('no-show expiration triggers after configured minutes in ready state', () =
   );
 });
 
-test('Cashfree daily reconciliation detects matched, amount mismatch, and missing records', () => {
+test('daily payment reconciliation detects matched, amount mismatch, and missing records', () => {
   const baseOrder: CanteenOrder = {
     id: 'ord_101',
     userId: 'u1',
@@ -156,36 +159,38 @@ test('Cashfree daily reconciliation detects matched, amount mismatch, and missin
     discount: 0,
     totalAmount: 60,
     status: 'collected',
-    paymentMode: 'test',
-    paymentId: 'cf_pay_101',
+    paymentMode: 'saptienpay',
+    paymentId: 'sp_pay_live_101',
     refundStatus: 'none',
     maxPrepTimeMinutes: 8,
     createdAtMs: 1000,
     updatedAtMs: 1000,
   };
 
-  const rows = reconcileOrdersWithCashfree(
+  const rows = reconcileOrdersWithGateway(
     [
       baseOrder,
-      { ...baseOrder, id: 'ord_102', tokenNumber: 102, totalAmount: 85 },
+      { ...baseOrder, id: 'ord_102', tokenNumber: 102, totalAmount: 85, paymentMode: 'wallet', paymentId: 'wal_pay_102' },
       { ...baseOrder, id: 'ord_103', tokenNumber: 103, totalAmount: 40 },
     ],
     [
       {
-        cfPaymentId: 'cf_pay_101',
+        paymentRefId: 'sp_pay_live_101',
         orderId: 'ord_101',
         tokenNumber: 101,
         customerEmail: 'student@iit.ac.in',
+        paymentMode: 'saptienpay',
         capturedAmount: 60,
         paymentStatus: 'SUCCESS',
         refundedAmount: 0,
         capturedAt: '2026-10-23T12:00:00Z',
       },
       {
-        cfPaymentId: 'cf_pay_102',
+        paymentRefId: 'wal_pay_102',
         orderId: 'ord_102',
         tokenNumber: 102,
         customerEmail: 'student@iit.ac.in',
+        paymentMode: 'wallet',
         capturedAmount: 88, // mismatch!
         paymentStatus: 'SUCCESS',
         refundedAmount: 0,
@@ -196,7 +201,7 @@ test('Cashfree daily reconciliation detects matched, amount mismatch, and missin
 
   assert.equal(rows.find((r) => r.orderId === 'ord_101')?.reconciliationStatus, 'MATCHED');
   assert.equal(rows.find((r) => r.orderId === 'ord_102')?.reconciliationStatus, 'AMOUNT_MISMATCH');
-  assert.equal(rows.find((r) => r.orderId === 'ord_103')?.reconciliationStatus, 'MISSING_IN_CASHFREE');
+  assert.equal(rows.find((r) => r.orderId === 'ord_103')?.reconciliationStatus, 'MISSING_IN_LEDGER');
 });
 
 test('delivery-style ETA and 0-100% progress bar transitions from about to be accepted -> accepted -> preparing -> prepared', () => {
@@ -291,10 +296,13 @@ test('3-website portal routing and strict role isolation separates Ordering, Kit
   assert.equal(canUserAccessPortal('kitchen', 'customer'), false);
   assert.equal(canUserAccessPortal('kitchen', 'kitchen'), true);
   assert.equal(canUserAccessPortal('kitchen', 'admin'), true);
-  // Payment & Admin site: blocks customer and kitchen, allows admin only
+  // Payment & Admin site and standalone gateway console: admin only
   assert.equal(canUserAccessPortal('admin', 'customer'), false);
   assert.equal(canUserAccessPortal('admin', 'kitchen'), false);
   assert.equal(canUserAccessPortal('admin', 'admin'), true);
+  assert.equal(canUserAccessPortal('gateway', 'customer'), false);
+  assert.equal(canUserAccessPortal('gateway', 'kitchen'), false);
+  assert.equal(canUserAccessPortal('gateway', 'admin'), true);
 });
 
 test('Student Profile Order History evaluates live stock and skips sold-out items when determining reorder availability', () => {
@@ -1132,7 +1140,7 @@ test('generateGstTaxBill reads custom merchant registration details and includes
       totalAmount: 60,
       status: 'preparing',
       paymentMode: 'saptienpay',
-      paymentId: 'sp_pay_abc123',
+      paymentId: 'sp_pay_live_abc123',
       upiUtr: '435189024612',
       paymentChannelLabel: 'UPI QR -> realshop@okicici (UTR 435189024612)',
       refundStatus: 'none',
@@ -1153,4 +1161,69 @@ test('generateGstTaxBill reads custom merchant registration details and includes
   assert.equal(bill.gstin, '29AABCM2026C1Z8');
   assert.equal(bill.fssaiLicense, '11226334000891');
   assert.ok(bill.paymentModeLabel.includes('435189024612'));
+});
+
+test('Saptien Wallet helpers enforce exact insufficient-balance copy, refund eligibility, labels, GST mode, and Cashfree-free terms', async () => {
+  const {
+    evaluateWalletPayment,
+    isOrderRefundableToWallet,
+    buildWalletTxnLabel,
+    generateGstTaxBill,
+    PAYMENT_TERMS_HIGHLIGHTS,
+    PAYMENT_TERMS_AND_CONDITIONS,
+  } = await import('./canteenLogic');
+
+  const enough = evaluateWalletPayment(200, 120);
+  assert.equal(enough.canPay, true);
+  assert.equal(enough.shortfall, 0);
+
+  const short = evaluateWalletPayment(40, 125);
+  assert.equal(short.canPay, false);
+  assert.equal(short.shortfall, 85);
+  assert.equal(
+    short.message,
+    'Wallet balance ₹40 — need ₹85 more. Pay with UPI or ask the counter to top up.'
+  );
+
+  assert.equal(isOrderRefundableToWallet({ status: 'placed', refundStatus: 'none', totalAmount: 55 }), true);
+  assert.equal(isOrderRefundableToWallet({ status: 'cancelled', refundStatus: 'pending', totalAmount: 55 }), true);
+  assert.equal(isOrderRefundableToWallet({ status: 'rejected', refundStatus: 'none', totalAmount: 55 }), true);
+  assert.equal(isOrderRefundableToWallet({ status: 'collected', refundStatus: 'none', totalAmount: 55 }), false);
+  assert.equal(isOrderRefundableToWallet({ status: 'no_show', refundStatus: 'none', totalAmount: 55 }), false);
+  assert.equal(isOrderRefundableToWallet({ status: 'cancelled', refundStatus: 'processed', totalAmount: 55 }), false);
+
+  assert.equal(buildWalletTxnLabel({ reason: 'topup', note: '' }), 'Counter top-up');
+  assert.match(buildWalletTxnLabel({ reason: 'order_payment', tokenNumber: 108, note: '' }), /108/);
+  assert.match(buildWalletTxnLabel({ reason: 'refund', tokenNumber: 108, note: '' }), /Refund/i);
+
+  const walletBill = generateGstTaxBill({
+    id: 'ord_wallet_gst_1',
+    userId: 'u_1',
+    userEmail: 'parent@gmail.com',
+    userName: 'Parent Guest',
+    studentStaffId: 'VISITOR',
+    tokenNumber: 112,
+    dateStr: '2026-12-18',
+    orderType: 'takeaway',
+    tableNumber: '',
+    slotTime: '12:40',
+    slotId: '2026-12-18_12:40',
+    items: [
+      { itemId: 'item_masala_dosa', name: 'Masala Dosa', price: 55, quantity: 1, isVeg: true, prepTimeMinutes: 8 },
+    ],
+    subtotal: 55,
+    discount: 0,
+    totalAmount: 55,
+    status: 'preparing',
+    paymentMode: 'wallet',
+    paymentId: 'wal_pay_ord_wallet_gst_1',
+    refundStatus: 'none',
+    maxPrepTimeMinutes: 8,
+    createdAtMs: 1_765_880_000_000,
+    updatedAtMs: 1_765_880_000_000,
+  });
+  assert.match(walletBill.paymentModeLabel, /SAPTIEN WALLET/i);
+
+  const serializedTerms = JSON.stringify({ PAYMENT_TERMS_HIGHLIGHTS, PAYMENT_TERMS_AND_CONDITIONS });
+  assert.equal(/cashfree/i.test(serializedTerms), false);
 });

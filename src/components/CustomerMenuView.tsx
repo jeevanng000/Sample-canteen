@@ -25,6 +25,7 @@ import { SEED_SOUTH_INDIAN_MENU } from '../data/seedMenu';
 import {
   computeAuthoritativeOrderSnapshot,
   evaluateMenuItemInventory,
+  evaluateWalletPayment,
   filterAndSortMenuItems,
   formatTime12Hour,
   getMaxOrderableQuantity,
@@ -281,6 +282,7 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
     togglePushAlertsEnabled,
     effectiveLayout,
     layoutMode,
+    wallet,
   } = useCanteen();
 
   const isPhoneLayout = effectiveLayout === 'phone';
@@ -305,7 +307,7 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
   const [showOfferToast, setShowOfferToast] = useState<boolean>(true);
   const [isPaymentTermsOpen, setIsPaymentTermsOpen] = useState<boolean>(false);
   const [acceptedPaymentTerms, setAcceptedPaymentTerms] = useState<boolean>(true);
-  const [paymentChannel, setPaymentChannel] = useState<'saptienpay' | 'test'>('saptienpay');
+  const [paymentChannel, setPaymentChannel] = useState<'saptienpay' | 'wallet' | 'test'>('saptienpay');
 
   // Dish Picture Editor Modal State
   const [editingPhotoItem, setEditingPhotoItem] = useState<MenuItem | null>(null);
@@ -460,7 +462,8 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
         orderType,
         tableNumber,
         slotId: fallbackSlotId,
-        paymentChannel: settings.testMode ? paymentChannel : 'saptienpay',
+        paymentChannel:
+          paymentChannel === 'test' && !settings.testMode ? 'saptienpay' : paymentChannel,
       });
       setIsCartDrawerOpen(false);
       onOrderPlaced();
@@ -914,7 +917,7 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
           </div>
           <div className="mt-2 flex items-center justify-between border-t border-slate-100 pt-2">
             <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-              SaptienPay Gateway · 5% GST · Auto-Refunds
+              SaptienPay · Saptien Wallet · Wallet Refunds
             </span>
             <button
               type="button"
@@ -928,58 +931,103 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
           </div>
         </div>
 
-        {/* Payment Gateway Selector */}
-        <div className="rounded-2xl border border-slate-200 bg-white/90 p-3 text-xs dark:border-slate-700/80 dark:bg-slate-800/70">
-          <p className="font-bold text-slate-800">Payment Gateway</p>
-          <div className={`mt-2 grid gap-2 ${settings.testMode ? 'grid-cols-2' : 'grid-cols-1'}`}>
-            <button
-              type="button"
-              onClick={() => setPaymentChannel('saptienpay')}
-              className={`min-h-[40px] rounded-xl border px-3 py-2 text-left text-xs font-bold transition cursor-pointer ${
-                !settings.testMode || paymentChannel === 'saptienpay'
-                  ? 'border-amber-400 bg-amber-50 text-amber-950 dark:border-amber-400/70 dark:bg-amber-500/20 dark:text-amber-200'
-                  : 'border-slate-200 bg-slate-50 text-slate-600'
-              }`}
-            >
-              <span className="block">
-                SaptienPay{' '}
-                {!settings.testMode &&
-                validateUpiId(settings.merchantUpiId || '', { allowPlaceholder: false }).valid
-                  ? '· Live UPI'
-                  : ''}
-              </span>
-              <span className="block truncate text-[10px] font-medium text-slate-500 dark:text-slate-300">
-                {!settings.testMode
-                  ? validateUpiId(settings.merchantUpiId || '', { allowPlaceholder: false }).valid
-                    ? `Direct UPI -> ${(settings.merchantUpiId || '').trim().toLowerCase()}`
-                    : 'Live UPI waiting for Admin VPA setup'
-                  : 'UPI QR · Card · Bank'}
-              </span>
-            </button>
-            {settings.testMode && (
-              <button
-                type="button"
-                onClick={() => setPaymentChannel('test')}
-                className={`min-h-[40px] rounded-xl border px-3 py-2 text-left text-xs font-bold transition cursor-pointer ${
-                  paymentChannel === 'test'
-                    ? 'border-emerald-400 bg-emerald-50 text-emerald-950 dark:border-emerald-400/70 dark:bg-emerald-500/20 dark:text-emerald-200'
-                    : 'border-slate-200 bg-slate-50 text-slate-600'
-                }`}
-              >
-                <span className="block">Instant Test</span>
-                <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-300">
-                  Skip gateway popup
-                </span>
-              </button>
-            )}
-          </div>
-        </div>
+        {/* Payment Method Selector: SaptienPay (UPI), Saptien Wallet, optional Test Mode */}
+        {(() => {
+          const walletCheck = evaluateWalletPayment(
+            Math.max(0, Math.round(wallet?.balance || 0)),
+            cartSummary.totalAmount
+          );
+          const effectiveChannel: 'saptienpay' | 'wallet' | 'test' =
+            paymentChannel === 'test' && !settings.testMode ? 'saptienpay' : paymentChannel;
+
+          return (
+            <div className="rounded-2xl border border-slate-200 bg-white/90 p-3 text-xs dark:border-slate-700/80 dark:bg-slate-800/70">
+              <p className="font-bold text-slate-800 dark:text-slate-100">How do you want to pay?</p>
+              <div className={`mt-2 grid gap-2 ${settings.testMode ? 'grid-cols-1 sm:grid-cols-3' : 'grid-cols-2'}`}>
+                <button
+                  type="button"
+                  data-testid="pay-channel-saptienpay"
+                  onClick={() => setPaymentChannel('saptienpay')}
+                  className={`min-h-[44px] rounded-xl border px-3 py-2 text-left text-xs font-bold transition cursor-pointer ${
+                    effectiveChannel === 'saptienpay'
+                      ? 'border-amber-400 bg-amber-50 text-amber-950 dark:border-amber-400/70 dark:bg-amber-500/20 dark:text-amber-200'
+                      : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                  }`}
+                >
+                  <span className="block">Pay with UPI</span>
+                  <span className="block truncate text-[10px] font-medium text-slate-500 dark:text-slate-300">
+                    {!settings.testMode
+                      ? validateUpiId(settings.merchantUpiId || '', { allowPlaceholder: false }).valid
+                        ? 'SaptienPay · QR / UPI ID'
+                        : 'Waiting for UPI setup'
+                      : 'SaptienPay · QR / UPI ID'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="pay-channel-wallet"
+                  disabled={!walletCheck.canPay}
+                  onClick={() => setPaymentChannel('wallet')}
+                  className={`min-h-[44px] rounded-xl border px-3 py-2 text-left text-xs font-bold transition ${
+                    !walletCheck.canPay
+                      ? 'cursor-not-allowed border-slate-200 bg-slate-100/80 text-slate-400 dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-500'
+                      : effectiveChannel === 'wallet'
+                        ? 'cursor-pointer border-emerald-500 bg-emerald-50 text-emerald-950 dark:border-emerald-400/70 dark:bg-emerald-500/20 dark:text-emerald-200'
+                        : 'cursor-pointer border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200'
+                  }`}
+                >
+                  <span className="block">Saptien Wallet</span>
+                  <span className="block font-mono text-[10px] font-semibold tabular-nums">
+                    Balance: ₹{walletCheck.safeBalance}
+                  </span>
+                </button>
+
+                {settings.testMode && (
+                  <button
+                    type="button"
+                    data-testid="pay-channel-test"
+                    onClick={() => setPaymentChannel('test')}
+                    className={`min-h-[44px] rounded-xl border px-3 py-2 text-left text-xs font-bold transition cursor-pointer ${
+                      effectiveChannel === 'test'
+                        ? 'border-sky-400 bg-sky-50 text-sky-950 dark:border-sky-400/70 dark:bg-sky-500/20 dark:text-sky-200'
+                        : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                    }`}
+                  >
+                    <span className="block">Instant Test</span>
+                    <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-300">
+                      Test mode only
+                    </span>
+                  </button>
+                )}
+              </div>
+
+              {!walletCheck.canPay && (
+                <p
+                  data-testid="wallet-insufficient-msg"
+                  className="mt-2 rounded-xl bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-900 dark:bg-amber-950/50 dark:text-amber-200"
+                >
+                  {walletCheck.message}
+                </p>
+              )}
+            </div>
+          );
+        })()}
       </form>
     );
   };
 
-  const renderCartSubmitFooter = () =>
-    cartSummary.items.length > 0 ? (
+  const renderCartSubmitFooter = () => {
+    if (cartSummary.items.length === 0) return null;
+    const effectiveChannel: 'saptienpay' | 'wallet' | 'test' =
+      paymentChannel === 'test' && !settings.testMode ? 'saptienpay' : paymentChannel;
+    const walletCheck = evaluateWalletPayment(
+      Math.max(0, Math.round(wallet?.balance || 0)),
+      cartSummary.totalAmount
+    );
+    const walletBlocked = effectiveChannel === 'wallet' && !walletCheck.canPay;
+
+    return (
       <div className="border-t border-slate-200 px-4 py-3.5 sm:px-5 space-y-2.5">
         {checkoutError && (
           <div
@@ -997,22 +1045,28 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
             !settings.isOpen ||
             orderRateLimit.isLimitReached ||
             placingOrder ||
+            walletBlocked ||
             cartSummary.items.length === 0
           }
           className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-5 py-3 text-base font-extrabold text-white shadow-md transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-slate-300 dark:disabled:bg-slate-700 dark:disabled:text-slate-400 cursor-pointer"
         >
           <span>
             {placingOrder
-              ? 'Opening SaptienPay...'
+              ? effectiveChannel === 'wallet'
+                ? 'Paying from wallet...'
+                : 'Opening SaptienPay...'
               : orderRateLimit.isLimitReached
                 ? `Kitchen Full (${orderRateLimit.ordersInWindow}/${orderRateLimit.maxOrders})`
-                : !settings.testMode || paymentChannel === 'saptienpay'
-                  ? `Pay via SaptienPay · ₹${cartSummary.totalAmount}`
-                  : `Pay (test) · ₹${cartSummary.totalAmount}`}
+                : effectiveChannel === 'wallet'
+                  ? `Pay with Wallet · ₹${cartSummary.totalAmount}`
+                  : effectiveChannel === 'saptienpay'
+                    ? `Pay with UPI · ₹${cartSummary.totalAmount}`
+                    : `Pay (test) · ₹${cartSummary.totalAmount}`}
           </span>
         </button>
       </div>
-    ) : null;
+    );
+  };
 
   return (
     <div className={`space-y-4 ${isPhoneLayout ? 'pb-4' : 'pb-4'}`}>
@@ -1241,10 +1295,12 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
                 >
                   <span>
                     {placingOrder
-                      ? 'Authorizing...'
-                      : !settings.testMode || paymentChannel === 'saptienpay'
-                        ? `Pay · ₹${cartSummary.totalAmount}`
-                        : `Pay (test) · ₹${cartSummary.totalAmount}`}
+                      ? 'Paying...'
+                      : paymentChannel === 'wallet'
+                        ? `Wallet · ₹${cartSummary.totalAmount}`
+                        : !settings.testMode || paymentChannel === 'saptienpay'
+                          ? `Pay · ₹${cartSummary.totalAmount}`
+                          : `Pay (test) · ₹${cartSummary.totalAmount}`}
                   </span>
                 </button>
               </aside>

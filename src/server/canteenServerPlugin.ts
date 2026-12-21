@@ -1,15 +1,20 @@
-import { createHmac, createVerify, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, createVerify, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Plugin } from 'vite';
 import {
+  MAX_ORDER_LINES,
   evaluateQuietSlotDiscounts,
-  reconcileOrdersWithCashfree,
+  evaluateWalletPayment,
+  isOrderRefundableToWallet,
+  reconcileOrdersWithGateway,
   validateRefundRequest,
   type CanteenOrder,
-  type CashfreePaymentRecord,
+  type PaymentLedgerRecord,
   type UserRole,
+  type WalletAccount,
+  type WalletTxn,
 } from '../utils/canteenLogic.ts';
 import {
   BANK_OPTIONS,
@@ -67,6 +72,10 @@ export interface HandleCanteenApiOptions {
     docPath: string,
     rawIdToken: string | null
   ) => Promise<Record<string, unknown> | null>;
+  readFirestoreCollection?: (
+    collectionPath: string,
+    rawIdToken: string | null
+  ) => Promise<Array<Record<string, unknown>>>;
   /**
    * Optional override for authoritative canteen testMode lookup in unit tests.
    * When omitted, the server reads `settings/global` from Firestore REST (or
@@ -121,26 +130,38 @@ function getBootstrappedKitchenEmail(): string {
 }
 
 export function getAllowedEmailDomains(): string[] {
-  const configured = (process.env.ALLOWED_EMAIL_DOMAINS || 'snpsu.edu.in,.edu,.ac.in')
+  const raw = (process.env.ALLOWED_EMAIL_DOMAINS || '').trim();
+  if (!raw || raw === '*') return [];
+  return raw
     .split(',')
     .map((d) => d.trim().toLowerCase())
     .filter(Boolean);
-  return configured.length > 0 ? configured : ['snpsu.edu.in', '.edu', '.ac.in'];
+}
+
+export function isValidEmailFormat(email: string): boolean {
+  const normalized = email.trim().toLowerCase();
+  if (normalized.length < 5 || normalized.length > 160) return false;
+  const atIdx = normalized.lastIndexOf('@');
+  if (atIdx <= 0 || atIdx === normalized.length - 1) return false;
+  const domain = normalized.slice(atIdx + 1);
+  return /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}$/.test(domain);
 }
 
 export function isAllowedCampusEmail(email: string): boolean {
   const normalized = email.trim().toLowerCase();
-  const atIdx = normalized.lastIndexOf('@');
-  if (atIdx <= 0 || atIdx === normalized.length - 1) return false;
-  const domain = normalized.slice(atIdx + 1);
-  if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(domain)) return false;
+  if (!isValidEmailFormat(normalized)) return false;
 
   const adminBootstrap = getBootstrappedAdminEmail();
   const kitchenBootstrap = getBootstrappedKitchenEmail();
   if (adminBootstrap && normalized === adminBootstrap) return true;
   if (kitchenBootstrap && normalized === kitchenBootstrap) return true;
 
+  // Open by default so students, lecturers, parents, and visitors can all order.
+  // Set ALLOWED_EMAIL_DOMAINS to restrict to specific domains if desired.
   const allowlist = getAllowedEmailDomains();
+  if (allowlist.length === 0) return true;
+
+  const domain = normalized.slice(normalized.lastIndexOf('@') + 1);
   return allowlist.some((entry) => {
     if (entry.startsWith('.')) {
       const suffix = entry.slice(1);
@@ -371,6 +392,57 @@ async function fetchFirestoreDocAsCaller(
     return out;
   } catch {
     return null;
+  }
+}
+
+async function fetchFirestoreCollectionAsCaller(
+  collectionPath: string,
+  rawIdToken: string | null,
+  options?: HandleCanteenApiOptions
+): Promise<Array<Record<string, unknown>>> {
+  if (options?.readFirestoreCollection) {
+    return options.readFirestoreCollection(collectionPath, rawIdToken);
+  }
+  if (!rawIdToken) return [];
+
+  const { projectId, firestoreDatabaseId } = getFirebaseRuntimeConfig();
+  if (!projectId) return [];
+
+  const cleanSegments = collectionPath
+    .split('/')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((s) => encodeURIComponent(s))
+    .join('/');
+  if (!cleanSegments) return [];
+
+  try {
+    const colUrl =
+      `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}` +
+      `/databases/${encodeURIComponent(firestoreDatabaseId)}/documents/${cleanSegments}?pageSize=100`;
+    const resp = await fetch(colUrl, {
+      headers: { Authorization: `Bearer ${rawIdToken}` },
+    });
+    if (!resp.ok) return [];
+    const raw = (await resp.json().catch(() => ({}))) as {
+      documents?: Array<{ name?: string; fields?: Record<string, Record<string, unknown>> }>;
+    };
+    if (!Array.isArray(raw.documents)) return [];
+    return raw.documents
+      .filter((doc) => doc && doc.fields && typeof doc.fields === 'object')
+      .map((doc) => {
+        const out: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(doc.fields!)) {
+          out[k] = decodeFirestoreValue(v);
+        }
+        if (!out.slotId && typeof doc.name === 'string') {
+          const idPart = doc.name.split('/').pop();
+          if (idPart) out.slotId = idPart;
+        }
+        return out;
+      });
+  } catch {
+    return [];
   }
 }
 
@@ -647,6 +719,95 @@ interface AuthoritativeQuotedItem {
   quantity: number;
 }
 
+interface QuoteTokenPayload {
+  uid: string;
+  slotId: string;
+  itemsDigest: string;
+  subtotal: number;
+  discount: number;
+  totalAmount: number;
+  exp: number;
+}
+
+const QUOTE_TOKEN_TTL_SEC = 15 * 60;
+
+function computeQuoteItemsDigest(lines: QuoteLineInput[]): string {
+  const canonical = [...lines]
+    .map((l) => `${l.itemId}:${l.quantity}`)
+    .sort()
+    .join('|');
+  return createHash('sha256').update(canonical, 'utf8').digest('hex').slice(0, 24);
+}
+
+function issueQuoteToken(params: {
+  uid: string;
+  slotId: string;
+  items: QuoteLineInput[];
+  subtotal: number;
+  discount: number;
+  totalAmount: number;
+}): string {
+  const payload: QuoteTokenPayload = {
+    uid: params.uid,
+    slotId: params.slotId,
+    itemsDigest: computeQuoteItemsDigest(params.items),
+    subtotal: params.subtotal,
+    discount: params.discount,
+    totalAmount: params.totalAmount,
+    exp: Math.floor(Date.now() / 1000) + QUOTE_TOKEN_TTL_SEC,
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = signGatewayPayload(`quote:${encoded}`);
+  return `${encoded}.${sig}`;
+}
+
+function verifyQuoteToken(
+  token: string,
+  expected: {
+    uid: string;
+    slotId?: string;
+    items?: QuoteLineInput[];
+    expectedAmount?: number;
+  }
+): { ok: true; payload: QuoteTokenPayload } | { ok: false; status: number; error: string } {
+  const parts = token.trim().split('.');
+  if (parts.length !== 2 || !parts[0] || !parts[1]) {
+    return { ok: false, status: 400, error: 'Malformed quoteToken.' };
+  }
+  const [encoded, sig] = parts;
+  if (!verifyGatewaySignature(`quote:${encoded}`, sig)) {
+    return { ok: false, status: 403, error: 'Invalid or tampered order quoteToken.' };
+  }
+  let payload: QuoteTokenPayload;
+  try {
+    payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as QuoteTokenPayload;
+  } catch {
+    return { ok: false, status: 400, error: 'Malformed quoteToken payload.' };
+  }
+  if (!payload || typeof payload.exp !== 'number' || payload.exp < Math.floor(Date.now() / 1000)) {
+    return { ok: false, status: 409, error: 'Order quote has expired. Please refresh checkout and try again.' };
+  }
+  if (payload.uid !== expected.uid) {
+    return { ok: false, status: 403, error: 'Order quote belongs to another user account.' };
+  }
+  if (expected.slotId && payload.slotId !== expected.slotId) {
+    return { ok: false, status: 409, error: 'Order quote does not match the selected pickup slot.' };
+  }
+  if (expected.items && expected.items.length > 0) {
+    const actualDigest = computeQuoteItemsDigest(expected.items);
+    if (payload.itemsDigest !== actualDigest) {
+      return { ok: false, status: 409, error: 'Cart changed since quote was issued. Please refresh checkout.' };
+    }
+  }
+  if (
+    expected.expectedAmount !== undefined &&
+    Math.round(expected.expectedAmount) !== Math.round(payload.totalAmount)
+  ) {
+    return { ok: false, status: 409, error: 'Order amount does not match the signed server quote.' };
+  }
+  return { ok: true, payload };
+}
+
 async function computeServerOrderQuote(params: {
   rawItems: unknown[];
   slotId: string;
@@ -664,8 +825,11 @@ async function computeServerOrderQuote(params: {
   if (!settings.isOpen) {
     throw new HttpRequestError(409, 'The canteen is currently closed.');
   }
-  if (!Array.isArray(rawItems) || rawItems.length === 0 || rawItems.length > 10) {
-    throw new HttpRequestError(400, 'Order must contain between 1 and 10 line items.');
+  if (!Array.isArray(rawItems) || rawItems.length === 0 || rawItems.length > MAX_ORDER_LINES) {
+    throw new HttpRequestError(
+      400,
+      `Order must contain between 1 and ${MAX_ORDER_LINES} line items.`
+    );
   }
 
   const normalizedLines: QuoteLineInput[] = [];
@@ -747,8 +911,30 @@ async function computeServerOrderQuote(params: {
     if (bookedCount >= capacity) {
       throw new HttpRequestError(409, 'Selected pickup slot is already full.');
     }
+
+    // Evaluate quiet-slot eligibility across all slots for the same day/window
+    // so a quiet slot (<= 25% full) receives its discount whenever a peak slot (>= 75%) exists.
+    const datePrefix = slotId.includes('_') ? `${slotId.split('_')[0]}_` : '';
+    const allSlotDocs = await fetchFirestoreCollectionAsCaller(
+      'slots',
+      caller.rawIdToken || null,
+      options
+    );
+    const slotsForEvaluation = new Map<string, { slotId: string; bookedCount: number; capacity: number }>();
+    for (const sDoc of allSlotDocs) {
+      const id = String(sDoc.slotId || '').trim();
+      if (!id) continue;
+      if (datePrefix && !id.startsWith(datePrefix)) continue;
+      slotsForEvaluation.set(id, {
+        slotId: id,
+        bookedCount: Math.max(0, Number(sDoc.bookedCount || 0)),
+        capacity: Math.min(100, Math.max(1, Number(sDoc.capacity || settings.ordersPerSlot))),
+      });
+    }
+    slotsForEvaluation.set(slotId, { slotId, bookedCount, capacity });
+
     const map = evaluateQuietSlotDiscounts(
-      [{ slotId, bookedCount, capacity }],
+      Array.from(slotsForEvaluation.values()),
       settings.quietSlotDiscount
     );
     discount = Math.min(500, Math.max(0, Math.round(map[slotId] || 0)));
@@ -778,6 +964,19 @@ export function resetServerSecurityStateForTests(options?: { deleteFile?: boolea
 }
 
 function getClientIp(req: IncomingMessage): string {
+  // Prefer Express-resolved req.ip (respects `app.set('trust proxy', 1)` in server.ts).
+  const expressIp = (req as { ip?: unknown }).ip;
+  if (typeof expressIp === 'string' && expressIp.trim()) {
+    return expressIp.trim().replace(/^::ffff:/, '');
+  }
+  const trustProxy = (process.env.TRUST_PROXY || '').trim().toLowerCase();
+  if (trustProxy === 'true' || trustProxy === '1') {
+    const xff = String(req.headers['x-forwarded-for'] || '').trim();
+    const firstHop = xff.split(',')[0]?.trim();
+    if (firstHop && /^[a-fA-F0-9:.]{3,45}$/.test(firstHop)) {
+      return firstHop.replace(/^::ffff:/, '');
+    }
+  }
   const remote = req.socket?.remoteAddress || 'unknown';
   return remote.replace(/^::ffff:/, '');
 }
@@ -895,81 +1094,69 @@ function sendJson(res: ServerResponse, statusCode: number, data: unknown) {
 }
 
 const ORDER_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
-const CF_API_VERSION = '2023-08-01';
+const WALLET_UID_PATTERN = /^[A-Za-z0-9_:-]{1,128}$/;
 
-function readCashfreeConfig() {
-  const appId = (process.env.CASHFREE_APP_ID || '').trim();
-  const secretKey = (process.env.CASHFREE_SECRET_KEY || '').trim();
-  const enabled =
-    Boolean(appId && secretKey) &&
-    appId !== 'TEST_CASHFREE_APP_ID' &&
-    secretKey !== 'TEST_CASHFREE_SECRET_KEY';
+function createWalletTxn(params: {
+  id: string;
+  uid: string;
+  type: 'credit' | 'debit';
+  amount: number;
+  reason: 'topup' | 'refund' | 'order_payment' | 'adjustment';
+  orderId?: string;
+  tokenNumber?: number;
+  createdBy: string;
+  note: string;
+  createdAtMs?: number;
+}): WalletTxn {
   return {
-    appId,
-    secretKey,
-    enabled,
-    baseUrl:
-      (process.env.CASHFREE_ENV || 'SANDBOX').toUpperCase() === 'PRODUCTION'
-        ? 'https://api.cashfree.com'
-        : 'https://sandbox.cashfree.com',
+    id: params.id,
+    uid: params.uid,
+    type: params.type,
+    amount: Math.max(1, Math.round(params.amount)),
+    reason: params.reason,
+    ...(params.orderId ? { orderId: params.orderId } : {}),
+    ...(typeof params.tokenNumber === 'number' && params.tokenNumber > 0
+      ? { tokenNumber: params.tokenNumber }
+      : {}),
+    createdAtMs: params.createdAtMs ?? Date.now(),
+    createdBy: params.createdBy.slice(0, 128),
+    note: params.note.slice(0, 240),
   };
 }
 
-function cashfreeHeaders(cfg: ReturnType<typeof readCashfreeConfig>) {
-  return {
-    'Content-Type': 'application/json',
-    'x-api-version': CF_API_VERSION,
-    'x-client-id': cfg.appId,
-    'x-client-secret': cfg.secretKey,
-  };
+function listWalletTxnsForUid(uid: string): WalletTxn[] {
+  return Array.from(durableServerStore.walletTxns.values())
+    .filter((t) => t.uid === uid)
+    .sort((a, b) => b.createdAtMs - a.createdAtMs)
+    .slice(0, 100);
 }
 
-function extractCashfreePaymentId(
-  payments: unknown,
-  ledgerEntry?: CashfreePaymentRecord
-): string | null {
-  const list = Array.isArray(payments) ? payments : [];
-  const paid = list.find(
-    (p) => String((p as { payment_status?: string })?.payment_status || '').toUpperCase() === 'SUCCESS'
-  ) as { cf_payment_id?: string | number } | undefined;
-  if (paid && paid.cf_payment_id !== undefined && paid.cf_payment_id !== null) {
-    return String(paid.cf_payment_id);
-  }
-  if (ledgerEntry?.cfPaymentId && !ledgerEntry.cfPaymentId.startsWith('cf_pay_')) {
-    return ledgerEntry.cfPaymentId;
-  }
-  return null;
-}
-
-async function fetchCashfreeOrderStatus(orderId: string) {
-  const cfg = readCashfreeConfig();
-  if (!cfg.enabled) {
-    const ledgerEntry = durableServerStore.cashfreeLedger.get(orderId);
-    return {
-      gatewayMode: 'sandbox_test_ledger' as const,
-      orderStatus: ledgerEntry?.paymentStatus === 'SUCCESS' ? 'PAID' : 'PENDING',
-      paymentId: ledgerEntry?.cfPaymentId || null,
-      amount: ledgerEntry?.capturedAmount ?? null,
+async function resolveAuthoritativeWalletBalance(
+  uid: string,
+  caller: VerifiedCallerContext,
+  options?: HandleCanteenApiOptions
+): Promise<WalletAccount> {
+  const localWallet = durableServerStore.getOrCreateWallet(uid);
+  const remoteDoc = await fetchFirestoreDocAsCaller(
+    `wallets/${uid}`,
+    caller.rawIdToken || null,
+    options
+  );
+  if (remoteDoc && typeof remoteDoc.balance === 'number' && Number.isFinite(remoteDoc.balance)) {
+    const synced: WalletAccount = {
+      uid,
+      balance: Math.max(0, Math.floor(remoteDoc.balance)),
+      currency: 'INR',
+      updatedAtMs:
+        typeof remoteDoc.updatedAtMs === 'number' ? remoteDoc.updatedAtMs : Date.now(),
+      ...(typeof remoteDoc.lastTxnId === 'string' && remoteDoc.lastTxnId
+        ? { lastTxnId: remoteDoc.lastTxnId }
+        : {}),
     };
+    durableServerStore.wallets.set(uid, synced);
+    return synced;
   }
-  const res = await fetch(`${cfg.baseUrl}/pg/orders/${encodeURIComponent(orderId)}/payments`, {
-    headers: cashfreeHeaders(cfg),
-  });
-  if (!res.ok) {
-    throw new Error(`Cashfree status check failed (HTTP ${res.status})`);
-  }
-  const payments = await res.json().catch(() => []);
-  const list = Array.isArray(payments) ? payments : [];
-  const paid = list.find(
-    (p) => String((p as { payment_status?: string })?.payment_status || '').toUpperCase() === 'SUCCESS'
-  ) as { cf_payment_id?: string | number; payment_amount?: number } | undefined;
-  const paymentId = extractCashfreePaymentId(payments);
-  return {
-    gatewayMode: 'cashfree_api' as const,
-    orderStatus: paymentId ? 'PAID' : 'PENDING',
-    paymentId,
-    amount: paid?.payment_amount !== undefined ? Number(paid.payment_amount) : null,
-  };
+  return localWallet;
 }
 
 function getAllowedOrigins(req: IncomingMessage): string[] {
@@ -1100,7 +1287,6 @@ export async function handleCanteenApiRequest(
       sendJson(res, 200, { ok: true, status: 'ONLINE' });
       return true;
     }
-    const cfg = readCashfreeConfig();
     sendJson(res, 200, {
       ok: true,
       saptienPay: {
@@ -1111,15 +1297,11 @@ export async function handleCanteenApiRequest(
         storeBackend: durableServerStore.getActiveBackend(),
         secretConfigured: (process.env.SAPTIEN_PAYMENT_API_SECRET || '').trim().length >= 16,
       },
-      cashfree: {
-        configured: cfg.enabled,
-        environment: cfg.enabled
-          ? (process.env.CASHFREE_ENV || 'SANDBOX').toUpperCase() === 'PRODUCTION'
-            ? 'PRODUCTION'
-            : 'SANDBOX'
-          : 'LOCAL_SANDBOX_LEDGER',
-        refundsEnabled: cfg.enabled,
-        apiTokenScoped: Boolean((process.env.CANTEEN_API_TOKEN || '').trim()),
+      wallet: {
+        enabled: true,
+        currency: 'INR',
+        accountsCount: durableServerStore.wallets.size,
+        refundTarget: 'saptien_wallet',
       },
       serverTime: new Date().toISOString(),
     });
@@ -1135,16 +1317,44 @@ export async function handleCanteenApiRequest(
 
   try {
     // -------------------------------------------------------------------------
-    // CAMPUS EMAIL DOMAIN VALIDATION (/api/auth/validate-email)
+    // VERIFIED CALLER ROLE (/api/auth/me)
+    // Lets the client verify admin/kitchen privileges strictly server-side
+    // without ever shipping the configured admin email in the client bundle.
+    // -------------------------------------------------------------------------
+    if (cleanPath === '/api/auth/me' && method === 'GET') {
+      if (!caller.authenticated || caller.kind === 'api_token') {
+        sendJson(res, 401, { authenticated: false, error: 'Not signed in.' });
+        return true;
+      }
+      sendJson(res, 200, {
+        authenticated: true,
+        uid: caller.uid || '',
+        role: caller.role || 'customer',
+        isStaff: caller.role === 'kitchen' || caller.role === 'admin',
+        isAdmin: caller.role === 'admin',
+      });
+      return true;
+    }
+
+    // -------------------------------------------------------------------------
+    // EMAIL VALIDATION (/api/auth/validate-email)
+    // Open to all valid email formats by default; optionally restricted via ALLOWED_EMAIL_DOMAINS.
     // -------------------------------------------------------------------------
     if (cleanPath === '/api/auth/validate-email' && method === 'POST') {
       const body = await readJsonBody(req);
       const email = String(body.email || '').trim().toLowerCase();
+      if (!isValidEmailFormat(email)) {
+        sendJson(res, 400, {
+          allowed: false,
+          error: 'Please enter a valid email address.',
+        });
+        return true;
+      }
       const allowed = isAllowedCampusEmail(email);
       if (!allowed) {
         sendJson(res, 403, {
           allowed: false,
-          error: `Only approved campus email domains are allowed (${getAllowedEmailDomains().join(', ')}).`,
+          error: `Only approved email domains are allowed (${getAllowedEmailDomains().join(', ')}).`,
         });
         return true;
       }
@@ -1179,46 +1389,6 @@ export async function handleCanteenApiRequest(
         return true;
       }
 
-      const cfg = readCashfreeConfig();
-      let verificationSource: 'npci_handle_registry' | 'cashfree_pg_vpa_check' =
-        'npci_handle_registry';
-      let accountHolderVerifiedName: string | undefined;
-
-      if (cfg.enabled) {
-        try {
-          const cfRes = await fetch(`${cfg.baseUrl}/pg/vpa/validate`, {
-            method: 'POST',
-            headers: cashfreeHeaders(cfg),
-            body: JSON.stringify({ vpa: inspection.normalized }),
-          });
-          if (cfRes.ok) {
-            const cfData = (await cfRes.json().catch(() => ({}))) as {
-              valid?: boolean;
-              status?: string;
-              name_at_bank?: string;
-            };
-            if (cfData.valid === false || cfData.status === 'INVALID') {
-              sendJson(res, 400, {
-                verified: false,
-                validSyntax: true,
-                handleRecognized: inspection.handleRecognized,
-                normalizedUpiId: inspection.normalized,
-                error: 'Cashfree PSP lookup reported this UPI ID does not exist.',
-              });
-              return true;
-            }
-            if (cfData.valid === true || cfData.name_at_bank) {
-              verificationSource = 'cashfree_pg_vpa_check';
-              if (typeof cfData.name_at_bank === 'string' && cfData.name_at_bank.trim()) {
-                accountHolderVerifiedName = sanitizeUpiAscii(cfData.name_at_bank, 80);
-              }
-            }
-          }
-        } catch {
-          // Fall back to NPCI handle inspection if Cashfree VPA endpoint is unavailable
-        }
-      }
-
       sendJson(res, 200, {
         verified: true,
         validSyntax: true,
@@ -1226,8 +1396,7 @@ export async function handleCanteenApiRequest(
         normalizedUpiId: inspection.normalized,
         handle: inspection.handle,
         handleRecognized: inspection.handleRecognized,
-        verificationSource,
-        ...(accountHolderVerifiedName ? { accountHolderVerifiedName } : {}),
+        verificationSource: 'npci_handle_registry',
         advisory: inspection.advisory,
       });
       return true;
@@ -1242,7 +1411,7 @@ export async function handleCanteenApiRequest(
         return true;
       }
       if (caller.email && !isAllowedCampusEmail(caller.email)) {
-        sendJson(res, 403, { error: 'Only approved campus email accounts may place orders.' });
+        sendJson(res, 403, { error: 'Your email domain is not permitted to place orders.' });
         return true;
       }
 
@@ -1262,9 +1431,14 @@ export async function handleCanteenApiRequest(
         options,
       });
 
-      const quoteToken = signGatewayPayload(
-        `quote:${caller.uid}:${slotId}:${quote.subtotal}:${quote.discount}:${quote.totalAmount}`
-      );
+      const quoteToken = issueQuoteToken({
+        uid: caller.uid,
+        slotId,
+        items: quote.items.map((i) => ({ itemId: i.itemId, quantity: i.quantity })),
+        subtotal: quote.subtotal,
+        discount: quote.discount,
+        totalAmount: quote.totalAmount,
+      });
       sendJson(res, 200, {
         ...quote,
         testMode: settingsDoc.testMode,
@@ -1285,10 +1459,24 @@ export async function handleCanteenApiRequest(
       const orderId = String(body.orderId || '').trim();
       const sessionId = String(body.sessionId || '').trim();
       const expectedAmount = Number(body.expectedAmount || 0);
+      const quoteToken = typeof body.quoteToken === 'string' ? body.quoteToken.trim() : '';
+      const slotId = typeof body.slotId === 'string' ? body.slotId.trim() : '';
 
       if (!ORDER_ID_PATTERN.test(orderId) || !Number.isFinite(expectedAmount) || expectedAmount < 1) {
         sendJson(res, 400, { verified: false, error: 'Malformed order verification payload.' });
         return true;
+      }
+
+      if (quoteToken) {
+        const quoteCheck = verifyQuoteToken(quoteToken, {
+          uid: caller.uid,
+          ...(slotId ? { slotId } : {}),
+          expectedAmount,
+        });
+        if (!quoteCheck.ok) {
+          sendJson(res, quoteCheck.status, { verified: false, error: quoteCheck.error });
+          return true;
+        }
       }
 
       const settingsDoc = await resolveServerCanteenSettings(caller, options);
@@ -1352,39 +1540,512 @@ export async function handleCanteenApiRequest(
         return true;
       }
 
-      if (paymentMode === 'cashfree') {
-        const ownerUid = durableServerStore.cashfreeOrderOwners.get(orderId);
-        const isStaff = caller.role === 'admin' || caller.role === 'kitchen';
-        if (ownerUid && ownerUid !== caller.uid && !isStaff) {
-          sendJson(res, 403, { verified: false, error: 'Order belongs to another user.' });
+      if (paymentMode === 'wallet') {
+        if (!paymentId.startsWith('wal_')) {
+          sendJson(res, 400, { verified: false, error: 'Invalid wallet payment reference.' });
           return true;
         }
-        try {
-          const cfStatus = await fetchCashfreeOrderStatus(orderId);
-          if (cfStatus.orderStatus !== 'PAID') {
-            sendJson(res, 409, { verified: false, error: 'Cashfree payment is not PAID.' });
-            return true;
-          }
-          if (cfStatus.amount !== null && Math.round(cfStatus.amount) !== Math.round(expectedAmount)) {
-            sendJson(res, 409, {
-              verified: false,
-              error: 'Cashfree captured amount does not match order total.',
-            });
-            return true;
-          }
-          sendJson(res, 200, {
-            verified: true,
-            paymentMode: 'cashfree',
-            paymentId: cfStatus.paymentId || paymentId,
-            amount: expectedAmount,
-          });
-        } catch {
-          sendJson(res, 502, { verified: false, error: 'Cashfree verification failed.' });
+        const txn = durableServerStore.walletTxns.get(paymentId);
+        if (!txn || txn.type !== 'debit' || txn.reason !== 'order_payment') {
+          sendJson(res, 404, { verified: false, error: 'Wallet payment transaction not found.' });
+          return true;
         }
+        const isStaff = caller.role === 'admin' || caller.role === 'kitchen';
+        if (txn.uid !== caller.uid && !isStaff) {
+          sendJson(res, 403, { verified: false, error: 'Wallet payment belongs to another user.' });
+          return true;
+        }
+        if (txn.orderId !== orderId || txn.amount !== Math.round(expectedAmount)) {
+          sendJson(res, 409, {
+            verified: false,
+            error: 'Wallet payment amount or order reference does not match.',
+          });
+          return true;
+        }
+        sendJson(res, 200, {
+          verified: true,
+          paymentMode: 'wallet',
+          paymentId: txn.id,
+          amount: txn.amount,
+        });
         return true;
       }
 
-      sendJson(res, 400, { verified: false, error: 'Unsupported paymentMode.' });
+      sendJson(res, 400, { verified: false, error: 'Unsupported paymentMode. Use saptienpay, wallet, or test.' });
+      return true;
+    }
+
+    // -------------------------------------------------------------------------
+    // SAPTIEN WALLET APIs (/api/wallet/*)
+    // -------------------------------------------------------------------------
+    if (cleanPath === '/api/wallet/me' && method === 'GET') {
+      if (!caller.authenticated || caller.kind === 'api_token') {
+        sendJson(res, 401, { error: 'Sign in to view your Saptien Wallet.' });
+        return true;
+      }
+      const wallet = await resolveAuthoritativeWalletBalance(caller.uid, caller, options);
+      sendJson(res, 200, {
+        wallet,
+        txns: listWalletTxnsForUid(caller.uid),
+      });
+      return true;
+    }
+
+    const walletGetMatch = /^\/api\/wallet\/([A-Za-z0-9_:-]+)$/.exec(cleanPath);
+    if (
+      walletGetMatch &&
+      method === 'GET' &&
+      !['me', 'topup', 'pay', 'refund'].includes(walletGetMatch[1])
+    ) {
+      if (!caller.authenticated || caller.kind === 'api_token') {
+        sendJson(res, 401, { error: 'Sign in to view wallet details.' });
+        return true;
+      }
+      const targetUid = walletGetMatch[1];
+      const isStaff = caller.role === 'admin' || caller.role === 'kitchen';
+      if (targetUid !== caller.uid && !isStaff) {
+        sendJson(res, 403, { error: 'Forbidden: you can only view your own wallet.' });
+        return true;
+      }
+      const wallet = await resolveAuthoritativeWalletBalance(targetUid, caller, options);
+      sendJson(res, 200, {
+        wallet,
+        txns: listWalletTxnsForUid(targetUid),
+      });
+      return true;
+    }
+
+    if (cleanPath === '/api/wallet/topup' && method === 'POST') {
+      if (!caller.authenticated) {
+        sendJson(res, 401, { error: 'Sign in as Kitchen or Admin to top up wallets.' });
+        return true;
+      }
+      if (caller.kind === 'api_token' || (caller.role !== 'admin' && caller.role !== 'kitchen')) {
+        sendJson(res, 403, { error: 'Forbidden: only Kitchen or Admin staff can add counter top-ups.' });
+        return true;
+      }
+
+      const body = await readJsonBody(req);
+      const targetUid = String(body.targetUid || body.uid || '').trim();
+      const amount = Math.round(Number(body.amount || 0));
+      const note = String(body.note || 'Counter cash top-up').trim().slice(0, 200);
+      const clientTxnId = String(body.txnId || '').trim();
+
+      if (!WALLET_UID_PATTERN.test(targetUid)) {
+        sendJson(res, 400, { error: 'Valid targetUid is required.' });
+        return true;
+      }
+      if (!Number.isFinite(amount) || amount < 1 || amount > 10000) {
+        sendJson(res, 400, { error: 'Top-up amount must be between ₹1 and ₹10,000.' });
+        return true;
+      }
+      const txnId =
+        clientTxnId && /^wal_top_[A-Za-z0-9_-]{4,80}$/.test(clientTxnId)
+          ? clientTxnId
+          : `wal_top_${Date.now().toString(36)}_${randomBytes(3).toString('hex')}`;
+
+      const existingTxn = durableServerStore.walletTxns.get(txnId);
+      if (existingTxn) {
+        const wallet = durableServerStore.getOrCreateWallet(targetUid);
+        sendJson(res, 200, { ok: true, idempotent: true, wallet, txn: existingTxn });
+        return true;
+      }
+
+      const currentWallet = await resolveAuthoritativeWalletBalance(targetUid, caller, options);
+      const nowMs = Date.now();
+      const nextBalance = Math.min(50000, currentWallet.balance + amount);
+      const actualAdded = nextBalance - currentWallet.balance;
+      if (actualAdded <= 0) {
+        sendJson(res, 409, { error: 'Wallet has reached the ₹50,000 maximum campus balance.' });
+        return true;
+      }
+
+      const txn = createWalletTxn({
+        id: txnId,
+        uid: targetUid,
+        type: 'credit',
+        amount: actualAdded,
+        reason: 'topup',
+        createdBy: caller.uid || caller.role,
+        note: note || 'Counter cash top-up',
+        createdAtMs: nowMs,
+      });
+      const updatedWallet: WalletAccount = {
+        uid: targetUid,
+        balance: nextBalance,
+        currency: 'INR',
+        updatedAtMs: nowMs,
+        lastTxnId: txn.id,
+      };
+      durableServerStore.wallets.set(targetUid, updatedWallet);
+      durableServerStore.walletTxns.set(txn.id, txn);
+      await durableServerStore.persist();
+
+      sendJson(res, 200, { ok: true, wallet: updatedWallet, txn });
+      return true;
+    }
+
+    if (cleanPath === '/api/wallet/pay' && method === 'POST') {
+      if (!caller.authenticated || caller.kind === 'api_token') {
+        sendJson(res, 401, { error: 'Sign in to pay with your Saptien Wallet.' });
+        return true;
+      }
+
+      const body = await readJsonBody(req);
+      const orderId = String(body.orderId || '').trim();
+      const slotId = String(body.slotId || '').trim();
+      const hasItemsArray = Array.isArray(body.items) && body.items.length > 0;
+      let amount = Math.round(Number(body.amount || 0));
+
+      if (!ORDER_ID_PATTERN.test(orderId)) {
+        sendJson(res, 400, { error: 'orderId is missing or malformed.' });
+        return true;
+      }
+
+      // Idempotent retry protection for same orderId
+      const priorTxn = Array.from(durableServerStore.walletTxns.values()).find(
+        (t) => t.uid === caller.uid && t.orderId === orderId && t.reason === 'order_payment' && t.type === 'debit'
+      );
+      if (priorTxn) {
+        const wallet = durableServerStore.getOrCreateWallet(caller.uid);
+        sendJson(res, 200, {
+          ok: true,
+          idempotent: true,
+          paymentId: priorTxn.id,
+          txnId: priorTxn.id,
+          amount: priorTxn.amount,
+          newBalance: wallet.balance,
+          txn: priorTxn,
+          receiptSignature: signGatewayPayload(`wallet:${priorTxn.id}:${caller.uid}:${orderId}:${priorTxn.amount}:DEBIT`),
+        });
+        return true;
+      }
+
+      const quoteToken = typeof body.quoteToken === 'string' ? body.quoteToken.trim() : '';
+      if (quoteToken) {
+        const normalizedLines = hasItemsArray
+          ? (body.items as Array<Record<string, unknown>>).map((i) => ({
+              itemId: String(i?.itemId || i?.id || '').trim(),
+              quantity: Math.floor(Number(i?.quantity || 0)),
+            }))
+          : undefined;
+        const quoteCheck = verifyQuoteToken(quoteToken, {
+          uid: caller.uid,
+          ...(slotId ? { slotId } : {}),
+          ...(normalizedLines ? { items: normalizedLines } : {}),
+          expectedAmount: amount > 0 ? amount : undefined,
+        });
+        if (!quoteCheck.ok) {
+          sendJson(res, quoteCheck.status, { error: quoteCheck.error });
+          return true;
+        }
+        amount = quoteCheck.payload.totalAmount;
+      }
+
+      const liveSettings = await resolveServerCanteenSettings(caller, options);
+      if (hasItemsArray && liveSettings) {
+        const quote = await computeServerOrderQuote({
+          rawItems: body.items as unknown[],
+          slotId,
+          caller,
+          settings: liveSettings,
+          options,
+        });
+        amount = quote.totalAmount;
+      }
+
+      if (!Number.isFinite(amount) || amount < 1 || amount > 50000) {
+        sendJson(res, 400, { error: 'amount must be between ₹1 and ₹50,000.' });
+        return true;
+      }
+
+      const wallet = await resolveAuthoritativeWalletBalance(caller.uid, caller, options);
+      const check = evaluateWalletPayment(wallet.balance, amount);
+      if (!check.canPay) {
+        sendJson(res, 409, {
+          error: check.message,
+          balance: check.safeBalance,
+          required: check.safeTotal,
+          shortfall: check.shortfall,
+        });
+        return true;
+      }
+
+      const nowMs = Date.now();
+      const txnId = `wal_pay_${orderId.replace(/[^A-Za-z0-9_-]/g, '').slice(-20)}_${randomBytes(3).toString('hex')}`;
+      const txn = createWalletTxn({
+        id: txnId,
+        uid: caller.uid,
+        type: 'debit',
+        amount: check.safeTotal,
+        reason: 'order_payment',
+        orderId,
+        tokenNumber: typeof body.tokenNumber === 'number' ? Math.floor(body.tokenNumber) : undefined,
+        createdBy: caller.uid,
+        note: 'Order payment',
+        createdAtMs: nowMs,
+      });
+
+      const updatedWallet: WalletAccount = {
+        uid: caller.uid,
+        balance: wallet.balance - check.safeTotal,
+        currency: 'INR',
+        updatedAtMs: nowMs,
+        lastTxnId: txn.id,
+      };
+      durableServerStore.wallets.set(caller.uid, updatedWallet);
+      durableServerStore.walletTxns.set(txn.id, txn);
+      durableServerStore.paymentOrderOwners.set(orderId, caller.uid);
+      durableServerStore.paymentLedger.set(orderId, {
+        paymentRefId: txn.id,
+        orderId,
+        tokenNumber: typeof body.tokenNumber === 'number' ? Math.floor(body.tokenNumber) : 0,
+        customerEmail: caller.email || 'guest@saptien.app',
+        paymentMode: 'wallet',
+        capturedAmount: check.safeTotal,
+        paymentStatus: 'SUCCESS',
+        refundedAmount: 0,
+        capturedAt: new Date(nowMs).toISOString(),
+        notes: 'Saptien Wallet payment',
+      });
+      await durableServerStore.persist();
+
+      sendJson(res, 200, {
+        ok: true,
+        paymentId: txn.id,
+        txnId: txn.id,
+        amount: check.safeTotal,
+        newBalance: updatedWallet.balance,
+        wallet: updatedWallet,
+        txn,
+        receiptSignature: signGatewayPayload(`wallet:${txn.id}:${caller.uid}:${orderId}:${check.safeTotal}:DEBIT`),
+      });
+      return true;
+    }
+
+    if (cleanPath === '/api/wallet/refund' && method === 'POST') {
+      if (!isTrustedRefundRequest(req, caller)) {
+        sendJson(res, caller.kind === 'api_token' ? 403 : 401, {
+          error:
+            caller.kind === 'api_token'
+              ? 'Forbidden: API token cannot issue wallet refunds.'
+              : 'Sign in as Kitchen or Admin to issue a wallet refund.',
+        });
+        return true;
+      }
+
+      const body = await readJsonBody(req);
+      const orderId = String(body.orderId || '').trim();
+      const reason = String(body.reason || 'Refunded to Saptien Wallet').trim().slice(0, 200);
+      const allowOwnerCancelRefund = body.ownerAutoRefund === true;
+
+      if (!ORDER_ID_PATTERN.test(orderId)) {
+        sendJson(res, 400, { error: 'orderId is missing or malformed.' });
+        return true;
+      }
+
+      const isStaff = caller.role === 'admin' || caller.role === 'kitchen';
+      if (!isStaff && !allowOwnerCancelRefund) {
+        sendJson(res, 403, { error: 'Forbidden: only Kitchen or Admin staff can refund orders to Saptien Wallet.' });
+        return true;
+      }
+
+      // Idempotency guard: never double-credit the same order!
+      const existingRefund = durableServerStore.walletRefundByOrderId.get(orderId);
+      if (existingRefund) {
+        const wallet = durableServerStore.getOrCreateWallet(existingRefund.uid);
+        sendJson(res, 200, {
+          ok: true,
+          alreadyRefunded: true,
+          refundStatus: 'processed',
+          refundId: existingRefund.refundId,
+          txnId: existingRefund.txnId,
+          refundAmount: existingRefund.amount,
+          reason,
+          newBalance: wallet.balance,
+          processedAt: existingRefund.processedAtIso,
+        });
+        return true;
+      }
+
+      const remoteOrder = await fetchFirestoreDocAsCaller(
+        `orders/${orderId}`,
+        caller.rawIdToken || null,
+        options
+      );
+      const ledgerEntry = durableServerStore.paymentLedger.get(orderId);
+      const matchingGatewaySess = Array.from(durableServerStore.saptienPaySessions.values()).find(
+        (s) => s.orderId === orderId
+      );
+      const ownerFromStore =
+        durableServerStore.paymentOrderOwners.get(orderId) ||
+        (matchingGatewaySess
+          ? durableServerStore.saptienPaySessionOwners.get(matchingGatewaySess.sessionId)
+          : null);
+
+      const targetUid = String(
+        (remoteOrder?.userId as string | undefined) ||
+          ownerFromStore ||
+          (isStaff ? body.targetUid || '' : '')
+      ).trim();
+
+      if (!WALLET_UID_PATTERN.test(targetUid)) {
+        sendJson(res, 400, { error: 'Could not determine customer wallet for this order.' });
+        return true;
+      }
+
+      if (!isStaff && targetUid !== caller.uid) {
+        sendJson(res, 403, { error: 'Forbidden: you can only cancel your own order.' });
+        return true;
+      }
+
+      const orderStatus = String(remoteOrder?.status || body.orderStatus || 'placed');
+      const orderRefundStatus = String(remoteOrder?.refundStatus || 'none');
+      const authoritativeTotal = Math.round(
+        Number(
+          remoteOrder?.totalAmount ??
+            ledgerEntry?.capturedAmount ??
+            matchingGatewaySess?.amount ??
+            body.refundAmount ??
+            0
+        )
+      );
+
+      if (
+        !isOrderRefundableToWallet({
+          status: orderStatus as CanteenOrder['status'],
+          refundStatus: orderRefundStatus as CanteenOrder['refundStatus'],
+          totalAmount: authoritativeTotal,
+        })
+      ) {
+        sendJson(res, 409, {
+          refundStatus: 'failed',
+          error:
+            orderRefundStatus === 'processed'
+              ? 'This order has already been refunded to the wallet.'
+              : `Orders in "${orderStatus}" status cannot be refunded.`,
+        });
+        return true;
+      }
+
+      if (remoteOrder) {
+        const decision = validateRefundRequest({
+          order: {
+            totalAmount: authoritativeTotal,
+            paymentId: String(remoteOrder.paymentId || body.paymentId || ''),
+            createdAtMs: Number(remoteOrder.createdAtMs || Date.now()),
+            status: orderStatus,
+            refundStatus: orderRefundStatus,
+          },
+          requestedAmount: body.refundAmount !== undefined ? Number(body.refundAmount) : authoritativeTotal,
+          nowMs: Date.now(),
+        });
+        if (!decision.allowed) {
+          sendJson(res, 409, { refundStatus: 'failed', error: decision.reason });
+          return true;
+        }
+      }
+
+      if (!Number.isFinite(authoritativeTotal) || authoritativeTotal < 1 || authoritativeTotal > 50000) {
+        sendJson(res, 400, { refundStatus: 'failed', error: 'Invalid refund amount.' });
+        return true;
+      }
+
+      // Deterministic txnId guarantees idempotency both in server store & Firestore!
+      const safeOrderSlug = orderId.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
+      const refundId = `wal_ref_${safeOrderSlug}`;
+      const nowMs = Date.now();
+      const processedAtIso = new Date(nowMs).toISOString();
+      const tokenNumber = Number(remoteOrder?.tokenNumber ?? body.tokenNumber ?? 0) || undefined;
+
+      const origPaymentId = String(remoteOrder?.paymentId || body.paymentId || '');
+      const origPaymentMode = String(remoteOrder?.paymentMode || body.paymentMode || '');
+      const isLiveDirectUpiRefund =
+        origPaymentMode === 'saptienpay' && origPaymentId.startsWith('sp_pay_live_');
+      const ledgerNote = isLiveDirectUpiRefund
+        ? `${reason} (credited to Saptien Wallet — direct UPI has no automated PSP reversal)`
+        : reason;
+
+      const currentWallet = await resolveAuthoritativeWalletBalance(targetUid, caller, options);
+      const txn = createWalletTxn({
+        id: refundId,
+        uid: targetUid,
+        type: 'credit',
+        amount: authoritativeTotal,
+        reason: 'refund',
+        orderId,
+        tokenNumber,
+        createdBy: isStaff ? caller.uid || caller.role : 'system',
+        note: ledgerNote,
+        createdAtMs: nowMs,
+      });
+
+      const updatedWallet: WalletAccount = {
+        uid: targetUid,
+        balance: Math.min(50000, currentWallet.balance + authoritativeTotal),
+        currency: 'INR',
+        updatedAtMs: nowMs,
+        lastTxnId: txn.id,
+      };
+      durableServerStore.wallets.set(targetUid, updatedWallet);
+      durableServerStore.walletTxns.set(txn.id, txn);
+      durableServerStore.walletRefundByOrderId.set(orderId, {
+        refundId,
+        txnId: txn.id,
+        amount: authoritativeTotal,
+        processedAtIso,
+        uid: targetUid,
+      });
+
+      for (const sess of durableServerStore.saptienPaySessions.values()) {
+        if (sess.orderId === orderId && canTransitionSaptienPayStatus(sess.status, 'REFUNDED')) {
+          rememberGatewaySession({
+            ...sess,
+            status: 'REFUNDED',
+            failureReason: `Refunded to Saptien Wallet: ${reason}`,
+            updatedAtIso: processedAtIso,
+          });
+        }
+      }
+
+      const existingLedger = durableServerStore.paymentLedger.get(orderId);
+      if (existingLedger) {
+        existingLedger.paymentStatus = 'REFUNDED';
+        existingLedger.refundedAmount = authoritativeTotal;
+        durableServerStore.paymentLedger.set(orderId, existingLedger);
+      } else {
+        durableServerStore.paymentLedger.set(orderId, {
+          paymentRefId: String(body.paymentId || refundId),
+          orderId,
+          tokenNumber: tokenNumber || 0,
+          customerEmail: String(remoteOrder?.userEmail || body.customerEmail || 'guest@saptien.app').slice(0, 160),
+          paymentMode: (String(remoteOrder?.paymentMode || body.paymentMode || 'saptienpay') as 'saptienpay' | 'wallet' | 'test'),
+          capturedAmount: authoritativeTotal,
+          paymentStatus: 'REFUNDED',
+          refundedAmount: authoritativeTotal,
+          capturedAt: processedAtIso,
+          notes: `Refunded to Saptien Wallet: ${reason}`,
+        });
+      }
+
+      await durableServerStore.persist();
+
+      sendJson(res, 200, {
+        ok: true,
+        alreadyRefunded: false,
+        refundStatus: 'processed',
+        refundTarget: 'saptien_wallet',
+        externalUpiReversalPerformed: false,
+        refundId,
+        txnId: txn.id,
+        refundAmount: authoritativeTotal,
+        targetUid,
+        reason: ledgerNote,
+        newBalance: updatedWallet.balance,
+        wallet: updatedWallet,
+        txn,
+        processedAt: processedAtIso,
+      });
       return true;
     }
 
@@ -1474,18 +2135,44 @@ export async function handleCanteenApiRequest(
         effectiveTestMode = false;
       }
 
-      // Require sign-in & campus email when canteen is in Live mode
+      // Require sign-in when canteen is in Live mode
       if (!effectiveTestMode && !caller.authenticated) {
         sendJson(res, 401, {
-          error: 'Sign in with your campus account to initiate a Live UPI payment session.',
+          error: 'Sign in to initiate a Live UPI payment session.',
         });
         return true;
       }
       if (!effectiveTestMode && caller.email && !isAllowedCampusEmail(caller.email)) {
         sendJson(res, 403, {
-          error: 'Only approved campus email accounts may initiate Live payment sessions.',
+          error: 'Your email domain is not permitted to initiate Live payment sessions.',
         });
         return true;
+      }
+
+      // Verify quoteToken whenever provided so checkout sessions remain bound to the server quote
+      const quoteToken = typeof body.quoteToken === 'string' ? body.quoteToken.trim() : '';
+      if (quoteToken) {
+        if (!caller.authenticated) {
+          sendJson(res, 401, { error: 'Sign in required to use a signed quoteToken.' });
+          return true;
+        }
+        const normalizedLines = hasItemsArray
+          ? (body.items as Array<Record<string, unknown>>).map((i) => ({
+              itemId: String(i?.itemId || i?.id || '').trim(),
+              quantity: Math.floor(Number(i?.quantity || 0)),
+            }))
+          : undefined;
+        const quoteCheck = verifyQuoteToken(quoteToken, {
+          uid: caller.uid,
+          ...(slotId ? { slotId } : {}),
+          ...(normalizedLines ? { items: normalizedLines } : {}),
+          expectedAmount: amount > 0 ? amount : undefined,
+        });
+        if (!quoteCheck.ok) {
+          sendJson(res, quoteCheck.status, { error: quoteCheck.error });
+          return true;
+        }
+        amount = quoteCheck.payload.totalAmount;
       }
 
       // If cart items are supplied and settings are available, recompute authoritative amount on the server
@@ -1769,7 +2456,7 @@ export async function handleCanteenApiRequest(
       }
 
       if (isLiveMode && validatedUtr) {
-        durableServerStore.liveUpiUtrToOrderId.set(validatedUtr, session.orderId);
+        durableServerStore.recordLiveUpiUtr(validatedUtr, session.orderId);
       }
 
       // Distinct unforgeable prefixes: sp_pay_live_* vs sp_pay_test_*
@@ -1791,11 +2478,12 @@ export async function handleCanteenApiRequest(
       };
       rememberGatewaySession(paidSession);
 
-      durableServerStore.cashfreeLedger.set(session.orderId, {
-        cfPaymentId: paymentId,
+      durableServerStore.paymentLedger.set(session.orderId, {
+        paymentRefId: paymentId,
         orderId: session.orderId,
         tokenNumber: 0,
         customerEmail: session.customerEmail,
+        paymentMode: isLiveMode ? 'saptienpay' : 'test',
         capturedAmount: session.amount,
         paymentStatus: 'SUCCESS',
         refundedAmount: 0,
@@ -1803,7 +2491,7 @@ export async function handleCanteenApiRequest(
         notes: `SaptienPay (${instrumentLabel})`,
       });
       if (caller.authenticated) {
-        durableServerStore.cashfreeOrderOwners.set(session.orderId, caller.uid);
+        durableServerStore.paymentOrderOwners.set(session.orderId, caller.uid);
       }
       await durableServerStore.persist();
 
@@ -1917,7 +2605,7 @@ export async function handleCanteenApiRequest(
     }
 
     // -------------------------------------------------------------------------
-    // ORDER DISCOUNT, CASHFREE, REFUND & RECONCILIATION ROUTES
+    // ORDER DISCOUNT & RECONCILIATION ROUTES (SaptienPay + Saptien Wallet)
     // -------------------------------------------------------------------------
     if (cleanPath === '/api/calculate-discount' && method === 'POST') {
       const body = await readJsonBody(req);
@@ -1946,376 +2634,9 @@ export async function handleCanteenApiRequest(
       return true;
     }
 
-    if (cleanPath === '/api/cashfree/create-order' && method === 'POST') {
-      if (!caller.authenticated || caller.kind === 'api_token') {
-        sendJson(res, 401, { error: 'Sign in before starting a payment order.' });
-        return true;
-      }
-      const body = await readJsonBody(req);
-      const orderId = String(body.orderId || '');
-      const slotId = String(body.slotId || '').trim();
-      let amount = Number(body.amount || 0);
-      const customerEmail = String(caller.email || body.customerEmail || '');
-      const customerName = String(body.customerName || 'Saptien Student');
-      const customerPhone =
-        String(body.customerPhone || '9999999999')
-          .replace(/[^0-9]/g, '')
-          .slice(-10) || '9999999999';
-      const returnUrl = String(body.returnUrl || '');
-
-      if (!ORDER_ID_PATTERN.test(orderId)) {
-        sendJson(res, 400, { error: 'orderId is missing or malformed' });
-        return true;
-      }
-
-      if (Array.isArray(body.items) && body.items.length > 0) {
-        const liveSettings = await resolveServerCanteenSettings(caller, options);
-        if (liveSettings) {
-          const quote = await computeServerOrderQuote({
-            rawItems: body.items as unknown[],
-            slotId,
-            caller,
-            settings: liveSettings,
-            options,
-          });
-          amount = quote.totalAmount;
-        }
-      }
-
-      if (!Number.isFinite(amount) || amount <= 0 || amount > 125000) {
-        sendJson(res, 400, { error: 'amount must be between ₹1 and ₹1,25,000' });
-        return true;
-      }
-
-      if (returnUrl) {
-        try {
-          const parsedReturn = new URL(returnUrl);
-          if (parsedReturn.protocol !== 'https:' && parsedReturn.protocol !== 'http:') {
-            sendJson(res, 400, { error: 'Invalid returnUrl protocol.' });
-            return true;
-          }
-          const allowedOrigins = getAllowedOrigins(req);
-          if (!allowedOrigins.includes(parsedReturn.origin)) {
-            sendJson(res, 400, { error: 'returnUrl origin must match this application.' });
-            return true;
-          }
-        } catch {
-          sendJson(res, 400, { error: 'Malformed returnUrl.' });
-          return true;
-        }
-      }
-
-      durableServerStore.cashfreeOrderOwners.set(orderId, caller.uid);
-      await durableServerStore.persist();
-
-      const cfg = readCashfreeConfig();
-      if (!cfg.enabled) {
-        sendJson(res, 200, {
-          gatewayMode: 'sandbox_test_ledger',
-          orderId,
-          paymentSessionId: null,
-          orderAmount: amount,
-          message: 'Cashfree keys not configured — simulated payment.',
-        });
-        return true;
-      }
-
-      const res2 = await fetch(`${cfg.baseUrl}/pg/orders`, {
-        method: 'POST',
-        headers: cashfreeHeaders(cfg),
-        body: JSON.stringify({
-          order_id: orderId,
-          order_amount: amount,
-          order_currency: 'INR',
-          customer_details: {
-            customer_id: `cust_${orderId.slice(-12)}`,
-            customer_email: customerEmail || 'student@snpsu.edu.in',
-            customer_phone: customerPhone,
-            customer_name: customerName.slice(0, 100),
-          },
-          order_meta: returnUrl ? { return_url: returnUrl } : undefined,
-          order_note: 'Saptien campus canteen pre-order',
-        }),
-      });
-      const data = await res2.json().catch(() => ({}));
-      if (!res2.ok || !data.payment_session_id) {
-        console.error('Cashfree create-order failed:', res2.status);
-        sendJson(res, 502, {
-          error: `Cashfree could not create the order (HTTP ${res2.status}). Verify gateway configuration.`,
-        });
-        return true;
-      }
-      sendJson(res, 200, {
-        gatewayMode: 'cashfree_api',
-        orderId,
-        paymentSessionId: data.payment_session_id,
-        orderAmount: amount,
-        environment:
-          (process.env.CASHFREE_ENV || 'SANDBOX').toUpperCase() === 'PRODUCTION'
-            ? 'production'
-            : 'sandbox',
-      });
-      return true;
-    }
-
-    if (cleanPath === '/api/cashfree/order-status' && method === 'POST') {
-      if (!caller.authenticated || caller.kind === 'api_token') {
-        sendJson(res, 401, { error: 'Sign in to check payment status.' });
-        return true;
-      }
-      const body = await readJsonBody(req);
-      const orderId = String(body.orderId || '');
-      if (!ORDER_ID_PATTERN.test(orderId)) {
-        sendJson(res, 400, { error: 'orderId is missing or malformed' });
-        return true;
-      }
-      const ownerUid = durableServerStore.cashfreeOrderOwners.get(orderId);
-      if (
-        ownerUid &&
-        ownerUid !== caller.uid &&
-        caller.role !== 'admin' &&
-        caller.role !== 'kitchen'
-      ) {
-        sendJson(res, 403, { error: 'Forbidden: you do not own this payment order.' });
-        return true;
-      }
-
-      try {
-        sendJson(res, 200, await fetchCashfreeOrderStatus(orderId));
-      } catch {
-        sendJson(res, 502, {
-          error: 'Could not verify the payment with Cashfree right now.',
-        });
-      }
-      return true;
-    }
-
-    if (cleanPath === '/api/cashfree/record-payment' && method === 'POST') {
+    if (cleanPath === '/api/reconcile' && method === 'POST') {
       if (!caller.authenticated) {
-        sendJson(res, 401, { error: 'Authentication required to record ledger captures.' });
-        return true;
-      }
-      if (caller.kind === 'api_token' || (caller.role !== 'admin' && caller.role !== 'kitchen')) {
-        sendJson(res, 403, { error: 'Forbidden: only staff can manually record captures.' });
-        return true;
-      }
-
-      const body = await readJsonBody(req);
-      const orderId = String(body.orderId || '');
-      const cfPaymentId = String(body.paymentId || `cf_pay_${Date.now()}`).slice(0, 128);
-      const tokenNumber = Number(body.tokenNumber || 101);
-      const customerEmail = String(body.customerEmail || 'student@snpsu.edu.in').slice(0, 160);
-      const capturedAmount = Number(body.capturedAmount || 0);
-
-      if (!ORDER_ID_PATTERN.test(orderId)) {
-        sendJson(res, 400, { error: 'orderId is missing or malformed' });
-        return true;
-      }
-      if (!Number.isFinite(capturedAmount) || capturedAmount < 0 || capturedAmount > 125000) {
-        sendJson(res, 400, { error: 'capturedAmount must be between 0 and 125000' });
-        return true;
-      }
-
-      durableServerStore.cashfreeLedger.set(orderId, {
-        cfPaymentId,
-        orderId,
-        tokenNumber,
-        customerEmail,
-        capturedAmount,
-        paymentStatus: 'SUCCESS',
-        refundedAmount: 0,
-        capturedAt: new Date().toISOString(),
-      });
-      await durableServerStore.persist();
-
-      sendJson(res, 200, {
-        recorded: true,
-        cfPaymentId,
-      });
-      return true;
-    }
-
-    if (cleanPath === '/api/cashfree/refund' && method === 'POST') {
-      if (!isTrustedRefundRequest(req, caller)) {
-        sendJson(res, caller.kind === 'api_token' ? 403 : 401, {
-          error:
-            caller.kind === 'api_token'
-              ? 'Forbidden: API token is not permitted to issue refunds.'
-              : 'Authentication required to initiate a refund.',
-        });
-        return true;
-      }
-      const body = await readJsonBody(req);
-      const orderId = String(body.orderId || '');
-      const paymentId = String(body.paymentId || '');
-      const paymentMode = String(body.paymentMode || '');
-      const requestedAmount = Number(body.refundAmount || 0);
-      const reason = String(body.reason || 'Order cancelled / rejected').slice(0, 200);
-
-      if (!ORDER_ID_PATTERN.test(orderId)) {
-        sendJson(res, 400, { error: 'orderId is missing or malformed' });
-        return true;
-      }
-      if (!Number.isFinite(requestedAmount) || requestedAmount <= 0 || requestedAmount > 125000) {
-        sendJson(res, 400, { error: 'refundAmount must be between 1 and 125000' });
-        return true;
-      }
-
-      const matchingGatewaySess = Array.from(durableServerStore.saptienPaySessions.values()).find(
-        (s) => s.orderId === orderId
-      );
-      const ownerUid =
-        durableServerStore.cashfreeOrderOwners.get(orderId) ||
-        (matchingGatewaySess
-          ? durableServerStore.saptienPaySessionOwners.get(matchingGatewaySess.sessionId)
-          : null);
-
-      const isStaff = caller.role === 'admin' || caller.role === 'kitchen';
-      const isOwner = Boolean(ownerUid && caller.uid === ownerUid);
-      if (!isStaff && !isOwner) {
-        sendJson(res, 403, { error: 'Forbidden: only staff or the order owner may initiate a refund.' });
-        return true;
-      }
-
-      const ledgerEntry = durableServerStore.cashfreeLedger.get(orderId);
-      let refundAmount = Math.round(requestedAmount);
-      if (ledgerEntry) {
-        const decision = validateRefundRequest({
-          order: {
-            totalAmount: ledgerEntry.capturedAmount,
-            paymentId: ledgerEntry.cfPaymentId || paymentId,
-            createdAtMs: Date.parse(ledgerEntry.capturedAt) || Date.now(),
-            status: 'placed',
-            refundStatus: ledgerEntry.paymentStatus === 'REFUNDED' ? 'processed' : 'none',
-          },
-          requestedAmount,
-          nowMs: Date.now(),
-        });
-        if (!decision.allowed) {
-          sendJson(res, 409, { refundStatus: 'failed', error: decision.reason });
-          return true;
-        }
-        refundAmount = decision.amount;
-      }
-
-      const cfg = readCashfreeConfig();
-      const hasLiveCredentials = cfg.enabled;
-      const isSaptienPayOrder =
-        paymentMode === 'saptienpay' || paymentId.startsWith('sp_pay_');
-      const isTestModeOrder =
-        isSaptienPayOrder ||
-        paymentMode === 'test' ||
-        paymentId.startsWith('test_') ||
-        paymentId.startsWith('local_') ||
-        (paymentMode !== 'cashfree' && paymentId.startsWith('cf_pay_'));
-
-      const refundId = isSaptienPayOrder
-        ? `sp_rfnd_${orderId.slice(-6)}_${Date.now().toString().slice(-5)}`
-        : `cf_rfnd_${orderId.slice(-6)}_${Date.now().toString().slice(-5)}`;
-      let usedLiveGateway = false;
-
-      if (hasLiveCredentials && !isTestModeOrder) {
-        let gatewayPaymentId = /^\d+$/.test(paymentId) ? paymentId : '';
-        if (!gatewayPaymentId) {
-          try {
-            const paymentsRes = await fetch(
-              `${cfg.baseUrl}/pg/orders/${encodeURIComponent(orderId)}/payments`,
-              { headers: cashfreeHeaders(cfg) }
-            );
-            if (paymentsRes.ok) {
-              gatewayPaymentId = extractCashfreePaymentId(await paymentsRes.json(), ledgerEntry) || '';
-            }
-          } catch {
-            gatewayPaymentId = '';
-          }
-        }
-
-        if (gatewayPaymentId) {
-          usedLiveGateway = true;
-          let cfRes: Response;
-          try {
-            cfRes = await fetch(
-              `${cfg.baseUrl}/pg/payments/${encodeURIComponent(gatewayPaymentId)}/refunds`,
-              {
-                method: 'POST',
-                headers: cashfreeHeaders(cfg),
-                body: JSON.stringify({
-                  refund_amount: refundAmount,
-                  refund_id: refundId,
-                  refund_note: reason.slice(0, 100),
-                }),
-              }
-            );
-          } catch (err) {
-            console.error('Cashfree refund request failed:', err);
-            sendJson(res, 502, {
-              refundStatus: 'failed',
-              refundId,
-              error: 'Cashfree gateway is unreachable — the refund was NOT issued. Please retry.',
-            });
-            return true;
-          }
-          if (!cfRes.ok) {
-            console.error(`Cashfree refund rejected (HTTP ${cfRes.status})`);
-            sendJson(res, 502, {
-              refundStatus: 'failed',
-              refundId,
-              error: `Cashfree rejected the refund (HTTP ${cfRes.status}) — the refund was NOT issued.`,
-            });
-            return true;
-          }
-        }
-      }
-
-      for (const sess of durableServerStore.saptienPaySessions.values()) {
-        if (sess.orderId === orderId && canTransitionSaptienPayStatus(sess.status, 'REFUNDED')) {
-          rememberGatewaySession({
-            ...sess,
-            status: 'REFUNDED',
-            failureReason: `Refunded: ${reason}`,
-            updatedAtIso: new Date().toISOString(),
-          });
-        }
-      }
-
-      const existing = durableServerStore.cashfreeLedger.get(orderId);
-      if (existing) {
-        existing.paymentStatus = 'REFUNDED';
-        existing.refundedAmount = refundAmount;
-        durableServerStore.cashfreeLedger.set(orderId, existing);
-      } else {
-        durableServerStore.cashfreeLedger.set(orderId, {
-          cfPaymentId: paymentId || `cf_pay_${orderId.slice(-6)}`,
-          orderId,
-          tokenNumber: Number(body.tokenNumber || 100),
-          customerEmail: String(body.customerEmail || 'student@snpsu.edu.in').slice(0, 160),
-          capturedAmount: refundAmount,
-          paymentStatus: 'REFUNDED',
-          refundedAmount: refundAmount,
-          capturedAt: new Date().toISOString(),
-          notes: `Refunded: ${reason}`,
-        });
-      }
-      await durableServerStore.persist();
-
-      sendJson(res, 200, {
-        refundStatus: 'processed',
-        refundId,
-        refundAmount,
-        reason,
-        gatewayMode: usedLiveGateway
-          ? 'cashfree_api'
-          : isSaptienPayOrder
-            ? 'saptienpay'
-            : 'sandbox_test_ledger',
-        processedAt: new Date().toISOString(),
-      });
-      return true;
-    }
-
-    if (cleanPath === '/api/cashfree/reconcile' && method === 'POST') {
-      if (!caller.authenticated) {
-        sendJson(res, 401, { error: 'Sign in as Admin to run financial reconciliation.' });
+        sendJson(res, 401, { error: 'Sign in as Admin to run payment reconciliation.' });
         return true;
       }
       const allowedReconcile =
@@ -2327,6 +2648,8 @@ export async function handleCanteenApiRequest(
       }
 
       const body = await readJsonBody(req);
+      // Note: On Starter Tier projects without firebase-admin, dbOrders is supplied by
+      // the authenticated Admin client. Never run synthetic mismatch hooks in production.
       const rawOrders = Array.isArray(body.dbOrders) ? body.dbOrders : [];
       if (rawOrders.length > 500) {
         sendJson(res, 400, { error: 'Reconciliation supports up to 500 orders per batch.' });
@@ -2334,22 +2657,29 @@ export async function handleCanteenApiRequest(
       }
       const dbOrders = rawOrders as CanteenOrder[];
       const includeSimulatedDiscrepancies = body.includeSimulatedDiscrepancies === true;
+      if (includeSimulatedDiscrepancies && isProductionEnv()) {
+        sendJson(res, 403, {
+          error: 'Simulated reconciliation discrepancies are disabled in production.',
+        });
+        return true;
+      }
 
-      const cfList: CashfreePaymentRecord[] = [];
+      const ledgerList: PaymentLedgerRecord[] = [];
 
       dbOrders.forEach((order, index) => {
-        const ledgerEntry = durableServerStore.cashfreeLedger.get(order.id);
+        const ledgerEntry = durableServerStore.paymentLedger.get(order.id);
         if (ledgerEntry) {
-          cfList.push(ledgerEntry);
+          ledgerList.push(ledgerEntry);
           return;
         }
 
-        if (order.id.includes('mismatch')) {
-          cfList.push({
-            cfPaymentId: order.paymentId || `cf_pay_${order.tokenNumber}`,
+        if (!isProductionEnv() && order.id.includes('mismatch')) {
+          ledgerList.push({
+            paymentRefId: order.paymentId || `sp_pay_${order.tokenNumber}`,
             orderId: order.id,
             tokenNumber: order.tokenNumber,
             customerEmail: order.userEmail,
+            paymentMode: order.paymentMode || 'saptienpay',
             capturedAmount: order.totalAmount + 5,
             paymentStatus: 'SUCCESS',
             refundedAmount: 0,
@@ -2358,15 +2688,16 @@ export async function handleCanteenApiRequest(
           return;
         }
 
-        if (order.id.includes('missing_cf')) {
+        if (!isProductionEnv() && order.id.includes('missing_ledger')) {
           return;
         }
 
-        cfList.push({
-          cfPaymentId: order.paymentId || `cf_pay_${order.tokenNumber}_${index}`,
+        ledgerList.push({
+          paymentRefId: order.paymentId || `sp_pay_${order.tokenNumber}_${index}`,
           orderId: order.id,
           tokenNumber: order.tokenNumber,
           customerEmail: order.userEmail,
+          paymentMode: order.paymentMode || 'saptienpay',
           capturedAmount: order.totalAmount,
           paymentStatus: order.refundStatus === 'processed' ? 'REFUNDED' : 'SUCCESS',
           refundedAmount: order.refundStatus === 'processed' ? order.totalAmount : 0,
@@ -2374,21 +2705,22 @@ export async function handleCanteenApiRequest(
         });
       });
 
-      if (includeSimulatedDiscrepancies) {
-        cfList.push({
-          cfPaymentId: 'cf_pay_994182_orphan',
-          orderId: 'cf_orphan_webhook_994',
+      if (includeSimulatedDiscrepancies && !isProductionEnv()) {
+        ledgerList.push({
+          paymentRefId: 'sp_pay_994182_orphan',
+          orderId: 'sp_orphan_994',
           tokenNumber: 994,
           customerEmail: 'karthik.v@snpsu.edu.in',
+          paymentMode: 'saptienpay',
           capturedAmount: 75,
           paymentStatus: 'SUCCESS',
           refundedAmount: 0,
           capturedAt: new Date().toISOString(),
-          notes: 'UPI capture webhook timeout — captured in Cashfree, order doc missing in DB',
+          notes: 'Payment captured in SaptienPay with no matching order doc in DB',
         });
       }
 
-      const rows = reconcileOrdersWithCashfree(dbOrders, cfList);
+      const rows = reconcileOrdersWithGateway(dbOrders, ledgerList);
       const matchedCount = rows.filter((r) => r.reconciliationStatus === 'MATCHED').length;
       const mismatchCount = rows.length - matchedCount;
 
@@ -2401,7 +2733,7 @@ export async function handleCanteenApiRequest(
           dbTotalRevenue: dbOrders
             .filter((o) => o.refundStatus !== 'processed')
             .reduce((s, o) => s + o.totalAmount, 0),
-          cfTotalCaptured: cfList
+          gatewayTotalCaptured: ledgerList
             .filter((c) => c.paymentStatus !== 'REFUNDED')
             .reduce((s, c) => s + c.capturedAmount, 0),
         },
@@ -2429,7 +2761,13 @@ export function canteenServerVitePlugin(): Plugin {
     name: 'canteen-server-api',
     configureServer(server) {
       server.middlewares.use(async (req, res, next) => {
-        const handled = await handleCanteenApiRequest(req, res);
+        let handled = false;
+        try {
+          handled = await handleCanteenApiRequest(req, res);
+        } catch (err) {
+          next(err);
+          return;
+        }
         if (handled) {
           return;
         }

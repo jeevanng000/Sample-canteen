@@ -42,11 +42,13 @@ service cloud.firestore {
         request.auth.token.email_verified == true;
     }
 
-    function isAllowedCampusEmail(email) {
+    // Any validly formatted email may register and order (students, lecturers, parents, visitors).
+    // Staff privileges remain strictly gated by verified owner/admin RBAC.
+    function isValidEmail(email) {
       return email is string &&
         email.size() >= 5 &&
         email.size() <= 160 &&
-        email.lower().matches('^[^@\\s]+@([a-z0-9-]+\\.)*(snpsu\\.edu\\.in|edu|ac\\.in)$');
+        email.lower().matches('^[^@\\s]+@[a-z0-9-]+(\\.[a-z0-9-]+)*\\.[a-z]{2,}$');
     }
 
     function userRole() {
@@ -99,7 +101,7 @@ service cloud.firestore {
         data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
         data.email is string && data.email.size() >= 5 && data.email.size() <= 160 &&
         data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120 &&
-        data.studentStaffId is string && data.studentStaffId.size() >= 1 && data.studentStaffId.size() <= 64 &&
+        data.studentStaffId is string && data.studentStaffId.size() <= 64 &&
         data.role in ['customer', 'kitchen', 'admin'];
     }
 
@@ -107,14 +109,14 @@ service cloud.firestore {
       return data.keys().hasAll(['name', 'price', 'category', 'photo', 'isVeg', 'description', 'prepTimeMinutes', 'available']) &&
         data.keys().hasOnly(['name', 'price', 'category', 'photo', 'isVeg', 'description', 'prepTimeMinutes', 'available', 'inventoryCount', 'dietaryBadge', 'createdAt', 'updatedAt']) &&
         (!('dietaryBadge' in data) || data.dietaryBadge in ['Vegan', 'High Protein', 'Spicy']) &&
-        (!('inventoryCount' in data) || (data.inventoryCount is number && data.inventoryCount >= 0 && data.inventoryCount <= 999)) &&
+        (!('inventoryCount' in data) || (data.inventoryCount is int && data.inventoryCount >= 0 && data.inventoryCount <= 999)) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
-        data.price is number && data.price >= 1 && data.price <= 5000 &&
+        data.price is int && data.price >= 1 && data.price <= 5000 &&
         data.category in ['Dosa & Idli', 'Rice & Meals', 'Snacks & Vada', 'Beverages'] &&
         data.photo is string && data.photo.size() <= 15000 &&
         data.isVeg is bool &&
         data.description is string && data.description.size() <= 400 &&
-        data.prepTimeMinutes is number && data.prepTimeMinutes >= 1 && data.prepTimeMinutes <= 120 &&
+        data.prepTimeMinutes is int && data.prepTimeMinutes >= 1 && data.prepTimeMinutes <= 120 &&
         data.available is bool;
     }
 
@@ -130,12 +132,12 @@ service cloud.firestore {
         data.isOpen is bool &&
         data.openTime is string && data.openTime.size() >= 4 && data.openTime.size() <= 10 &&
         data.closeTime is string && data.closeTime.size() >= 4 && data.closeTime.size() <= 10 &&
-        data.ordersPerSlot is number && data.ordersPerSlot >= 1 && data.ordersPerSlot <= 100 &&
-        data.noShowMinutes is number && data.noShowMinutes >= 1 && data.noShowMinutes <= 240 &&
-        data.quietSlotDiscount is number && data.quietSlotDiscount >= 0 && data.quietSlotDiscount <= 500 &&
+        data.ordersPerSlot is int && data.ordersPerSlot >= 1 && data.ordersPerSlot <= 100 &&
+        data.noShowMinutes is int && data.noShowMinutes >= 1 && data.noShowMinutes <= 240 &&
+        data.quietSlotDiscount is int && data.quietSlotDiscount >= 0 && data.quietSlotDiscount <= 500 &&
         data.testMode is bool &&
         (!('rateLimitWindowMinutes' in data) || data.rateLimitWindowMinutes in [30, 60]) &&
-        (!('maxOrdersPerWindow' in data) || (data.maxOrdersPerWindow is number && data.maxOrdersPerWindow >= 1 && data.maxOrdersPerWindow <= 500)) &&
+        (!('maxOrdersPerWindow' in data) || (data.maxOrdersPerWindow is int && data.maxOrdersPerWindow >= 1 && data.maxOrdersPerWindow <= 500)) &&
         (!('merchantName' in data) || (data.merchantName is string && data.merchantName.size() <= 120)) &&
         (!('merchantUpiId' in data) || (data.merchantUpiId is string && data.merchantUpiId.size() <= 100)) &&
         (!('merchantBranch' in data) || (data.merchantBranch is string && data.merchantBranch.size() <= 200)) &&
@@ -171,8 +173,8 @@ service cloud.firestore {
         data.slotId is string && data.slotId.size() >= 1 && data.slotId.size() <= 64 &&
         data.dateStr is string && data.dateStr.size() >= 8 && data.dateStr.size() <= 16 &&
         data.timeStr is string && data.timeStr.size() >= 4 && data.timeStr.size() <= 10 &&
-        data.bookedCount is number && data.bookedCount >= 0 &&
-        data.capacity is number && data.capacity >= 1 && data.capacity <= 100 &&
+        data.bookedCount is int && data.bookedCount >= 0 &&
+        data.capacity is int && data.capacity >= 1 && data.capacity <= 100 &&
         data.bookedCount <= data.capacity;
     }
 
@@ -180,17 +182,17 @@ service cloud.firestore {
       return data.keys().hasAll(['dateStr', 'lastToken']) &&
         data.keys().hasOnly(['dateStr', 'lastToken', 'updatedAt']) &&
         data.dateStr is string && data.dateStr.size() >= 8 && data.dateStr.size() <= 16 &&
-        data.lastToken is number && data.lastToken >= 100 && data.lastToken <= 99999;
+        data.lastToken is int && data.lastToken >= 100 && data.lastToken <= 99999;
     }
 
     function isValidOrderItem(item) {
       return item is map &&
         isValidId(item.itemId) &&
         item.name is string && item.name.size() <= 160 &&
-        item.price is number && item.price >= 1 && item.price <= 5000 &&
-        item.quantity is number && item.quantity >= 1 && item.quantity <= 9 &&
+        item.price is int && item.price >= 1 && item.price <= 5000 &&
+        item.quantity is int && item.quantity >= 1 && item.quantity <= 9 &&
         item.isVeg is bool &&
-        item.prepTimeMinutes is number && item.prepTimeMinutes >= 1 && item.prepTimeMinutes <= 120;
+        item.prepTimeMinutes is int && item.prepTimeMinutes >= 1 && item.prepTimeMinutes <= 120;
     }
 
     // Bind every order line item directly to the authoritative /menu/{itemId} document.
@@ -206,20 +208,22 @@ service cloud.firestore {
           item.quantity <= get(/databases/$(database)/documents/menu/$(item.itemId)).data.inventoryCount);
     }
 
-    // A paid order must carry a valid gateway payment id matching the canteen's live/test mode.
+    // A paid order must carry a valid payment id matching the canteen's live/test mode.
     // - paymentMode == 'test': ONLY allowed when settings/global.testMode == true AND ^test_.*
     // - paymentMode == 'saptienpay': requires ^sp_pay_live_.* in live mode (rejects sp_pay_test_.*!)
-    // - paymentMode == 'cashfree': rejects test_* and sp_pay_test_* ids
+    //   NOTE (Starter Tier limitation): Rules alone can only verify the paymentId prefix/length
+    //   and cannot prove server-side capture against direct Firestore client writes. On an upgraded
+    //   project with firebase-admin/Cloud Functions, move live order creation exclusively server-side.
+    // - paymentMode == 'wallet': requires ^wal_pay_.* paired atomically with a matching debit txn & order
     function isPaymentModeValid(data) {
       return (
         data.paymentMode == 'test' &&
         isCanteenInTestMode() &&
         data.paymentId.matches('^test_.*')
       ) || (
-        data.paymentMode == 'cashfree' &&
-        data.paymentId.size() >= 6 &&
-        !data.paymentId.matches('^test_.*') &&
-        !data.paymentId.matches('^sp_pay_test_.*')
+        data.paymentMode == 'wallet' &&
+        data.paymentId.size() >= 12 &&
+        data.paymentId.matches('^wal_pay_.*')
       ) || (
         data.paymentMode == 'saptienpay' &&
         data.paymentId.size() >= 12 &&
@@ -228,6 +232,31 @@ service cloud.firestore {
           (isCanteenInTestMode() && data.paymentId.matches('^sp_pay_test_.*'))
         )
       );
+    }
+
+    function isValidWallet(data) {
+      return data.keys().hasAll(['uid', 'balance', 'currency', 'updatedAtMs']) &&
+        data.keys().hasOnly(['uid', 'balance', 'currency', 'updatedAtMs', 'lastTxnId']) &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.balance is int && data.balance >= 0 && data.balance <= 50000 &&
+        data.currency == 'INR' &&
+        data.updatedAtMs is number &&
+        (!('lastTxnId' in data) || (data.lastTxnId is string && data.lastTxnId.size() >= 1 && data.lastTxnId.size() <= 128));
+    }
+
+    function isValidWalletTxn(data) {
+      return data.keys().hasAll(['id', 'uid', 'type', 'amount', 'reason', 'createdAtMs', 'createdBy', 'note']) &&
+        data.keys().hasOnly(['id', 'uid', 'type', 'amount', 'reason', 'orderId', 'tokenNumber', 'createdAtMs', 'createdBy', 'note']) &&
+        isValidId(data.id) &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.type in ['credit', 'debit'] &&
+        data.amount is int && data.amount >= 1 && data.amount <= 50000 &&
+        data.reason in ['topup', 'refund', 'order_payment', 'adjustment'] &&
+        data.createdAtMs is number &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        data.note is string && data.note.size() <= 240 &&
+        (!('orderId' in data) || (data.orderId is string && data.orderId.size() <= 128)) &&
+        (!('tokenNumber' in data) || (data.tokenNumber is int && data.tokenNumber >= 100 && data.tokenNumber <= 99999));
     }
 
     // Discount may never exceed the canteen's configured quietSlotDiscount when settings/global exists.
@@ -241,7 +270,8 @@ service cloud.firestore {
         );
     }
 
-    // Sum of price*quantity over every line item (up to 10 lines).
+    // Sum of price*quantity over every line item (capped at 8 lines to stay within
+    // Firestore's 10 get()/exists() limit on single-document writes: 8 menu + settings + user).
     function orderLineSum(items) {
       return items[0].price * items[0].quantity +
         (items.size() > 1 ? items[1].price * items[1].quantity : 0) +
@@ -250,9 +280,18 @@ service cloud.firestore {
         (items.size() > 4 ? items[4].price * items[4].quantity : 0) +
         (items.size() > 5 ? items[5].price * items[5].quantity : 0) +
         (items.size() > 6 ? items[6].price * items[6].quantity : 0) +
-        (items.size() > 7 ? items[7].price * items[7].quantity : 0) +
-        (items.size() > 8 ? items[8].price * items[8].quantity : 0) +
-        (items.size() > 9 ? items[9].price * items[9].quantity : 0);
+        (items.size() > 7 ? items[7].price * items[7].quantity : 0);
+    }
+
+    // Reject duplicate itemIds so a client cannot bypass per-item stock/quantity limits.
+    function hasUniqueOrderItemIds(items) {
+      return (items.size() <= 1 || items[0].itemId != items[1].itemId) &&
+        (items.size() <= 2 || (items[0].itemId != items[2].itemId && items[1].itemId != items[2].itemId)) &&
+        (items.size() <= 3 || (items[0].itemId != items[3].itemId && items[1].itemId != items[3].itemId && items[2].itemId != items[3].itemId)) &&
+        (items.size() <= 4 || (items[0].itemId != items[4].itemId && items[1].itemId != items[4].itemId && items[2].itemId != items[4].itemId && items[3].itemId != items[4].itemId)) &&
+        (items.size() <= 5 || (items[0].itemId != items[5].itemId && items[1].itemId != items[5].itemId && items[2].itemId != items[5].itemId && items[3].itemId != items[5].itemId && items[4].itemId != items[5].itemId)) &&
+        (items.size() <= 6 || (items[0].itemId != items[6].itemId && items[1].itemId != items[6].itemId && items[2].itemId != items[6].itemId && items[3].itemId != items[6].itemId && items[4].itemId != items[6].itemId && items[5].itemId != items[6].itemId)) &&
+        (items.size() <= 7 || (items[0].itemId != items[7].itemId && items[1].itemId != items[7].itemId && items[2].itemId != items[7].itemId && items[3].itemId != items[7].itemId && items[4].itemId != items[7].itemId && items[5].itemId != items[7].itemId && items[6].itemId != items[7].itemId));
     }
 
     function isValidOrder(data) {
@@ -276,21 +315,22 @@ service cloud.firestore {
         data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
         data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 160 &&
         data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120 &&
-        data.studentStaffId is string && data.studentStaffId.size() >= 1 && data.studentStaffId.size() <= 64 &&
-        data.tokenNumber is number && data.tokenNumber >= 100 &&
+        data.studentStaffId is string && data.studentStaffId.size() <= 64 &&
+        data.tokenNumber is int && data.tokenNumber >= 100 &&
         data.dateStr is string && data.dateStr.size() >= 8 && data.dateStr.size() <= 16 &&
         data.orderType in ['takeaway', 'dine_in'] &&
         data.tableNumber is string && data.tableNumber.size() <= 32 &&
         data.slotTime is string && data.slotTime.size() >= 4 && data.slotTime.size() <= 10 &&
         data.slotId is string && data.slotId.size() >= 1 && data.slotId.size() <= 64 &&
-        data.items is list && data.items.size() >= 1 && data.items.size() <= 10 &&
-        data.subtotal is number && data.subtotal >= 1 && data.subtotal <= 125000 &&
-        data.discount is number && data.discount >= 0 &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 8 &&
+        data.subtotal is int && data.subtotal >= 1 && data.subtotal <= 125000 &&
+        data.discount is int && data.discount >= 0 &&
+        data.totalAmount is int &&
         data.status in ['placed', 'preparing', 'ready', 'collected', 'cancelled', 'rejected', 'no_show'] &&
-        data.paymentMode in ['test', 'cashfree', 'saptienpay'] &&
+        data.paymentMode in ['test', 'saptienpay', 'wallet'] &&
         data.paymentId is string && data.paymentId.size() >= 1 && data.paymentId.size() <= 128 &&
         data.refundStatus in ['none', 'pending', 'processing', 'processed', 'failed'] &&
-        data.maxPrepTimeMinutes is number && data.maxPrepTimeMinutes >= 1 &&
+        data.maxPrepTimeMinutes is int && data.maxPrepTimeMinutes >= 1 &&
         data.createdAtMs is number &&
         data.updatedAtMs is number &&
         data.subtotal == orderLineSum(data.items) &&
@@ -298,14 +338,15 @@ service cloud.firestore {
         data.totalAmount == data.subtotal - data.discount &&
         isDiscountWithinPolicy(data) &&
         isPaymentModeValid(data) &&
+        hasUniqueOrderItemIds(data.items) &&
         data.tokenNumber <= 99999 &&
         data.items[0] is map &&
         isValidId(data.items[0].itemId) &&
         data.items[0].name is string && data.items[0].name.size() <= 160 &&
-        data.items[0].price is number && data.items[0].price >= 1 && data.items[0].price <= 5000 &&
-        data.items[0].quantity is number && data.items[0].quantity >= 1 && data.items[0].quantity <= 9 &&
+        data.items[0].price is int && data.items[0].price >= 1 && data.items[0].price <= 5000 &&
+        data.items[0].quantity is int && data.items[0].quantity >= 1 && data.items[0].quantity <= 9 &&
         data.items[0].isVeg is bool &&
-        data.items[0].prepTimeMinutes is number && data.items[0].prepTimeMinutes >= 1 && data.items[0].prepTimeMinutes <= 120 &&
+        data.items[0].prepTimeMinutes is int && data.items[0].prepTimeMinutes >= 1 && data.items[0].prepTimeMinutes <= 120 &&
         isValidOrderItem(data.items[1 < data.items.size() ? 1 : 0]) &&
         isValidOrderItem(data.items[2 < data.items.size() ? 2 : 0]) &&
         isValidOrderItem(data.items[3 < data.items.size() ? 3 : 0]) &&
@@ -313,8 +354,6 @@ service cloud.firestore {
         isValidOrderItem(data.items[5 < data.items.size() ? 5 : 0]) &&
         isValidOrderItem(data.items[6 < data.items.size() ? 6 : 0]) &&
         isValidOrderItem(data.items[7 < data.items.size() ? 7 : 0]) &&
-        isValidOrderItem(data.items[8 < data.items.size() ? 8 : 0]) &&
-        isValidOrderItem(data.items[9 < data.items.size() ? 9 : 0]) &&
         (!('upiUtr' in data) || (data.upiUtr is string && data.upiUtr.size() <= 40)) &&
         (!('paymentVerificationStatus' in data) || data.paymentVerificationStatus in ['pending_utr', 'verified', 'sandbox']) &&
         (!('paymentChannelLabel' in data) || (data.paymentChannelLabel is string && data.paymentChannelLabel.size() <= 120)) &&
@@ -322,7 +361,7 @@ service cloud.firestore {
         (!('refundId' in data) || (data.refundId is string && data.refundId.size() <= 128)) &&
         (!('refundReason' in data) || (data.refundReason is string && data.refundReason.size() <= 400)) &&
         (!('readyAtMs' in data) || data.readyAtMs is number) &&
-        (!('feedbackRating' in data) || (data.feedbackRating is number && data.feedbackRating >= 1 && data.feedbackRating <= 5)) &&
+        (!('feedbackRating' in data) || (data.feedbackRating is int && data.feedbackRating >= 1 && data.feedbackRating <= 5)) &&
         (!('feedbackTags' in data) || (data.feedbackTags is list && data.feedbackTags.size() <= 8)) &&
         (!('feedbackComment' in data) || (data.feedbackComment is string && data.feedbackComment.size() <= 400)) &&
         (!('feedbackSubmittedAtMs' in data) || data.feedbackSubmittedAtMs is number);
@@ -339,14 +378,14 @@ service cloud.firestore {
         (!('refundId' in data) || (data.refundId is string && data.refundId.size() <= 128)) &&
         (!('refundReason' in data) || (data.refundReason is string && data.refundReason.size() <= 400)) &&
         (!('readyAtMs' in data) || data.readyAtMs is number) &&
-        (!('feedbackRating' in data) || (data.feedbackRating is number && data.feedbackRating >= 1 && data.feedbackRating <= 5)) &&
+        (!('feedbackRating' in data) || (data.feedbackRating is int && data.feedbackRating >= 1 && data.feedbackRating <= 5)) &&
         (!('feedbackTags' in data) || (data.feedbackTags is list && data.feedbackTags.size() <= 8)) &&
         (!('feedbackComment' in data) || (data.feedbackComment is string && data.feedbackComment.size() <= 400)) &&
         (!('feedbackSubmittedAtMs' in data) || data.feedbackSubmittedAtMs is number);
     }
 
-    // 1. User Profiles: Enforce own-profile access, immutable role, auth email matching,
-    //    and campus email domain allowlist on signup/create.
+    // 1. User Profiles: Open signup for any valid email (students, lecturers, parents, visitors),
+    //    while enforcing own-profile access, auth email matching, and immutable role.
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && (isAdmin() || request.auth.uid == userId);
       allow list: if isSignedIn() && (isAdmin() || resource.data.uid == request.auth.uid);
@@ -358,7 +397,7 @@ service cloud.firestore {
           incoming().email.lower() == request.auth.token.email.lower()
         ) &&
         (
-          isAllowedCampusEmail(incoming().email) ||
+          isValidEmail(incoming().email) ||
           isBootstrappedAdmin() ||
           (request.auth.token.email == 'chef.murugan@snpsu.edu.in' && request.auth.token.email_verified == true)
         ) &&
@@ -439,8 +478,8 @@ service cloud.firestore {
         slotId == incoming().slotId &&
         slotId == (incoming().dateStr + '_' + incoming().timeStr);
       allow update: if isSignedIn() && isValidId(slotId) &&
-        incoming().bookedCount is number && incoming().bookedCount >= 0 &&
-        (!('capacity' in incoming()) || (incoming().capacity is number && incoming().capacity >= 1 && incoming().capacity <= 100 && incoming().bookedCount <= incoming().capacity)) &&
+        incoming().bookedCount is int && incoming().bookedCount >= 0 &&
+        (!('capacity' in incoming()) || (incoming().capacity is int && incoming().capacity >= 1 && incoming().capacity <= 100 && incoming().bookedCount <= incoming().capacity)) &&
         (!('slotId' in existing()) || !('slotId' in incoming()) || incoming().slotId == existing().slotId) &&
         (!('dateStr' in existing()) || !('dateStr' in incoming()) || incoming().dateStr == existing().dateStr) &&
         (!('timeStr' in existing()) || !('timeStr' in incoming()) || incoming().timeStr == existing().timeStr) &&
@@ -528,7 +567,20 @@ service cloud.firestore {
           !('paymentVerificationStatus' in incoming()) ||
           incoming().paymentVerificationStatus == 'pending_utr' ||
           (incoming().paymentVerificationStatus == 'sandbox' && isCanteenInTestMode()) ||
+          (incoming().paymentMode == 'wallet' && incoming().paymentVerificationStatus == 'verified') ||
           isKitchenOrAdmin()
+        ) &&
+        (
+          incoming().paymentMode != 'wallet' || (
+            existsAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)) &&
+            getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.lastTxnId == incoming().paymentId &&
+            existsAfter(/databases/$(database)/documents/wallet_txns/$(incoming().paymentId)) &&
+            getAfter(/databases/$(database)/documents/wallet_txns/$(incoming().paymentId)).data.uid == request.auth.uid &&
+            getAfter(/databases/$(database)/documents/wallet_txns/$(incoming().paymentId)).data.type == 'debit' &&
+            getAfter(/databases/$(database)/documents/wallet_txns/$(incoming().paymentId)).data.reason == 'order_payment' &&
+            getAfter(/databases/$(database)/documents/wallet_txns/$(incoming().paymentId)).data.orderId == orderId &&
+            getAfter(/databases/$(database)/documents/wallet_txns/$(incoming().paymentId)).data.amount == incoming().totalAmount
+          )
         ) &&
         matchesMenuCatalog(incoming().items[0]) &&
         matchesMenuCatalog(incoming().items[1 < incoming().items.size() ? 1 : 0]) &&
@@ -537,9 +589,7 @@ service cloud.firestore {
         matchesMenuCatalog(incoming().items[4 < incoming().items.size() ? 4 : 0]) &&
         matchesMenuCatalog(incoming().items[5 < incoming().items.size() ? 5 : 0]) &&
         matchesMenuCatalog(incoming().items[6 < incoming().items.size() ? 6 : 0]) &&
-        matchesMenuCatalog(incoming().items[7 < incoming().items.size() ? 7 : 0]) &&
-        matchesMenuCatalog(incoming().items[8 < incoming().items.size() ? 8 : 0]) &&
-        matchesMenuCatalog(incoming().items[9 < incoming().items.size() ? 9 : 0]);
+        matchesMenuCatalog(incoming().items[7 < incoming().items.size() ? 7 : 0]);
       allow update: if isSignedIn() && isValidId(orderId) && isValidOrderUpdate(incoming()) &&
         incoming().userId == existing().userId &&
         incoming().userEmail == existing().userEmail &&
@@ -589,9 +639,93 @@ service cloud.firestore {
                 incoming().paymentVerificationStatus in ['pending_utr', 'verified', 'sandbox']
               )
             )
+          ) ||
+          (
+            // Kitchen / Admin refund-to-wallet settlement (idempotent, never on collected/no_show)
+            isKitchenOrAdmin() &&
+            !(existing().status in ['collected', 'no_show']) &&
+            existing().refundStatus != 'processed' &&
+            incoming().status == existing().status &&
+            incoming().refundStatus == 'processed' &&
+            ('refundId' in incoming()) &&
+            incoming().refundId.matches('^wal_ref_.*') &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['refundStatus', 'refundId', 'refundReason', 'updatedAtMs'])
           )
         );
       allow delete: if isAdmin() && isValidId(orderId);
+    }
+
+    // 7. Saptien Wallet: Whole INR rupee balances (>= 0, <= 50000).
+    //    Owners can read their own wallet and strictly decrement via an atomic order_payment batch.
+    //    Only kitchen/admin can credit top-ups or refunds.
+    match /wallets/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (isKitchenOrAdmin() || request.auth.uid == uid);
+      allow list: if isSignedIn() && (isKitchenOrAdmin() || resource.data.uid == request.auth.uid);
+      allow create: if isSignedIn() && isValidId(uid) && isValidWallet(incoming()) &&
+        incoming().uid == uid &&
+        (
+          (request.auth.uid == uid && incoming().balance == 0) ||
+          isKitchenOrAdmin()
+        );
+      allow update: if isSignedIn() && isValidId(uid) && isValidWallet(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().currency == existing().currency &&
+        (
+          isKitchenOrAdmin() ||
+          (
+            request.auth.uid == uid &&
+            incoming().balance >= 0 &&
+            incoming().balance < existing().balance &&
+            ('lastTxnId' in incoming()) &&
+            incoming().lastTxnId.matches('^wal_pay_.*') &&
+            existsAfter(/databases/$(database)/documents/wallet_txns/$(incoming().lastTxnId)) &&
+            getAfter(/databases/$(database)/documents/wallet_txns/$(incoming().lastTxnId)).data.uid == request.auth.uid &&
+            getAfter(/databases/$(database)/documents/wallet_txns/$(incoming().lastTxnId)).data.type == 'debit' &&
+            getAfter(/databases/$(database)/documents/wallet_txns/$(incoming().lastTxnId)).data.reason == 'order_payment' &&
+            getAfter(/databases/$(database)/documents/wallet_txns/$(incoming().lastTxnId)).data.amount == (existing().balance - incoming().balance) &&
+            ('orderId' in getAfter(/databases/$(database)/documents/wallet_txns/$(incoming().lastTxnId)).data) &&
+            existsAfter(/databases/$(database)/documents/orders/$(getAfter(/databases/$(database)/documents/wallet_txns/$(incoming().lastTxnId)).data.orderId)) &&
+            getAfter(/databases/$(database)/documents/orders/$(getAfter(/databases/$(database)/documents/wallet_txns/$(incoming().lastTxnId)).data.orderId)).data.paymentMode == 'wallet' &&
+            getAfter(/databases/$(database)/documents/orders/$(getAfter(/databases/$(database)/documents/wallet_txns/$(incoming().lastTxnId)).data.orderId)).data.paymentId == incoming().lastTxnId &&
+            getAfter(/databases/$(database)/documents/orders/$(getAfter(/databases/$(database)/documents/wallet_txns/$(incoming().lastTxnId)).data.orderId)).data.totalAmount == (existing().balance - incoming().balance)
+          )
+        );
+      allow delete: if false;
+    }
+
+    // 8. Saptien Wallet History: Immutable ledger entries.
+    //    Refund txn IDs are deterministic (wal_ref_<orderId>) so duplicate refunds are impossible.
+    match /wallet_txns/{txnId} {
+      allow get: if isSignedIn() && isValidId(txnId) && (isKitchenOrAdmin() || resource.data.uid == request.auth.uid);
+      allow list: if isSignedIn() && (isKitchenOrAdmin() || resource.data.uid == request.auth.uid);
+      allow create: if isSignedIn() && isValidId(txnId) && isValidWalletTxn(incoming()) &&
+        incoming().id == txnId &&
+        (
+          (
+            isKitchenOrAdmin() &&
+            (
+              incoming().reason != 'refund' ||
+              (('orderId' in incoming()) && txnId == ('wal_ref_' + incoming().orderId) && incoming().type == 'credit')
+            )
+          ) ||
+          (
+            request.auth.uid == incoming().uid &&
+            incoming().type == 'debit' &&
+            incoming().reason == 'order_payment' &&
+            txnId.matches('^wal_pay_.*') &&
+            incoming().createdBy == request.auth.uid &&
+            ('orderId' in incoming()) &&
+            exists(/databases/$(database)/documents/wallets/$(request.auth.uid)) &&
+            existsAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)) &&
+            getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.lastTxnId == txnId &&
+            getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.balance == (get(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.balance - incoming().amount) &&
+            existsAfter(/databases/$(database)/documents/orders/$(incoming().orderId)) &&
+            getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.paymentMode == 'wallet' &&
+            getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.paymentId == txnId &&
+            getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.totalAmount == incoming().amount
+          )
+        );
+      allow update, delete: if false;
     }
   }
 }

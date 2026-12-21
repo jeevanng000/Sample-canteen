@@ -124,14 +124,14 @@ export const PaymentTermsModal: React.FC<PaymentTermsModalProps> = ({
               <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-amber-700 dark:text-amber-400">
                 <span>Saptien · SAPTHAGIRI NPS UNIVERSITY</span>
                 <span aria-hidden="true">·</span>
-                <span className="font-mono">Cashfree &amp; RBI UPI Standards</span>
+                <span className="font-mono">SaptienPay UPI &amp; Saptien Wallet</span>
               </div>
               <h2 className="mt-0.5 font-display text-lg font-bold text-slate-900 dark:text-slate-50 sm:text-xl">
                 Payment, Cancellation &amp; Refund Terms &amp; Conditions
               </h2>
               <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
                 {contextLabel ||
-                  'Standard campus pre-ordering & digital payment terms modeled on Swiggy, Zomato, and Cashfree Payments'}
+                  'Campus pre-ordering rules for SaptienPay (UPI), Saptien Wallet balance, counter top-ups, and wallet refunds.'}
               </p>
             </div>
           </div>
@@ -302,7 +302,7 @@ export const PaymentTermsModal: React.FC<PaymentTermsModalProps> = ({
               <span>
                 I have read and agree to the{' '}
                 <strong className="text-slate-900 dark:text-white">
-                  Saptien Payment, Cancellation, 20-Min Pickup &amp; Cashfree Refund Terms
+                  SaptienPay, Saptien Wallet, 20-Min Pickup &amp; Wallet Refund Terms
                 </strong>
                 .
               </span>

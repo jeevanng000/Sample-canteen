@@ -2,8 +2,8 @@
 
 ## 1. Data Invariants
 
-1. **Identity, Email Domain & Role Escalation Prevention (`/users/{userId}`)**:
-   - Every newly registered user profile must have `uid == request.auth.uid`, match `request.auth.token.email`, use an approved campus email domain (`snpsu.edu.in`, `.edu`, `.ac.in`), and default to `role == 'customer'` (unless the user is the verified bootstrapped admin email).
+1. **Identity, Email Matching & Role Escalation Prevention (`/users/{userId}`)**:
+   - Any validly formatted email may register and order (`studentStaffId` is optional, defaulting to `'VISITOR'`), while every newly registered user profile must have `uid == request.auth.uid`, match `request.auth.token.email`, and default to `role == 'customer'` (unless the user is the verified bootstrapped admin email).
    - Users can read only their own profile (`request.auth.uid == userId`), while admins can read/list all profiles to manage roles by email.
    - Non-admin users can NEVER modify their `role`, `uid`, or `email` fields during profile updates. Only admins can update a user's `role` to `'kitchen'` or `'admin'`.
 
@@ -21,9 +21,14 @@
 4. **Server-Authoritative Order Pricing, Payment Binding & Lifecycle (`/orders/{orderId}`)**:
    - Every order line item (`0..9`) is bound directly to `/menu/{itemId}` (`exists`, `available == true`, exact `price`, `name`, `isVeg`, `prepTimeMinutes`, and `quantity <= inventoryCount`).
    - Orders enforce `subtotal >= 1`, `subtotal == orderLineSum(items)`, `discount >= 0`, `discount <= 500`, `discount <= subtotal - 1`, `discount <= settings/global.quietSlotDiscount`, and `totalAmount == subtotal - discount`.
-   - Payment binding enforces live/sandbox separation: `paymentMode == 'test'` and `sp_pay_test_*` are **denied** when `settings/global.testMode == false`; live SaptienPay orders require `sp_pay_live_*` verified against a `PAID`, owner-matched, amount-matched session.
+   - Payment binding enforces live/sandbox separation: `paymentMode == 'test'` and `sp_pay_test_*` are **denied** when `settings/global.testMode == false`; live SaptienPay orders require `sp_pay_live_*` verified against a `PAID`, owner-matched, amount-matched session; `wallet` orders require `wal_pay_*` atomically paired with a matching `/wallets/{uid}` debit and `/wallet_txns/{txnId}` record.
    - Customers can only read/cancel their own orders while `status == 'placed'`, or submit feedback once `status in ['ready', 'collected']`.
-   - Terminal statuses (`collected`, `cancelled`, `rejected`, `no_show`) are locked against non-admin status mutations.
+   - Terminal statuses (`collected`, `cancelled`, `rejected`, `no_show`) are locked against non-admin status mutations, except Kitchen/Admin idempotent wallet refund settlement (`refundId == 'wal_ref_' + orderId`, `refundStatus == 'processed'`) on non-`collected`/non-`no_show` orders not yet refunded.
+
+5. **Saptien Wallet Integrity (`/wallets/{uid}`, `/wallet_txns/{txnId}`)**:
+   - Whole INR rupee integer balances constrained to `[0, 50000]` (`currency == 'INR'`).
+   - Users can read only their own wallet and transactions; customers can initialize their wallet only at `balance == 0` and can never credit themselves or debit without a paired `order_payment` transaction and matching order in the same batch.
+   - `/wallet_txns/{txnId}` is append-only/immutable (`update, delete: if false`); refunds use deterministic ID `wal_ref_<orderId>` to guarantee idempotency.
 
 ---
 
@@ -45,5 +50,7 @@
 14. **Unavailable / Over-Stock Item Order** -> **DENIED**
 15. **Fake / Sandbox Payment Used on Live Order (`test_*` or `sp_pay_test_*` when `testMode == false`)** -> **DENIED**
 16. **Customer Inventory Griefing (`PATCH /menu/{itemId}` stock decrement)** -> **DENIED**
-17. **Non-Campus Email Signup or Spoofed Profile Email** -> **DENIED**
+17. **Malformed or Spoofed Profile Email (`email != request.auth.token.email`)** -> **DENIED**
 18. **Unscoped `CANTEEN_API_TOKEN` Attempting Admin Routes** -> **DENIED (`403`)**
+19. **Arbitrary Wallet Self-Credit or Negative Balance**: `PATCH /wallets/{uid}` -> **DENIED**
+20. **Customer Marking Own Refund Processed or Double-Refunding Order** -> **DENIED**

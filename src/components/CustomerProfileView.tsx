@@ -1,7 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
   ArrowRight,
-  BookOpen,
   Check,
   CheckCircle2,
   Clock,
@@ -10,22 +9,22 @@ import {
   MailCheck,
   RotateCcw,
   ShoppingBag,
+  Wallet,
 } from 'lucide-react';
 import { useCanteen } from '../services/canteenContext';
 import {
   buildProfileOrderHistory,
+  buildWalletTxnLabel,
   formatTime12Hour,
   type CanteenOrder,
 } from '../utils/canteenLogic';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface CustomerProfileViewProps {
-  onOpenGuide: () => void;
   onNavigateToMenu?: () => void;
 }
 
 export const CustomerProfileView: React.FC<CustomerProfileViewProps> = ({
-  onOpenGuide,
   onNavigateToMenu,
 }) => {
   const {
@@ -41,6 +40,10 @@ export const CustomerProfileView: React.FC<CustomerProfileViewProps> = ({
     logout,
     firebaseEmailVerified,
     resendVerificationEmail,
+    wallet,
+    walletTxns,
+    walletLoading,
+    walletError,
   } = useCanteen();
 
   const [fullName, setFullName] = useState(currentUser?.fullName || '');
@@ -48,6 +51,8 @@ export const CustomerProfileView: React.FC<CustomerProfileViewProps> = ({
   const [savedNotice, setSavedNotice] = useState(false);
   const [verifMessage, setVerifMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [sendingVerif, setSendingVerif] = useState(false);
+  const [showWalletHistory, setShowWalletHistory] = useState(false);
+  const [showTopUpHelp, setShowTopUpHelp] = useState(false);
   const [reorderFeedback, setReorderFeedback] = useState<{
     type: 'success' | 'error';
     message: string;
@@ -110,14 +115,6 @@ export const CustomerProfileView: React.FC<CustomerProfileViewProps> = ({
         </div>
         <div className="flex items-center gap-2.5">
           <PWAInstallButton />
-          <button
-            type="button"
-            onClick={onOpenGuide}
-            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer whitespace-nowrap"
-          >
-            <BookOpen className="h-4 w-4 text-amber-600" />
-            <span>Firebase &amp; Admin Guide</span>
-          </button>
         </div>
       </div>
 
@@ -203,13 +200,14 @@ export const CustomerProfileView: React.FC<CustomerProfileViewProps> = ({
                 htmlFor="profile-id"
                 className="block text-xs font-semibold text-slate-700"
               >
-                Student / Staff ID
+                Student / Staff ID{' '}
+                <span className="font-normal text-slate-400">(optional)</span>
               </label>
               <input
                 id="profile-id"
                 type="text"
-                required
                 maxLength={64}
+                placeholder="Leave blank for Visitor / Guest"
                 value={studentStaffId}
                 onChange={(e) => setStudentStaffId(e.target.value)}
                 className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-300 px-3.5 py-2 font-mono text-sm text-slate-900 focus:border-slate-900 focus:outline-hidden"
@@ -259,6 +257,134 @@ export const CustomerProfileView: React.FC<CustomerProfileViewProps> = ({
             <span>Sign Out of Ordering Website</span>
           </button>
         </div>
+      </section>
+
+      {/* Saptien Wallet Card — Simple, Jargon-Free Balance & History */}
+      <section
+        aria-label="Saptien Wallet"
+        data-testid="customer-wallet-card"
+        className="rounded-3xl border border-amber-200 bg-gradient-to-br from-amber-50 via-white to-orange-50/40 p-6 shadow-xs dark:border-amber-500/30 dark:from-slate-900 dark:via-slate-900 dark:to-amber-950/20"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-amber-400 text-slate-950 shadow-xs">
+              <Wallet className="h-6 w-6 stroke-[2.2]" />
+            </div>
+            <div>
+              <p className="text-xs font-bold uppercase tracking-wide text-amber-800 dark:text-amber-300">
+                Saptien Wallet
+              </p>
+              <p
+                data-testid="customer-wallet-balance"
+                className="mt-0.5 font-mono text-3xl font-extrabold text-slate-900 dark:text-white tabular-nums"
+              >
+                {walletLoading ? '₹—' : `₹${Math.max(0, Math.round(wallet?.balance || 0))}`}
+              </p>
+              <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
+                Use for quick canteen orders &amp; instant refunds. Not a bank account.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="wallet-view-history-btn"
+              onClick={() => {
+                setShowWalletHistory((prev) => !prev);
+                setShowTopUpHelp(false);
+              }}
+              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800 dark:bg-amber-400 dark:text-slate-950 dark:hover:bg-amber-300 cursor-pointer whitespace-nowrap"
+            >
+              <span>{showWalletHistory ? 'Hide history' : 'View history'}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="wallet-how-to-topup-btn"
+              onClick={() => {
+                setShowTopUpHelp((prev) => !prev);
+                setShowWalletHistory(false);
+              }}
+              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-amber-300 bg-white px-4 py-2 text-xs font-bold text-amber-900 hover:bg-amber-50 dark:border-amber-500/40 dark:bg-slate-800 dark:text-amber-200 dark:hover:bg-slate-700 cursor-pointer whitespace-nowrap"
+            >
+              <span>How to top up</span>
+            </button>
+          </div>
+        </div>
+
+        {walletError && (
+          <p
+            role="alert"
+            className="mt-4 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-semibold text-red-800 dark:border-red-500/40 dark:bg-red-900/30 dark:text-red-200"
+          >
+            {walletError}
+          </p>
+        )}
+
+        {showTopUpHelp && (
+          <div className="mt-4 rounded-2xl border border-amber-200 bg-white p-4 text-xs leading-relaxed text-slate-700 dark:border-amber-500/30 dark:bg-slate-800/80 dark:text-slate-200">
+            <p className="font-display text-sm font-bold text-slate-900 dark:text-white">
+              Add money at the canteen counter
+            </p>
+            <ol className="mt-2 list-decimal space-y-1 pl-4">
+              <li>Show your name or email ({currentUser.email}) to the counter staff.</li>
+              <li>Pay cash for the amount you want to add (₹1 to ₹10,000).</li>
+              <li>Your Saptien Wallet balance updates right away on your phone.</li>
+            </ol>
+            <p className="mt-2 text-[11px] text-slate-500 dark:text-slate-400">
+              Cancelled or rejected orders are also refunded straight into this balance.
+            </p>
+          </div>
+        )}
+
+        {showWalletHistory && (
+          <div className="mt-4 rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-slate-900/80">
+            <p className="font-display text-sm font-bold text-slate-900 dark:text-white">
+              Wallet history
+            </p>
+            {walletTxns.length === 0 ? (
+              <p className="mt-3 rounded-xl bg-slate-50 px-4 py-6 text-center text-xs text-slate-500 dark:bg-slate-800/60 dark:text-slate-400">
+                No wallet activity yet. Pay with UPI or top up at the counter.
+              </p>
+            ) : (
+              <ul className="mt-3 divide-y divide-slate-100 dark:divide-slate-800">
+                {walletTxns.map((txn) => {
+                  const isCredit = txn.type === 'credit';
+                  const formattedDate = new Date(txn.createdAtMs).toLocaleString('en-IN', {
+                    day: 'numeric',
+                    month: 'short',
+                    hour: 'numeric',
+                    minute: '2-digit',
+                  });
+                  return (
+                    <li
+                      key={txn.id}
+                      className="flex items-center justify-between gap-3 py-2.5 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate font-semibold text-slate-900 dark:text-slate-100">
+                          {buildWalletTxnLabel(txn)}
+                        </p>
+                        <p className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                          {formattedDate}
+                        </p>
+                      </div>
+                      <span
+                        className={`shrink-0 font-mono text-sm font-extrabold tabular-nums ${
+                          isCredit
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-slate-900 dark:text-slate-100'
+                        }`}
+                      >
+                        {isCredit ? `+ ₹${txn.amount}` : `− ₹${txn.amount}`}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        )}
       </section>
 
       {/* Order History & Favorite Meals Reorder Section */}

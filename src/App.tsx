@@ -7,15 +7,19 @@ import React, { lazy, Suspense, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   BellRing,
+  BookOpen,
   ChefHat,
   ClipboardList,
   CreditCard,
+  Eye,
+  EyeOff,
   Laptop,
   Layers,
   LogOut,
   Monitor,
   Moon,
   QrCode,
+  RefreshCw,
   ShieldCheck,
   ShoppingBag,
   Smartphone,
@@ -45,6 +49,7 @@ import { OrderFeedbackModal } from './components/OrderFeedbackModal';
 
 import { ClassroomQrModal } from './components/ClassroomQrModal';
 import { LiveOrderBottomTracker } from './components/LiveOrderBottomTracker';
+import { MoreMenuButton, type MoreMenuItem } from './components/MoreMenuButton';
 import { SaptienPayCheckoutModal } from './components/SaptienPayCheckoutModal';
 
 // Code-split the heavy kitchen/admin/gateway portals so the student ordering app loads fast.
@@ -72,10 +77,13 @@ const PrototypeUnifiedSwitcherBar: React.FC<{
   hiddenInStudentOnlyMode: boolean;
   onOpenClassQr: () => void;
 }> = ({ hiddenInStudentOnlyMode, onOpenClassQr }) => {
-  const { activePortal, navigateToPortal, orders, orderRateLimit } = useCanteen();
+  const { activePortal, currentUser, navigateToPortal, orders, orderRateLimit } = useCanteen();
 
-  if (!PROTOTYPE_UNIFIED_MODE || hiddenInStudentOnlyMode) return null;
+  if (!PROTOTYPE_UNIFIED_MODE || hiddenInStudentOnlyMode || currentUser?.role !== 'admin') {
+    return null;
+  }
 
+  const isAdmin = true;
   const placedCount = orders.filter((o) => o.status === 'placed').length;
   const activeKitchenCount = orders.filter(
     (o) => o.status === 'placed' || o.status === 'preparing' || o.status === 'ready'
@@ -103,14 +111,16 @@ const PrototypeUnifiedSwitcherBar: React.FC<{
               {orderRateLimit.ordersInWindow}/{orderRateLimit.maxOrders} per {orderRateLimit.shortWindowLabel}
             </strong>
           </span>
-          <button
-            type="button"
-            onClick={onOpenClassQr}
-            className="mac-pill-inactive inline-flex min-h-[28px] items-center gap-1.5 rounded-lg px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 cursor-pointer whitespace-nowrap"
-          >
-            <QrCode className="h-3 w-3 text-emerald-600" />
-            <span>Class QR (Student-Only)</span>
-          </button>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={onOpenClassQr}
+              className="mac-pill-inactive inline-flex min-h-[28px] items-center gap-1.5 rounded-lg px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 cursor-pointer whitespace-nowrap"
+            >
+              <QrCode className="h-3 w-3 text-emerald-600" />
+              <span>Class QR (Student-Only)</span>
+            </button>
+          )}
         </div>
 
         <div className="grid w-full grid-cols-4 gap-1 sm:flex sm:w-auto sm:items-center sm:gap-1.5">
@@ -427,19 +437,23 @@ export const SyncErrorBanner: React.FC = () => {
  * WEBSITE 1: Student & Faculty Ordering Website (/ or /order)
  */
 const StudentOrderingWebsite: React.FC<{
-  onOpenGuide: () => void;
-  onOpenClassQr: () => void;
   isUrlStudentOnly: boolean;
   isStudentOnlyPreview: boolean;
   onExitStudentOnlyPreview: () => void;
 }> = ({
-  onOpenGuide,
-  onOpenClassQr,
   isUrlStudentOnly,
   isStudentOnlyPreview,
   onExitStudentOnlyPreview,
 }) => {
-  const { myOrders, readyBannerOrder, dismissReadyBanner, effectiveLayout, layoutMode } = useCanteen();
+  const {
+    myOrders,
+    readyBannerOrder,
+    dismissReadyBanner,
+    effectiveLayout,
+    layoutMode,
+    currentUser,
+    logout,
+  } = useCanteen();
   const isPhoneLayout = effectiveLayout === 'phone';
   const [customerTab, setCustomerTab] = useState<CustomerTab>(() => {
     if (typeof window !== 'undefined') {
@@ -541,7 +555,7 @@ const StudentOrderingWebsite: React.FC<{
           </nav>
         )}
 
-        {/* Zone 3: Presence + Ratio Toggle + Theme Mode + Class QR */}
+        {/* Zone 3: Presence + Ratio Toggle + Theme Mode + 3-dot menu */}
         <div className={`flex items-center shrink-0 ${isPhoneLayout ? 'gap-1' : 'gap-1.5'}`}>
           {isStudentOnlyPreview && !isUrlStudentOnly && (
             <button
@@ -554,31 +568,36 @@ const StudentOrderingWebsite: React.FC<{
           )}
           <StudentsOnlinePill compact={isPhoneLayout} />
           <SyncStatusPill compact={isPhoneLayout} />
-          <LayoutRatioControl compact={isPhoneLayout} />
-          <ThemeModeControl compact={isPhoneLayout} />
-          {!isUrlStudentOnly && (
-            <button
-              type="button"
-              onClick={onOpenClassQr}
-              title="Class QR (Student-Only)"
-              aria-label="Open Classroom Student-Only QR Code"
-              className={`mac-pill-inactive inline-flex items-center gap-1 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer ${
-                isPhoneLayout ? 'min-h-[30px] px-2 py-1' : 'min-h-[34px] px-2.5 py-1'
-              }`}
-            >
-              <QrCode className="h-3.5 w-3.5 text-amber-600" />
-              {!isPhoneLayout && <span className="hidden lg:inline">Class QR</span>}
-            </button>
+          {!isPhoneLayout && (
+            <>
+              <LayoutRatioControl />
+              <ThemeModeControl />
+            </>
           )}
-          {!isUrlStudentOnly && !isPhoneLayout && (
-            <button
-              type="button"
-              onClick={onOpenGuide}
-              className="mac-pill-inactive hidden min-h-[34px] rounded-xl px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer xl:inline-flex xl:items-center"
-            >
-              Setup Guide
-            </button>
-          )}
+          <MoreMenuButton
+            compact={isPhoneLayout}
+            items={[
+              {
+                id: 'refresh',
+                label: 'Refresh Menu',
+                icon: RefreshCw,
+                onSelect: () => window.location.reload(),
+              },
+              ...(currentUser
+                ? [
+                    {
+                      id: 'sign-out',
+                      label: 'Sign Out',
+                      icon: LogOut,
+                      danger: true,
+                      onSelect: () => {
+                        void logout();
+                      },
+                    },
+                  ]
+                : []),
+            ]}
+          />
         </div>
       </header>
 
@@ -643,10 +662,7 @@ const StudentOrderingWebsite: React.FC<{
             <CustomerOrdersView onNavigateToMenu={() => selectTab('menu')} />
           )}
           {customerTab === 'profile' && (
-            <CustomerProfileView
-              onOpenGuide={onOpenGuide}
-              onNavigateToMenu={() => selectTab('menu')}
-            />
+            <CustomerProfileView onNavigateToMenu={() => selectTab('menu')} />
           )}
         </div>
       </main>
@@ -730,8 +746,10 @@ const KitchenPortalWebsite: React.FC<{ onOpenGuide: () => void }> = ({ onOpenGui
         <div className="flex items-center gap-1.5 shrink-0 sm:gap-2">
           <StudentsOnlinePill />
           <SyncStatusPill />
-          <LayoutRatioControl />
-          <ThemeModeControl />
+          <div className="hidden items-center gap-1.5 sm:flex sm:gap-2">
+            <LayoutRatioControl />
+            <ThemeModeControl />
+          </div>
           <button
             type="button"
             onClick={onOpenGuide}
@@ -744,11 +762,31 @@ const KitchenPortalWebsite: React.FC<{ onOpenGuide: () => void }> = ({ onOpenGui
             onClick={logout}
             aria-label="Sign Out"
             title="Sign Out"
-            className="mac-pill-inactive inline-flex min-h-[34px] items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-semibold text-slate-800 whitespace-nowrap cursor-pointer sm:px-3"
+            className="mac-pill-inactive hidden min-h-[34px] items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-semibold text-slate-800 whitespace-nowrap cursor-pointer sm:inline-flex sm:px-3"
           >
             <LogOut className="h-3.5 w-3.5 text-amber-600" />
-            <span className="hidden sm:inline">Sign Out</span>
+            <span>Sign Out</span>
           </button>
+          <MoreMenuButton
+            items={[
+              { id: 'setup-guide', label: 'Setup Guide', icon: BookOpen, onSelect: onOpenGuide },
+              {
+                id: 'refresh',
+                label: 'Refresh Queue',
+                icon: RefreshCw,
+                onSelect: () => window.location.reload(),
+              },
+              {
+                id: 'sign-out',
+                label: 'Sign Out',
+                icon: LogOut,
+                danger: true,
+                onSelect: () => {
+                  void logout();
+                },
+              },
+            ]}
+          />
         </div>
       </header>
 
@@ -763,8 +801,12 @@ const KitchenPortalWebsite: React.FC<{ onOpenGuide: () => void }> = ({ onOpenGui
  * WEBSITE 3: Standalone Payment Checking & Admin Website (/admin)
  * Accessible strictly to Canteen Administrators.
  */
-const AdminAndPaymentWebsite: React.FC<{ onOpenGuide: () => void }> = ({ onOpenGuide }) => {
+const AdminAndPaymentWebsite: React.FC<{
+  onOpenGuide: () => void;
+  onOpenClassQr: () => void;
+}> = ({ onOpenGuide, onOpenClassQr }) => {
   const { currentUser, logout } = useCanteen();
+  const [revealAdminEmail, setRevealAdminEmail] = useState(false);
 
   return (
     <div className="ios-ambient-canvas min-h-screen text-slate-900">
@@ -776,18 +818,50 @@ const AdminAndPaymentWebsite: React.FC<{ onOpenGuide: () => void }> = ({ onOpenG
           Saptien <span className="hidden sm:inline">Payment &amp; </span>Admin <span className="hidden text-xs font-semibold text-amber-600 sm:inline">· SAPTHAGIRI NPS UNIVERSITY</span>
         </a>
 
-        <div className="hidden items-center gap-3 text-xs font-medium text-slate-600 lg:flex">
+        <div className="hidden items-center gap-2 text-xs font-medium text-slate-600 lg:flex">
           <span>
             Administrator: <strong className="text-slate-900">{currentUser?.fullName}</strong> ·{' '}
-            <span className="font-mono">{currentUser?.email}</span>
           </span>
+          <span
+            className={`font-mono transition ${
+              revealAdminEmail ? '' : 'blur-[5px] select-none'
+            }`}
+            aria-label={revealAdminEmail ? currentUser?.email : 'Admin email hidden'}
+          >
+            {currentUser?.email}
+          </span>
+          <button
+            type="button"
+            onClick={() => setRevealAdminEmail((prev) => !prev)}
+            aria-label={revealAdminEmail ? 'Hide admin email' : 'Reveal admin email'}
+            title={revealAdminEmail ? 'Hide admin email' : 'Reveal admin email'}
+            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-500 hover:bg-slate-200/70 hover:text-slate-900 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            {revealAdminEmail ? (
+              <EyeOff className="h-3.5 w-3.5" />
+            ) : (
+              <Eye className="h-3.5 w-3.5" />
+            )}
+          </button>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0 sm:gap-2">
           <StudentsOnlinePill />
           <SyncStatusPill />
-          <LayoutRatioControl />
-          <ThemeModeControl />
+          <div className="hidden items-center gap-1.5 sm:flex sm:gap-2">
+            <LayoutRatioControl />
+            <ThemeModeControl />
+          </div>
+          <button
+            type="button"
+            onClick={onOpenClassQr}
+            title="Share Classroom Student-Only QR Code"
+            aria-label="Open Classroom Student-Only QR Code"
+            className="mac-pill-inactive inline-flex min-h-[34px] items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-bold text-emerald-700 whitespace-nowrap cursor-pointer sm:px-3"
+          >
+            <QrCode className="h-3.5 w-3.5 text-emerald-600" />
+            <span className="hidden md:inline">Class QR</span>
+          </button>
           <button
             type="button"
             onClick={onOpenGuide}
@@ -800,11 +874,37 @@ const AdminAndPaymentWebsite: React.FC<{ onOpenGuide: () => void }> = ({ onOpenG
             onClick={logout}
             aria-label="Sign Out"
             title="Sign Out"
-            className="mac-pill-inactive inline-flex min-h-[34px] items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-semibold text-slate-800 whitespace-nowrap cursor-pointer sm:px-3"
+            className="mac-pill-inactive hidden min-h-[34px] items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-semibold text-slate-800 whitespace-nowrap cursor-pointer sm:inline-flex sm:px-3"
           >
             <LogOut className="h-3.5 w-3.5 text-amber-600" />
-            <span className="hidden sm:inline">Sign Out</span>
+            <span>Sign Out</span>
           </button>
+          <MoreMenuButton
+            items={[
+              {
+                id: 'class-qr',
+                label: 'Class QR (Student-Only)',
+                icon: QrCode,
+                onSelect: onOpenClassQr,
+              },
+              { id: 'setup-guide', label: 'Setup Guide', icon: BookOpen, onSelect: onOpenGuide },
+              {
+                id: 'refresh',
+                label: 'Refresh Console',
+                icon: RefreshCw,
+                onSelect: () => window.location.reload(),
+              },
+              {
+                id: 'sign-out',
+                label: 'Sign Out',
+                icon: LogOut,
+                danger: true,
+                onSelect: () => {
+                  void logout();
+                },
+              },
+            ]}
+          />
         </div>
       </header>
 
@@ -819,6 +919,7 @@ const MainShell: React.FC = () => {
   const {
     activePortal,
     currentUser,
+    logout,
     navigateToPortal,
     feedbackPromptOrder,
     closeOrderFeedbackModal,
@@ -856,8 +957,24 @@ const MainShell: React.FC = () => {
     };
   }, [activePortal, navigateToPortal]);
 
-  const studentOnlyLocked = isUrlStudentOnly || isStudentOnlyPreview;
+  const isAdminUser = currentUser?.role === 'admin';
+  const studentOnlyLocked =
+    isUrlStudentOnly || isStudentOnlyPreview || currentUser?.role === 'customer';
   const effectivePortal: CanteenPortal = studentOnlyLocked ? 'order' : activePortal;
+
+  // Signed-in students (customers) are always kept strictly on the ordering website,
+  // even if they manually type /kitchen, /admin, or /gateway into the address bar.
+  useEffect(() => {
+    if (currentUser?.role === 'customer' && activePortal !== 'order') {
+      navigateToPortal('order');
+    }
+  }, [currentUser?.role, activePortal, navigateToPortal]);
+
+  useEffect(() => {
+    if (!isAdminUser && isClassQrOpen) {
+      setIsClassQrOpen(false);
+    }
+  }, [isAdminUser, isClassQrOpen]);
 
   // Browser tab title follows the active portal (modern multi-portal UX).
   useEffect(() => {
@@ -872,13 +989,18 @@ const MainShell: React.FC = () => {
   }, [effectivePortal]);
 
   const isAuthorizedForCurrentWebsite =
-    effectivePortal === 'gateway' ||
-    (currentUser !== null && canUserAccessPortal(effectivePortal, currentUser.role));
+    currentUser !== null && canUserAccessPortal(effectivePortal, currentUser.role);
 
   const handleToggleStudentOnlyPreview = (nextVal: boolean) => {
     setIsStudentOnlyPreview(nextVal);
     if (nextVal && activePortal !== 'order') {
       navigateToPortal('order');
+    }
+  };
+
+  const handleOpenClassQr = () => {
+    if (isAdminUser) {
+      setIsClassQrOpen(true);
     }
   };
 
@@ -888,7 +1010,7 @@ const MainShell: React.FC = () => {
     <div>
       <PrototypeUnifiedSwitcherBar
         hiddenInStudentOnlyMode={studentOnlyLocked}
-        onOpenClassQr={() => setIsClassQrOpen(true)}
+        onOpenClassQr={handleOpenClassQr}
       />
       <SyncErrorBanner />
       <div
@@ -924,8 +1046,10 @@ const MainShell: React.FC = () => {
                   </span>
                 </a>
                 <div className="flex items-center gap-1.5 sm:gap-2">
-                  <LayoutRatioControl compact={effectiveLayout === 'phone'} />
-                  <ThemeModeControl compact={effectiveLayout === 'phone'} />
+                  <div className="hidden items-center gap-1.5 sm:flex sm:gap-2">
+                    <LayoutRatioControl />
+                    <ThemeModeControl />
+                  </div>
                   <button
                     type="button"
                     onClick={() => setIsGuideOpen(true)}
@@ -933,6 +1057,35 @@ const MainShell: React.FC = () => {
                   >
                     Setup Guide
                   </button>
+                  <MoreMenuButton
+                    items={[
+                      {
+                        id: 'setup-guide',
+                        label: 'Setup Guide',
+                        icon: BookOpen,
+                        onSelect: () => setIsGuideOpen(true),
+                      },
+                      {
+                        id: 'refresh',
+                        label: 'Refresh Gateway',
+                        icon: RefreshCw,
+                        onSelect: () => window.location.reload(),
+                      },
+                      ...(currentUser
+                        ? [
+                            {
+                              id: 'sign-out',
+                              label: 'Sign Out',
+                              icon: LogOut,
+                              danger: true,
+                              onSelect: () => {
+                                void logout();
+                              },
+                            },
+                          ]
+                        : []),
+                    ] as MoreMenuItem[]}
+                  />
                 </div>
               </header>
               <main className="animate-view-enter mx-auto max-w-7xl px-4 pt-5 sm:px-6 lg:px-8">
@@ -942,11 +1095,12 @@ const MainShell: React.FC = () => {
           ) : effectivePortal === 'kitchen' ? (
             <KitchenPortalWebsite onOpenGuide={() => setIsGuideOpen(true)} />
           ) : effectivePortal === 'admin' ? (
-            <AdminAndPaymentWebsite onOpenGuide={() => setIsGuideOpen(true)} />
+            <AdminAndPaymentWebsite
+              onOpenGuide={() => setIsGuideOpen(true)}
+              onOpenClassQr={handleOpenClassQr}
+            />
           ) : (
             <StudentOrderingWebsite
-              onOpenGuide={() => setIsGuideOpen(true)}
-              onOpenClassQr={() => setIsClassQrOpen(true)}
               isUrlStudentOnly={isUrlStudentOnly}
               isStudentOnlyPreview={isStudentOnlyPreview}
               onExitStudentOnlyPreview={() => setIsStudentOnlyPreview(false)}
@@ -956,13 +1110,16 @@ const MainShell: React.FC = () => {
       </div>
 
       <ClassroomQrModal
-        isOpen={isClassQrOpen}
+        isOpen={isAdminUser && isClassQrOpen}
         onClose={() => setIsClassQrOpen(false)}
         isStudentOnlyPreview={isStudentOnlyPreview}
         onToggleStudentOnlyPreview={handleToggleStudentOnlyPreview}
       />
 
-      <FirebaseGuideModal isOpen={isGuideOpen} onClose={() => setIsGuideOpen(false)} />
+      <FirebaseGuideModal
+        isOpen={(isAdminUser || activePortal === 'admin') && isGuideOpen}
+        onClose={() => setIsGuideOpen(false)}
+      />
 
       <SaptienPayCheckoutModal />
 
