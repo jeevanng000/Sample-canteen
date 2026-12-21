@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Check,
   CheckCircle2,
@@ -71,7 +72,7 @@ export const PaymentTermsModal: React.FC<PaymentTermsModalProps> = ({
     [selectedCategory, searchQuery]
   );
 
-  if (!isOpen && !isClosing) return null;
+  if ((!isOpen && !isClosing) || typeof document === 'undefined') return null;
 
   const handleAnimatedClose = () => {
     setIsClosing(true);
@@ -94,14 +95,14 @@ export const PaymentTermsModal: React.FC<PaymentTermsModalProps> = ({
     }, 145);
   };
 
-  return (
+  return createPortal(
     <div
       role="dialog"
       aria-modal="true"
       aria-label="Payment Terms and Conditions"
       data-testid="payment-terms-modal"
       onClick={handleAnimatedClose}
-      className={`fixed inset-0 z-50 flex items-end justify-center bg-slate-950/65 p-0 lg:backdrop-blur-xs sm:items-center sm:p-4 ${
+      className={`fixed inset-0 z-[75] flex items-end justify-center bg-slate-950/65 p-0 lg:backdrop-blur-xs sm:items-center sm:p-4 ${
         isClosing ? 'animate-terms-backdrop-out' : 'animate-terms-backdrop-in'
       }`}
     >
@@ -333,6 +334,7 @@ export const PaymentTermsModal: React.FC<PaymentTermsModalProps> = ({
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

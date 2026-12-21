@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Copy,
   CreditCard,
+  Download,
   ExternalLink,
   Lock,
   QrCode,
@@ -51,6 +52,7 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
   const [upiUtr, setUpiUtr] = useState('');
   const [copiedVpa, setCopiedVpa] = useState(false);
   const [copiedAmount, setCopiedAmount] = useState(false);
+  const [savedQr, setSavedQr] = useState(false);
   const [cardNumber, setCardNumber] = useState('');
   const [expiry, setExpiry] = useState('');
   const [cvv, setCvv] = useState('');
@@ -150,6 +152,42 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
     }
     setCopiedAmount(true);
     window.setTimeout(() => setCopiedAmount(false), 2000);
+  };
+
+  const handleSaveQrPng = () => {
+    if (qrMatrix.length === 0 || typeof document === 'undefined') return;
+    try {
+      const moduleCount = qrMatrix.length;
+      const totalModules = moduleCount + quietZone * 2;
+      const scale = Math.max(8, Math.floor(440 / totalModules));
+      const size = totalModules * scale;
+      const canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, size, size);
+      ctx.fillStyle = '#0f172a';
+      for (let r = 0; r < moduleCount; r++) {
+        for (let c = 0; c < qrMatrix[r].length; c++) {
+          if (qrMatrix[r][c]) {
+            ctx.fillRect((c + quietZone) * scale, (r + quietZone) * scale, scale, scale);
+          }
+        }
+      }
+      const dataUrl = canvas.toDataURL('image/png');
+      const link = document.createElement('a');
+      link.href = dataUrl;
+      link.download = `saptien-upi-${session.orderId.slice(-6)}.png`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setSavedQr(true);
+      window.setTimeout(() => setSavedQr(false), 3000);
+    } catch {
+      // ignore canvas/download errors
+    }
   };
 
   const submitAuthorization = async (simulateOutcome: 'success' | 'decline') => {
@@ -355,7 +393,7 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
             {merchantVpaCheck.valid && upiUri && qrViewBox > 0 ? (
               <>
                 <p className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  Step 1 · Pay ₹{session.amount} via GPay, PhonePe, Paytm, or BHIM
+                  Step 1 · Pay ₹{session.amount} via Paytm, GPay, PhonePe, or BHIM
                 </p>
                 <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5">
                   <span
@@ -367,24 +405,24 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
                   <button
                     type="button"
                     onClick={handleCopyVpa}
-                    className="inline-flex min-h-[28px] items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-0.5 font-mono text-[10px] font-bold text-slate-800 hover:bg-slate-100 dark:border-white/20 dark:bg-slate-900 dark:text-slate-200 cursor-pointer"
+                    className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-mono text-[11px] font-bold text-slate-800 hover:bg-slate-100 dark:border-white/20 dark:bg-slate-900 dark:text-slate-200 cursor-pointer"
                   >
                     {copiedVpa ? (
-                      <Check className="h-3 w-3 text-emerald-600" />
+                      <Check className="h-3.5 w-3.5 text-emerald-600" />
                     ) : (
-                      <Copy className="h-3 w-3" />
+                      <Copy className="h-3.5 w-3.5" />
                     )}
                     <span>{copiedVpa ? 'UPI Copied' : 'Copy UPI ID'}</span>
                   </button>
                   <button
                     type="button"
                     onClick={handleCopyAmount}
-                    className="inline-flex min-h-[28px] items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-0.5 font-mono text-[10px] font-bold text-slate-800 hover:bg-slate-100 dark:border-white/20 dark:bg-slate-900 dark:text-slate-200 cursor-pointer"
+                    className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-mono text-[11px] font-bold text-slate-800 hover:bg-slate-100 dark:border-white/20 dark:bg-slate-900 dark:text-slate-200 cursor-pointer"
                   >
                     {copiedAmount ? (
-                      <Check className="h-3 w-3 text-emerald-600" />
+                      <Check className="h-3.5 w-3.5 text-emerald-600" />
                     ) : (
-                      <Copy className="h-3 w-3" />
+                      <Copy className="h-3.5 w-3.5" />
                     )}
                     <span>{copiedAmount ? 'Copied' : `Copy ₹${session.amount}`}</span>
                   </button>
@@ -403,17 +441,35 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
                   </svg>
                 </div>
 
-                <a
-                  href={upiUri}
-                  data-testid="checkout-upi-app-link"
-                  className="mt-3 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-slate-900 bg-slate-900 px-4 py-2 text-xs font-extrabold text-white shadow-xs transition hover:bg-slate-800 dark:border-white dark:bg-white dark:text-slate-950 dark:hover:bg-slate-200"
-                >
-                  <Smartphone className="h-4 w-4" />
-                  <span>Open UPI App · Pay ₹{session.amount}</span>
-                </a>
+                <div className="mt-3 grid w-full grid-cols-1 gap-2 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    data-testid="checkout-save-qr-btn"
+                    onClick={handleSaveQrPng}
+                    className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-slate-900 bg-slate-900 px-3 py-2 text-xs font-extrabold text-white shadow-xs transition hover:bg-slate-800 dark:border-white dark:bg-white dark:text-slate-950 dark:hover:bg-slate-200 cursor-pointer"
+                  >
+                    {savedQr ? (
+                      <Check className="h-4 w-4 text-emerald-500" />
+                    ) : (
+                      <Download className="h-4 w-4" />
+                    )}
+                    <span>{savedQr ? 'QR Saved to Photos' : 'Save QR for Paytm / GPay'}</span>
+                  </button>
+
+                  <a
+                    href={upiUri}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-testid="checkout-upi-app-link"
+                    className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-extrabold text-slate-900 shadow-xs transition hover:bg-slate-100 dark:border-white/25 dark:bg-slate-900 dark:text-white dark:hover:bg-slate-800"
+                  >
+                    <Smartphone className="h-4 w-4" />
+                    <span>Open UPI App · ₹{session.amount}</span>
+                  </a>
+                </div>
 
                 <p className="mt-2 rounded-xl border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[10px] font-semibold leading-relaxed text-amber-950 dark:border-amber-500/35 dark:bg-amber-950/45 dark:text-amber-200">
-                  Pay the exact amount <strong>₹{session.amount}</strong>. If your app blocks links from a browser, scan the QR or tap <strong>Copy UPI ID</strong> and pay directly inside GPay/PhonePe/Paytm.
+                  Paying on the same phone? Tap <strong>Save QR for Paytm / GPay</strong> and use <em>Scan from Gallery</em>, or tap <strong>Copy UPI ID</strong> and pay inside Paytm/GPay/PhonePe (direct browser app links are often blocked for personal UPI IDs).
                 </p>
               </>
             ) : (

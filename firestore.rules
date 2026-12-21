@@ -55,24 +55,22 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
     }
 
-    function isAdmin() {
-      return isBootstrappedAdmin() || (
-        isSignedIn() &&
+    function isRoleIn(allowedRoles) {
+      return isSignedIn() &&
         exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-        userRole() == 'admin'
-      );
+        userRole() in allowedRoles;
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || isRoleIn(['admin']);
     }
 
     function isKitchenOrAdmin() {
-      return isAdmin() || (
+      return isBootstrappedAdmin() || (
         isSignedIn() &&
         request.auth.token.email == 'chef.murugan@snpsu.edu.in' &&
         request.auth.token.email_verified == true
-      ) || (
-        isSignedIn() &&
-        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-        userRole() == 'kitchen'
-      );
+      ) || isRoleIn(['admin', 'kitchen']);
     }
 
     function settingsDoc() {
@@ -261,10 +259,12 @@ service cloud.firestore {
     }
 
     // Discount may never exceed the canteen's configured quietSlotDiscount when settings/global exists.
+    // Short-circuit discount == 0 so zero-discount orders spend 0 settings/global lookups.
     function isDiscountWithinPolicy(data) {
       return data.discount <= 500 &&
         data.discount <= data.subtotal - 1 &&
         (
+          data.discount == 0 ||
           !exists(/databases/$(database)/documents/settings/global) ||
           !('quietSlotDiscount' in settingsDoc().data) ||
           data.discount <= settingsDoc().data.quietSlotDiscount
@@ -486,7 +486,6 @@ service cloud.firestore {
         (!('dateStr' in existing()) || !('dateStr' in incoming()) || incoming().dateStr == existing().dateStr) &&
         (!('timeStr' in existing()) || !('timeStr' in incoming()) || incoming().timeStr == existing().timeStr) &&
         (
-          isKitchenOrAdmin() ||
           (
             isValidSlotBooking(incoming()) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['bookedCount', 'updatedAt']) &&
@@ -494,7 +493,8 @@ service cloud.firestore {
             (incoming().bookedCount == existing().bookedCount + 1 ||
               (incoming().bookedCount == existing().bookedCount - 1 && existing().bookedCount > 1) ||
               (incoming().bookedCount == 0 && existing().bookedCount == 1))
-          )
+          ) ||
+          isKitchenOrAdmin()
         );
       allow delete: if isAdmin() && isValidId(slotId);
     }
@@ -518,8 +518,8 @@ service cloud.firestore {
             incoming().dateStr == dateStr &&
             incoming().diff(existing()).affectedKeys().hasOnly(['dateStr', 'lastToken', 'updatedAt']) &&
             (
-              (isKitchenOrAdmin() && incoming().lastToken == existing().lastToken) ||
-              incoming().lastToken == existing().lastToken + 1
+              incoming().lastToken == existing().lastToken + 1 ||
+              (isKitchenOrAdmin() && incoming().lastToken == existing().lastToken)
             )
           ) ||
           (
@@ -568,14 +568,12 @@ service cloud.firestore {
         (
           !('paymentVerificationStatus' in incoming()) ||
           incoming().paymentVerificationStatus == 'pending_utr' ||
-          (incoming().paymentVerificationStatus == 'sandbox' && isCanteenInTestMode()) ||
           (incoming().paymentMode == 'wallet' && incoming().paymentVerificationStatus == 'verified') ||
+          (incoming().paymentVerificationStatus == 'sandbox' && isCanteenInTestMode()) ||
           isKitchenOrAdmin()
         ) &&
         (
           incoming().paymentMode != 'wallet' || (
-            existsAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)) &&
-            getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.lastTxnId == incoming().paymentId &&
             existsAfter(/databases/$(database)/documents/wallet_txns/$(incoming().paymentId)) &&
             getAfter(/databases/$(database)/documents/wallet_txns/$(incoming().paymentId)).data.uid == request.auth.uid &&
             getAfter(/databases/$(database)/documents/wallet_txns/$(incoming().paymentId)).data.type == 'debit' &&
@@ -585,13 +583,13 @@ service cloud.firestore {
           )
         ) &&
         matchesMenuCatalog(incoming().items[0]) &&
-        matchesMenuCatalog(incoming().items[1 < incoming().items.size() ? 1 : 0]) &&
-        matchesMenuCatalog(incoming().items[2 < incoming().items.size() ? 2 : 0]) &&
-        matchesMenuCatalog(incoming().items[3 < incoming().items.size() ? 3 : 0]) &&
-        matchesMenuCatalog(incoming().items[4 < incoming().items.size() ? 4 : 0]) &&
-        matchesMenuCatalog(incoming().items[5 < incoming().items.size() ? 5 : 0]) &&
-        matchesMenuCatalog(incoming().items[6 < incoming().items.size() ? 6 : 0]) &&
-        matchesMenuCatalog(incoming().items[7 < incoming().items.size() ? 7 : 0]);
+        (incoming().items.size() <= 1 || matchesMenuCatalog(incoming().items[1])) &&
+        (incoming().items.size() <= 2 || matchesMenuCatalog(incoming().items[2])) &&
+        (incoming().items.size() <= 3 || matchesMenuCatalog(incoming().items[3])) &&
+        (incoming().items.size() <= 4 || matchesMenuCatalog(incoming().items[4])) &&
+        (incoming().items.size() <= 5 || matchesMenuCatalog(incoming().items[5])) &&
+        (incoming().items.size() <= 6 || matchesMenuCatalog(incoming().items[6])) &&
+        (incoming().items.size() <= 7 || matchesMenuCatalog(incoming().items[7]));
       allow update: if isSignedIn() && isValidId(orderId) && isValidOrderUpdate(incoming()) &&
         incoming().userId == existing().userId &&
         incoming().userEmail == existing().userEmail &&
@@ -675,7 +673,6 @@ service cloud.firestore {
         incoming().uid == existing().uid &&
         incoming().currency == existing().currency &&
         (
-          isKitchenOrAdmin() ||
           (
             request.auth.uid == uid &&
             incoming().balance >= 0 &&
@@ -687,12 +684,9 @@ service cloud.firestore {
             getAfter(/databases/$(database)/documents/wallet_txns/$(incoming().lastTxnId)).data.type == 'debit' &&
             getAfter(/databases/$(database)/documents/wallet_txns/$(incoming().lastTxnId)).data.reason == 'order_payment' &&
             getAfter(/databases/$(database)/documents/wallet_txns/$(incoming().lastTxnId)).data.amount == (existing().balance - incoming().balance) &&
-            ('orderId' in getAfter(/databases/$(database)/documents/wallet_txns/$(incoming().lastTxnId)).data) &&
-            existsAfter(/databases/$(database)/documents/orders/$(getAfter(/databases/$(database)/documents/wallet_txns/$(incoming().lastTxnId)).data.orderId)) &&
-            getAfter(/databases/$(database)/documents/orders/$(getAfter(/databases/$(database)/documents/wallet_txns/$(incoming().lastTxnId)).data.orderId)).data.paymentMode == 'wallet' &&
-            getAfter(/databases/$(database)/documents/orders/$(getAfter(/databases/$(database)/documents/wallet_txns/$(incoming().lastTxnId)).data.orderId)).data.paymentId == incoming().lastTxnId &&
-            getAfter(/databases/$(database)/documents/orders/$(getAfter(/databases/$(database)/documents/wallet_txns/$(incoming().lastTxnId)).data.orderId)).data.totalAmount == (existing().balance - incoming().balance)
-          )
+            ('orderId' in getAfter(/databases/$(database)/documents/wallet_txns/$(incoming().lastTxnId)).data)
+          ) ||
+          isKitchenOrAdmin()
         );
       allow delete: if false;
     }
@@ -700,18 +694,11 @@ service cloud.firestore {
     // 8. Saptien Wallet History: Immutable ledger entries.
     //    Refund txn IDs are deterministic (wal_ref_<orderId>) so duplicate refunds are impossible.
     match /wallet_txns/{txnId} {
-      allow get: if isSignedIn() && isValidId(txnId) && (isKitchenOrAdmin() || resource.data.uid == request.auth.uid);
-      allow list: if isSignedIn() && (isKitchenOrAdmin() || resource.data.uid == request.auth.uid);
+      allow get: if isSignedIn() && isValidId(txnId) && (request.auth.uid == resource.data.uid || isKitchenOrAdmin());
+      allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || isKitchenOrAdmin());
       allow create: if isSignedIn() && isValidId(txnId) && isValidWalletTxn(incoming()) &&
         incoming().id == txnId &&
         (
-          (
-            isKitchenOrAdmin() &&
-            (
-              incoming().reason != 'refund' ||
-              (('orderId' in incoming()) && txnId == ('wal_ref_' + incoming().orderId) && incoming().type == 'credit')
-            )
-          ) ||
           (
             request.auth.uid == incoming().uid &&
             incoming().type == 'debit' &&
@@ -722,11 +709,14 @@ service cloud.firestore {
             exists(/databases/$(database)/documents/wallets/$(request.auth.uid)) &&
             existsAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)) &&
             getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.lastTxnId == txnId &&
-            getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.balance == (get(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.balance - incoming().amount) &&
-            existsAfter(/databases/$(database)/documents/orders/$(incoming().orderId)) &&
-            getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.paymentMode == 'wallet' &&
-            getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.paymentId == txnId &&
-            getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.totalAmount == incoming().amount
+            getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.balance == (get(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.balance - incoming().amount)
+          ) ||
+          (
+            isKitchenOrAdmin() &&
+            (
+              incoming().reason != 'refund' ||
+              (('orderId' in incoming()) && txnId == ('wal_ref_' + incoming().orderId) && incoming().type == 'credit')
+            )
           )
         );
       allow update, delete: if false;

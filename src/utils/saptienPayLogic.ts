@@ -382,7 +382,7 @@ export function validateUpiUtr(rawUtr: string): {
     .trim()
     .toUpperCase()
     .replace(
-      /^(?:UPI\s*(?:REF(?:ERENCE)?|TRANS(?:ACTION)?|TXN)(?:\s*(?:NO\.?|ID))?|UTR(?:\s*(?:NO\.?|ID))?|RRN(?:\s*NO\.?)?|TXN\s*(?:ID|NO\.?)|REF(?:\s*NO\.?)?)[:#\s.-]*/i,
+      /^(?:(?:PAYTM|PHONEPE|GPAY|GOOGLE\s*PAY|BHIM)\s+)?(?:UPI\s*)?(?:REF(?:ERENCE)?|TRANS(?:ACTION)?|TXN|UTR|RRN)(?:\s*\.?\s*(?:NO\.?|NUMBER|ID))?[:#\s.-]*/i,
       ''
     )
     .replace(/[\s\-:]+/g, '');

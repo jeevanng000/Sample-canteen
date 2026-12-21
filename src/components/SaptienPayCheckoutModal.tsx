@@ -1,4 +1,5 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { useCanteen } from '../services/canteenContext';
 import { SaptienPayCheckoutPanel } from './SaptienPayCheckoutPanel';
@@ -11,11 +12,11 @@ export const SaptienPayCheckoutModal: React.FC = () => {
     cancelPendingGatewaySession,
   } = useCanteen();
 
-  if (!pendingGatewaySession) return null;
+  if (!pendingGatewaySession || typeof document === 'undefined') return null;
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-3 sm:p-4 lg:backdrop-blur-xs"
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/75 p-3 sm:p-4 lg:backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
       aria-label="SaptienPay Payment Gateway Checkout"
@@ -38,6 +39,7 @@ export const SaptienPayCheckoutModal: React.FC = () => {
           onCancel={() => cancelPendingGatewaySession()}
         />
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

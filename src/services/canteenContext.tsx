@@ -2150,12 +2150,12 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const cleanItem: MenuItem = {
       id: itemId,
       name: item.name.trim().slice(0, 120),
-      price: Math.max(1, Number(item.price) || 20),
+      price: Math.min(5000, Math.max(1, Math.round(Number(item.price) || 20))),
       category: item.category,
       photo: item.photo || SEED_SOUTH_INDIAN_MENU[0].photo,
       isVeg: Boolean(item.isVeg),
       description: item.description.trim().slice(0, 400),
-      prepTimeMinutes: Math.max(1, Number(item.prepTimeMinutes) || 8),
+      prepTimeMinutes: Math.min(120, Math.max(1, Math.round(Number(item.prepTimeMinutes) || 8))),
       available: Boolean(item.available) && finalInventory > 0,
       inventoryCount: finalInventory,
     };
@@ -3287,6 +3287,9 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       ...(settledMerchantUpiId ? { merchantUpiId: settledMerchantUpiId.slice(0, 100) } : {}),
       refundStatus: 'none',
       maxPrepTimeMinutes: Math.max(1, Math.round(snapshot.maxPrepTimeMinutes)),
+      ...(currentUser.gender === 'male' || currentUser.gender === 'female'
+        ? { customerGender: currentUser.gender }
+        : {}),
       createdAtMs: nowMs,
       updatedAtMs: nowMs,
     };

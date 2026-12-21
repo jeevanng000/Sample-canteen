@@ -466,14 +466,19 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
       slots[0]?.slotId ||
       'slot_auto';
 
+    const resolvedChannel: 'saptienpay' | 'wallet' | 'test' =
+      paymentChannel === 'test' && !settings.testMode ? 'saptienpay' : paymentChannel;
+
     setPlacingOrder(true);
+    if (resolvedChannel === 'saptienpay') {
+      setIsCartDrawerOpen(false);
+    }
     try {
       await placeOrder({
         orderType,
         tableNumber,
         slotId: fallbackSlotId,
-        paymentChannel:
-          paymentChannel === 'test' && !settings.testMode ? 'saptienpay' : paymentChannel,
+        paymentChannel: resolvedChannel,
       });
       setIsCartDrawerOpen(false);
       onOrderPlaced();

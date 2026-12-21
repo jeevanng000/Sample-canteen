@@ -178,5 +178,7 @@ test('IRL merchant payout validators check IFSC, masked bank account, GSTIN, FSS
   assert.equal(validateUpiUtr('UTR: 4351 8902-4612').valid, true);
   assert.equal(validateUpiUtr('UTR: 4351 8902-4612').normalized, '435189024612');
   assert.equal(validateUpiUtr('UPI Ref No. 987654321012').normalized, '987654321012');
+  assert.equal(validateUpiUtr('UPI Ref. No: 4351 8902 4612').normalized, '435189024612');
+  assert.equal(validateUpiUtr('Paytm UPI Ref No: 435189024612').normalized, '435189024612');
   assert.equal(validateUpiUtr('REF: 1234').valid, false);
 });

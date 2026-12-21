@@ -570,6 +570,9 @@ test('firestore.rules and DRAFT_firestore.rules are identical and enforce catalo
   assert.ok(rules.includes('data.items.size() <= 8'), 'Must cap order lines at 8 to stay within Firestore get() limits');
   assert.ok(rules.includes('is int'), 'Must enforce integer types on numeric counters, quantities, and INR amounts');
   assert.ok(rules.includes("affectedKeys().hasOnly(['bookedCount', 'updatedAt'])"), 'Slot updates move only bookedCount/updatedAt');
+  assert.ok(rules.includes('incoming().items.size() <= 1 || matchesMenuCatalog(incoming().items[1])'), 'Must short-circuit matchesMenuCatalog by cart item count');
+  assert.ok(rules.includes('data.discount == 0 ||'), 'Must short-circuit settings/global read when discount is 0');
+  assert.ok(rules.includes('function isRoleIn(allowedRoles)'), 'Must share single-lookup role helper across admin and kitchen checks');
 });
 
 test('Dirty Dozen + extended security cases reject all adversarial payloads', () => {
