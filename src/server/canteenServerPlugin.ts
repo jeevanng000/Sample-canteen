@@ -12,6 +12,7 @@ import {
   validateRefundRequest,
   type CanteenOrder,
   type PaymentLedgerRecord,
+  type PendingPaidOrderSync,
   type UserRole,
   type WalletAccount,
   type WalletTxn,
@@ -879,11 +880,13 @@ async function computeServerOrderQuote(params: {
         `Insufficient stock for "${String(menuDoc.name || line.itemId)}" (only ${menuDoc.inventoryCount} left).`
       );
     }
-    const price = Number(menuDoc.price);
-    if (!Number.isFinite(price) || price < 1 || price > 5000) {
+    const rawPrice = Number(menuDoc.price);
+    if (!Number.isFinite(rawPrice) || !Number.isInteger(rawPrice) || rawPrice < 1 || rawPrice > 5000) {
       throw new HttpRequestError(500, `Invalid catalog price for "${line.itemId}".`);
     }
-    const prepTimeMinutes = Math.min(120, Math.max(1, Math.round(Number(menuDoc.prepTimeMinutes || 8))));
+    const price = rawPrice;
+    const rawPrep = Number(menuDoc.prepTimeMinutes ?? 8);
+    const prepTimeMinutes = Math.min(120, Math.max(1, Math.round(Number.isFinite(rawPrep) ? rawPrep : 8)));
     maxPrepTimeMinutes = Math.max(maxPrepTimeMinutes, prepTimeMinutes);
 
     quotedItems.push({
@@ -1501,13 +1504,30 @@ export async function handleCanteenApiRequest(
       }
 
       if (paymentMode === 'saptienpay') {
+        const sessionById = sessionId
+          ? durableServerStore.saptienPaySessions.get(sessionId)
+          : undefined;
+        if (sessionById && sessionById.orderId !== orderId) {
+          sendJson(res, 409, {
+            verified: false,
+            error: 'Payment session belongs to a different orderId.',
+          });
+          return true;
+        }
         const session =
-          durableServerStore.saptienPaySessions.get(sessionId) ||
+          sessionById ||
           Array.from(durableServerStore.saptienPaySessions.values()).find(
-            (s) => s.orderId === orderId && s.paymentId === paymentId
+            (s) => s.orderId === orderId && (!paymentId || s.paymentId === paymentId)
           );
         if (!session) {
           sendJson(res, 404, { verified: false, error: 'SaptienPay session not found.' });
+          return true;
+        }
+        if (paymentId && session.paymentId && session.paymentId !== paymentId) {
+          sendJson(res, 409, {
+            verified: false,
+            error: 'Payment ID does not match the recorded SaptienPay session.',
+          });
           return true;
         }
         const ownerUid = durableServerStore.saptienPaySessionOwners.get(session.sessionId);
@@ -1523,12 +1543,34 @@ export async function handleCanteenApiRequest(
           });
           return true;
         }
+        if (settingsDoc.testMode && session.isTestMode === false) {
+          sendJson(res, 403, {
+            verified: false,
+            error: 'Live payment sessions cannot be verified in test mode.',
+          });
+          return true;
+        }
         if (session.status !== 'PAID' || session.amount !== Math.round(expectedAmount)) {
           sendJson(res, 409, {
             verified: false,
             error: 'Payment session is not PAID for the expected order total.',
           });
           return true;
+        }
+        // Replay guard: a paymentId may never be attached to more than one orderId.
+        const boundOrderId = session.paymentId
+          ? durableServerStore.consumedPaymentIds.get(session.paymentId)
+          : undefined;
+        if (boundOrderId && boundOrderId !== orderId) {
+          sendJson(res, 409, {
+            verified: false,
+            error: 'This payment reference has already been used for another order.',
+          });
+          return true;
+        }
+        if (session.paymentId && !boundOrderId) {
+          durableServerStore.consumedPaymentIds.set(session.paymentId, orderId);
+          await durableServerStore.persist();
         }
         sendJson(res, 200, {
           verified: true,
@@ -1572,6 +1614,135 @@ export async function handleCanteenApiRequest(
       }
 
       sendJson(res, 400, { verified: false, error: 'Unsupported paymentMode. Use saptienpay, wallet, or test.' });
+      return true;
+    }
+
+    // Durable pending paid-order recovery queue: ensures no PAID order is ever lost
+    // if the student's phone loses signal or reloads between payment and Firestore commit.
+    if (cleanPath === '/api/orders/pending-sync' && method === 'GET') {
+      if (!caller.authenticated || caller.kind === 'api_token') {
+        sendJson(res, 401, { error: 'Authentication required.' });
+        return true;
+      }
+      const isStaff = caller.role === 'admin' || caller.role === 'kitchen';
+      const records = Array.from(durableServerStore.pendingOrderSyncs.values())
+        .filter((r) => isStaff || r.userId === caller.uid)
+        .sort((a, b) => b.createdAtMs - a.createdAtMs);
+      sendJson(res, 200, { pending: records });
+      return true;
+    }
+
+    if (cleanPath === '/api/orders/pending-sync' && method === 'POST') {
+      if (!caller.authenticated || caller.kind === 'api_token') {
+        sendJson(res, 401, { error: 'Authentication required.' });
+        return true;
+      }
+      const body = await readJsonBody(req);
+      const orderId = String(body.orderId || '').trim();
+      const sessionId = String(body.sessionId || '').trim();
+      const paymentId = String(body.paymentId || '').trim();
+      if (!ORDER_ID_PATTERN.test(orderId) || !paymentId) {
+        sendJson(res, 400, { error: 'Valid orderId and paymentId are required.' });
+        return true;
+      }
+      const session =
+        (sessionId ? durableServerStore.saptienPaySessions.get(sessionId) : undefined) ||
+        Array.from(durableServerStore.saptienPaySessions.values()).find(
+          (s) => s.orderId === orderId && s.paymentId === paymentId
+        );
+      if (!session || session.orderId !== orderId || session.status !== 'PAID') {
+        sendJson(res, 409, { error: 'Matching PAID SaptienPay session not found.' });
+        return true;
+      }
+      const ownerUid = durableServerStore.saptienPaySessionOwners.get(session.sessionId);
+      if (ownerUid !== caller.uid) {
+        sendJson(res, 403, { error: 'Forbidden: payment session belongs to another user.' });
+        return true;
+      }
+      const rawItems = Array.isArray(body.items) ? body.items.slice(0, MAX_ORDER_LINES) : [];
+      if (rawItems.length === 0) {
+        sendJson(res, 400, { error: 'Order items are required to save a recovery record.' });
+        return true;
+      }
+      const items = rawItems
+        .map((it) => {
+          const obj = (it || {}) as Record<string, unknown>;
+          return {
+            itemId: String(obj.itemId || '').trim().slice(0, 128),
+            name: String(obj.name || '').trim().slice(0, 160),
+            price: Math.max(1, Math.round(Number(obj.price || 0))),
+            quantity: Math.min(9, Math.max(1, Math.floor(Number(obj.quantity || 1)))),
+            isVeg: Boolean(obj.isVeg),
+            prepTimeMinutes: Math.min(120, Math.max(1, Math.round(Number(obj.prepTimeMinutes || 5)))),
+          };
+        })
+        .filter((it) => it.itemId && it.name);
+      if (items.length === 0) {
+        sendJson(res, 400, { error: 'No valid order items provided.' });
+        return true;
+      }
+      const subtotal = items.reduce((sum, it) => sum + it.price * it.quantity, 0);
+      const totalAmount = session.amount;
+      const discount = Math.max(0, subtotal - totalAmount);
+      const existing = durableServerStore.pendingOrderSyncs.get(orderId);
+      const record: PendingPaidOrderSync = {
+        orderId,
+        userId: caller.uid,
+        userEmail: String(body.userEmail || caller.email || session.customerEmail || '').trim().slice(0, 160),
+        userName: String(body.userName || session.customerName || 'Guest').trim().slice(0, 120),
+        studentStaffId: String(body.studentStaffId || 'VISITOR').trim().slice(0, 64),
+        orderType: body.orderType === 'dine_in' ? 'dine_in' : 'takeaway',
+        tableNumber: String(body.tableNumber || '').trim().slice(0, 32),
+        slotId: String(body.slotId || '').trim().slice(0, 64),
+        slotTime: String(body.slotTime || '').trim().slice(0, 10),
+        dateStr: String(body.dateStr || '').trim().slice(0, 16),
+        items,
+        subtotal,
+        discount,
+        totalAmount,
+        maxPrepTimeMinutes: Math.min(120, Math.max(1, Math.round(Number(body.maxPrepTimeMinutes || 8)))),
+        paymentMode: session.isTestMode === false ? 'saptienpay' : 'test',
+        paymentId: session.paymentId || paymentId,
+        sessionId: session.sessionId,
+        ...(session.upiUtr ? { upiUtr: session.upiUtr } : {}),
+        ...(session.instrumentLabel ? { paymentChannelLabel: session.instrumentLabel } : {}),
+        ...(session.merchantUpiId ? { merchantUpiId: session.merchantUpiId } : {}),
+        paymentVerificationStatus: session.isTestMode === false ? 'pending_utr' : 'sandbox',
+        createdAtMs: existing?.createdAtMs || Date.now(),
+        lastError: typeof body.lastError === 'string' ? body.lastError.slice(0, 240) : existing?.lastError,
+        attempts: Math.max(existing?.attempts || 0, Math.floor(Number(body.attempts || 0))),
+      };
+      durableServerStore.pendingOrderSyncs.set(orderId, record);
+      if (session.paymentId) {
+        durableServerStore.consumedPaymentIds.set(session.paymentId, orderId);
+      }
+      await durableServerStore.persist();
+      sendJson(res, 200, { ok: true, pending: record });
+      return true;
+    }
+
+    const resolvePendingMatch = /^\/api\/orders\/pending-sync\/([A-Za-z0-9_-]+)\/resolve$/.exec(
+      cleanPath
+    );
+    if (resolvePendingMatch && method === 'POST') {
+      if (!caller.authenticated || caller.kind === 'api_token') {
+        sendJson(res, 401, { error: 'Authentication required.' });
+        return true;
+      }
+      const orderId = resolvePendingMatch[1];
+      const existing = durableServerStore.pendingOrderSyncs.get(orderId);
+      if (!existing) {
+        sendJson(res, 200, { ok: true, resolved: false });
+        return true;
+      }
+      const isStaff = caller.role === 'admin' || caller.role === 'kitchen';
+      if (existing.userId !== caller.uid && !isStaff) {
+        sendJson(res, 403, { error: 'Forbidden: cannot resolve another user pending order.' });
+        return true;
+      }
+      durableServerStore.pendingOrderSyncs.delete(orderId);
+      await durableServerStore.persist();
+      sendJson(res, 200, { ok: true, resolved: true, orderId });
       return true;
     }
 
@@ -2125,13 +2296,18 @@ export async function handleCanteenApiRequest(
 
       if (liveSettings !== null) {
         effectiveTestMode = liveSettings.testMode === true;
-      } else if (!caller.authenticated && (isLocalDemoModeEnabled() || !isProductionEnv())) {
+      } else if (caller.authenticated) {
+        // NEVER silently downgrade an authenticated checkout to sandbox mode if
+        // Firestore settings/global could not be read — a sp_pay_test_* session
+        // would be rejected by live Firestore rules AFTER the student paid.
+        sendJson(res, 503, {
+          error: 'Could not verify live canteen payment mode. No payment was started — please retry.',
+        });
+        return true;
+      } else if (isLocalDemoModeEnabled() || !isProductionEnv()) {
         // Offline standalone gateway sandbox launcher (no Firebase user / no settings doc)
         effectiveTestMode = true;
-      } else if (isLocalDemoModeEnabled()) {
-        effectiveTestMode = true;
       } else {
-        // Fail closed when authenticated against a live backend whose settings cannot be read
         effectiveTestMode = false;
       }
 
@@ -2553,8 +2729,16 @@ export async function handleCanteenApiRequest(
         return true;
       }
 
-      // Prevent sandbox payment sessions from verifying against live canteen mode
+      // Prevent sandbox payment sessions from verifying against live canteen mode,
+      // and fail closed when live settings cannot be verified.
       const liveSettings = await resolveServerCanteenSettings(caller, options);
+      if (caller.authenticated && !liveSettings) {
+        sendJson(res, 503, {
+          verified: false,
+          error: 'Could not verify live canteen payment settings. Please retry.',
+        });
+        return true;
+      }
       if (liveSettings && !liveSettings.testMode && session.isTestMode !== false) {
         sendJson(res, 403, {
           verified: false,
@@ -2563,12 +2747,22 @@ export async function handleCanteenApiRequest(
         return true;
       }
 
-      if (expectedAmount !== undefined && expectedAmount !== session.amount) {
+      if (expectedAmount !== undefined && Math.round(expectedAmount) !== session.amount) {
         sendJson(res, 409, {
           verified: false,
           error: 'Captured payment amount does not match the expected order total.',
         });
         return true;
+      }
+      if (session.paymentId) {
+        const boundOrderId = durableServerStore.consumedPaymentIds.get(session.paymentId);
+        if (boundOrderId && boundOrderId !== orderId) {
+          sendJson(res, 409, {
+            verified: false,
+            error: 'This payment reference has already been used for another order.',
+          });
+          return true;
+        }
       }
       if (session.status !== 'PAID' || !session.paymentId || !session.receiptSignature) {
         sendJson(res, 409, {

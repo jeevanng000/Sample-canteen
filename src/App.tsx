@@ -434,6 +434,99 @@ export const SyncErrorBanner: React.FC = () => {
 };
 
 /**
+ * Shown whenever a customer's payment succeeded (money received) but the
+ * browser lost signal or hit a slot race before writing the order to Kitchen.
+ * Lets the student finish syncing with 1 tap without ever paying twice.
+ */
+export const PendingPaidOrderBanner: React.FC = () => {
+  const {
+    currentUser,
+    pendingPaidOrders,
+    retryingPaidOrderId,
+    retryPendingPaidOrder,
+  } = useCanteen();
+  const [bannerError, setBannerError] = useState<string | null>(null);
+  const [bannerSuccess, setBannerSuccess] = useState<string | null>(null);
+
+  const ownPending = currentUser
+    ? pendingPaidOrders.filter((r) => r.userId === currentUser.uid)
+    : [];
+
+  if (ownPending.length === 0 && !bannerSuccess) return null;
+
+  if (ownPending.length === 0 && bannerSuccess) {
+    return (
+      <div
+        role="status"
+        className="mx-auto mb-3 flex max-w-7xl items-center justify-between gap-3 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-xs font-semibold text-emerald-950 dark:border-emerald-700/60 dark:bg-emerald-950/60 dark:text-emerald-200"
+      >
+        <span>{bannerSuccess}</span>
+        <button
+          type="button"
+          onClick={() => setBannerSuccess(null)}
+          className="text-xs font-bold underline cursor-pointer"
+        >
+          Dismiss
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="mx-auto mb-3 max-w-7xl space-y-2 px-3 sm:px-6">
+      {ownPending.map((rec) => {
+        const isRetrying = retryingPaidOrderId === rec.orderId;
+        return (
+          <div
+            key={rec.orderId}
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-amber-400 bg-amber-50 px-4 py-3 text-xs text-amber-950 shadow-xs dark:border-amber-500/60 dark:bg-amber-950/60 dark:text-amber-100"
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 dark:text-amber-300" />
+              <div>
+                <p className="font-bold">
+                  Payment received (₹{rec.totalAmount}) — syncing your order to the Kitchen
+                </p>
+                <p className="mt-0.5 text-[11px] leading-relaxed">
+                  Do <strong>not</strong> pay again. Tap retry to send your order now
+                  {rec.upiUtr ? ` (UTR: ${rec.upiUtr})` : ` (Ref: ${rec.paymentId})`}.
+                </p>
+                {bannerError && (
+                  <p className="mt-1 font-semibold text-red-700 dark:text-red-300">{bannerError}</p>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={isRetrying}
+              onClick={async () => {
+                setBannerError(null);
+                setBannerSuccess(null);
+                try {
+                  const committed = await retryPendingPaidOrder(rec.orderId);
+                  if (committed) {
+                    setBannerSuccess(
+                      `Order #${committed.tokenNumber} sent to the Kitchen successfully!`
+                    );
+                  }
+                } catch (err) {
+                  setBannerError(err instanceof Error ? err.message : 'Retry failed.');
+                }
+              }}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-extrabold text-white hover:bg-amber-500 disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${isRetrying ? 'animate-spin' : ''}`} />
+              <span>{isRetrying ? 'Sending...' : 'Retry Sending Order'}</span>
+            </button>
+          </div>
+        );
+      })}
+    </div>
+  );
+};
+
+/**
  * WEBSITE 1: Student & Faculty Ordering Website (/ or /order)
  */
 const StudentOrderingWebsite: React.FC<{
@@ -1013,6 +1106,7 @@ const MainShell: React.FC = () => {
         onOpenClassQr={handleOpenClassQr}
       />
       <SyncErrorBanner />
+      <PendingPaidOrderBanner />
       <div
         className={
           isForcedPhoneShell

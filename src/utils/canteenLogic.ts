@@ -116,6 +116,34 @@ export interface CanteenOrder {
   updatedAtMs: number;
 }
 
+export interface PendingPaidOrderSync {
+  orderId: string;
+  userId: string;
+  userEmail: string;
+  userName: string;
+  studentStaffId: string;
+  orderType: OrderType;
+  tableNumber: string;
+  slotId: string;
+  slotTime: string;
+  dateStr: string;
+  items: OrderItemSnapshot[];
+  subtotal: number;
+  discount: number;
+  totalAmount: number;
+  maxPrepTimeMinutes: number;
+  paymentMode: 'saptienpay' | 'test';
+  paymentId: string;
+  sessionId: string;
+  upiUtr?: string;
+  paymentChannelLabel?: string;
+  merchantUpiId?: string;
+  paymentVerificationStatus: PaymentVerificationStatus;
+  createdAtMs: number;
+  lastError?: string;
+  attempts: number;
+}
+
 export type RushLevel = 'Calm' | 'Busy' | 'Packed';
 
 export interface RushMeterResult {

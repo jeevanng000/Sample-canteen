@@ -82,6 +82,7 @@ import {
   type OrderRateLimitStatus,
   type OrderStatus,
   type OrderType,
+  type PendingPaidOrderSync,
   type RushMeterResult,
   type SlotInfo,
   type ThemePreference,
@@ -241,6 +242,11 @@ interface CanteenContextValue {
   loadMoreOrders: () => Promise<void>;
   readyBannerOrder: CanteenOrder | null;
   dismissReadyBanner: () => void;
+  pendingPaidOrders: PendingPaidOrderSync[];
+  retryingPaidOrderId: string | null;
+  retryPendingPaidOrder: (orderId: string) => Promise<CanteenOrder | null>;
+  dismissPendingPaidOrder: (orderId: string) => Promise<void>;
+  refreshPendingPaidOrders: () => Promise<void>;
   pushPermission: BrowserPushPermissionState;
   pushAlertsEnabled: boolean;
   enableBrowserPushNotifications: () => Promise<BrowserPushPermissionState>;
@@ -293,6 +299,7 @@ const STORAGE_KEYS = {
   PRESENCE_TAB: 'saptien_presence_tab_v1',
   WALLETS: 'saptien_wallets_v1',
   WALLET_TXNS: 'saptien_wallet_txns_v1',
+  PENDING_PAID_ORDERS: 'saptien_pending_paid_orders_v1',
 };
 
 function buildInitialSampleState() {
@@ -689,6 +696,17 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const notifiedReadyOrderIdsRef = useRef<Set<string>>(new Set());
   const promptedFeedbackOrderIdsRef = useRef<Set<string>>(new Set());
   const [clockTick, setClockTick] = useState<number>(Date.now());
+  const [pendingPaidOrders, setPendingPaidOrders] = useState<PendingPaidOrderSync[]>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.PENDING_PAID_ORDERS);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+  const [retryingPaidOrderId, setRetryingPaidOrderId] = useState<string | null>(null);
+  const lastClockMinuteRef = useRef<number>(Math.floor(Date.now() / 60_000));
 
   // Latest orders snapshot for long-lived timers (no-show expiry) without stale closures.
   const ordersRef = useRef<CanteenOrder[]>(orders);
@@ -733,68 +751,102 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   };
 
-  // Persist demo-only local state. When signed into Firebase, never write
+  // Debounced persistence of demo-only local state. When signed into Firebase, never write
   // shared PII (users, orders) to localStorage so campus shared terminals stay clean.
+  // Debouncing avoids main-thread JSON.stringify jank on low-RAM mobile devices.
   useEffect(() => {
     if (isFirebaseConnectedUser) return;
-    try {
-      localStorage.setItem(STORAGE_KEYS.USERS_LIST, JSON.stringify(registeredUsers));
-    } catch {
-      // ignore
-    }
+    const t = window.setTimeout(() => {
+      try {
+        localStorage.setItem(STORAGE_KEYS.USERS_LIST, JSON.stringify(registeredUsers));
+      } catch {
+        // ignore
+      }
+    }, 300);
+    return () => window.clearTimeout(t);
   }, [registeredUsers, isFirebaseConnectedUser]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.MENU, JSON.stringify(menu));
-    } catch {
-      // ignore
-    }
+    const t = window.setTimeout(() => {
+      try {
+        localStorage.setItem(STORAGE_KEYS.MENU, JSON.stringify(menu));
+      } catch {
+        // ignore
+      }
+    }, 350);
+    return () => window.clearTimeout(t);
   }, [menu]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(settings));
-    } catch {
-      // ignore
-    }
+    const t = window.setTimeout(() => {
+      try {
+        localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(settings));
+      } catch {
+        // ignore
+      }
+    }, 250);
+    return () => window.clearTimeout(t);
   }, [settings]);
 
   useEffect(() => {
     if (isFirebaseConnectedUser) return;
-    try {
-      localStorage.setItem(STORAGE_KEYS.SLOTS, JSON.stringify(slotBookings));
-    } catch {
-      // ignore
-    }
+    const t = window.setTimeout(() => {
+      try {
+        localStorage.setItem(STORAGE_KEYS.SLOTS, JSON.stringify(slotBookings));
+      } catch {
+        // ignore
+      }
+    }, 300);
+    return () => window.clearTimeout(t);
   }, [slotBookings, isFirebaseConnectedUser]);
 
   useEffect(() => {
     if (isFirebaseConnectedUser) return;
-    try {
-      localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(orders));
-    } catch {
-      // ignore
-    }
+    const t = window.setTimeout(() => {
+      try {
+        localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(orders));
+      } catch {
+        // ignore
+      }
+    }, 300);
+    return () => window.clearTimeout(t);
   }, [orders, isFirebaseConnectedUser]);
 
   useEffect(() => {
     if (isFirebaseConnectedUser) return;
-    try {
-      localStorage.setItem(STORAGE_KEYS.WALLETS, JSON.stringify(demoWallets));
-    } catch {
-      // ignore
-    }
+    const t = window.setTimeout(() => {
+      try {
+        localStorage.setItem(STORAGE_KEYS.WALLETS, JSON.stringify(demoWallets));
+      } catch {
+        // ignore
+      }
+    }, 300);
+    return () => window.clearTimeout(t);
   }, [demoWallets, isFirebaseConnectedUser]);
 
   useEffect(() => {
     if (isFirebaseConnectedUser) return;
+    const t = window.setTimeout(() => {
+      try {
+        localStorage.setItem(STORAGE_KEYS.WALLET_TXNS, JSON.stringify(demoWalletTxns));
+      } catch {
+        // ignore
+      }
+    }, 300);
+    return () => window.clearTimeout(t);
+  }, [demoWalletTxns, isFirebaseConnectedUser]);
+
+  useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEYS.WALLET_TXNS, JSON.stringify(demoWalletTxns));
+      if (pendingPaidOrders.length === 0) {
+        localStorage.removeItem(STORAGE_KEYS.PENDING_PAID_ORDERS);
+      } else {
+        localStorage.setItem(STORAGE_KEYS.PENDING_PAID_ORDERS, JSON.stringify(pendingPaidOrders));
+      }
     } catch {
       // ignore
     }
-  }, [demoWalletTxns, isFirebaseConnectedUser]);
+  }, [pendingPaidOrders]);
 
   // Keep active demo user's wallet view synchronized when running in Demo mode
   useEffect(() => {
@@ -1466,7 +1518,13 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   useEffect(() => {
     const interval = setInterval(() => {
       const nowMs = Date.now();
-      setClockTick(nowMs);
+      // Only update clockTick once per minute to avoid unnecessary full-app re-renders
+      // every 15 seconds on low-RAM Android phones while still checking no-show expiry promptly.
+      const currentMinute = Math.floor(nowMs / 60_000);
+      if (currentMinute !== lastClockMinuteRef.current) {
+        lastClockMinuteRef.current = currentMinute;
+        setClockTick(nowMs);
+      }
       const expired = ordersRef.current.filter((ord) =>
         isOrderExpiredNoShow(ord, settings.noShowMinutes, nowMs)
       );
@@ -2290,32 +2348,12 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
     const resolvedSlotId = targetSlot.slotId;
 
-    // 1. Server-authoritative quiet-slot discount via /api/calculate-discount.
-    let serverDiscount = targetSlot.discountAmount;
-    try {
-      const discRes = await authorizedFetch('/api/calculate-discount', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          upcomingSlots: slots.map((s) => ({
-            slotId: s.slotId,
-            bookedCount: s.bookedCount,
-            capacity: s.capacity,
-          })),
-          selectedSlotId: resolvedSlotId,
-          configuredDiscount: settings.quietSlotDiscount,
-        }),
-      });
-      if (discRes.ok) {
-        const discData = await discRes.json();
-        serverDiscount = Number(discData.discountAmount || 0);
-      }
-    } catch {
-      serverDiscount = targetSlot.discountAmount;
-    }
+    // 1. Live Firebase quotes come strictly from POST /api/orders/quote (which already
+    // computes the authoritative quiet-slot discount server-side in a single round-trip).
+    // Local demo mode uses targetSlot.discountAmount directly.
+    const serverDiscount = targetSlot.discountAmount;
 
-    // 2. Read authoritative prices from the live server quote (for Firebase users)
-    // and fall back to the local snapshot strictly in Demo mode or offline quote failure.
+    // 2. Build local cart snapshot for validation & demo mode.
     const cartLineInputs = Object.entries(cart)
       .filter(([, qty]) => Number(qty) > 0)
       .map(([itemId, qty]) => ({ itemId, quantity: Math.floor(Number(qty)) }));
@@ -2444,6 +2482,11 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       settledUpiUtr = spAuth.upiUtr;
       settledPaymentChannelLabel = spAuth.paymentChannelLabel;
       settledMerchantUpiId = spAuth.merchantUpiId || settledMerchantUpiId;
+      if (!settings.testMode && spAuth.isTestMode !== false) {
+        throw new Error(
+          'Payment session was created in sandbox mode while live collection is active. No order was placed — please refresh and retry.'
+        );
+      }
       settledVerificationStatus = spAuth.isTestMode === false || Boolean(spAuth.upiUtr)
         ? 'pending_utr'
         : 'sandbox';
@@ -2483,8 +2526,47 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
           }),
         });
       } catch {
+        // Persist recovery payload even if verify-payment hit a transient network drop after capture
+        if (paymentWasCaptured) {
+          const recoveryRecord: PendingPaidOrderSync = {
+            orderId,
+            userId: currentUser.uid,
+            userEmail: currentUser.email,
+            userName: currentUser.fullName,
+            studentStaffId: currentUser.studentStaffId || 'VISITOR',
+            orderType: orderType === 'dine_in' ? 'dine_in' : 'takeaway',
+            tableNumber: orderType === 'dine_in' ? tableNumber.trim().slice(0, 32) : '',
+            slotId: resolvedSlotId,
+            slotTime: targetSlot.timeStr,
+            dateStr,
+            items: snapshot.items,
+            subtotal: Math.round(snapshot.subtotal),
+            discount: Math.round(snapshot.discount),
+            totalAmount: Math.round(snapshot.subtotal) - Math.round(snapshot.discount),
+            maxPrepTimeMinutes: Math.max(1, Math.round(snapshot.maxPrepTimeMinutes)),
+            paymentMode: 'saptienpay',
+            paymentId: settledPaymentId,
+            sessionId: settledSessionId,
+            ...(settledUpiUtr ? { upiUtr: settledUpiUtr } : {}),
+            ...(settledPaymentChannelLabel ? { paymentChannelLabel: settledPaymentChannelLabel } : {}),
+            ...(settledMerchantUpiId ? { merchantUpiId: settledMerchantUpiId } : {}),
+            paymentVerificationStatus: settledVerificationStatus,
+            createdAtMs: nowMs,
+            lastError: 'Network dropped while verifying payment with the server.',
+            attempts: 0,
+          };
+          setPendingPaidOrders((prev) => [
+            recoveryRecord,
+            ...prev.filter((r) => r.orderId !== orderId),
+          ]);
+          void authorizedFetch('/api/orders/pending-sync', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(recoveryRecord),
+          }).catch(() => null);
+        }
         throw new Error(
-          'Payment server could not be reached to confirm your payment. No order was placed.'
+          'Payment received, but the server could not be reached right now. Tap "Retry Sending Order" in the banner above to sync it to the Kitchen without paying again.'
         );
       }
 
@@ -2577,17 +2659,82 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
 
     let assignedToken = 101;
-
+    let committedSlotId = resolvedSlotId;
+    let committedSlotTime = targetSlot.timeStr;
     const slotDateStr = targetSlot.dateStr || dateStr;
+    const wholeOrderTotal = Math.round(snapshot.subtotal) - Math.round(snapshot.discount);
 
-    // 3. Atomic transaction: slot booking + daily token (#101, #102…) + order
-    // creation in ONE commit. This is the only path that writes orders, and the
-    // shared Firestore listeners push it to every other signed-in device.
-    try {
-      await runTransaction(db, async (tx) => {
-        const slotRef = doc(db, 'slots', resolvedSlotId);
-        const counterRef = doc(db, 'counters', dateStr);
+    // Save durable recovery record BEFORE attempting the Firestore write so even if the
+    // mobile browser tab dies or loses Wi-Fi mid-commit, the paid order is never lost.
+    const recoveryPayload: PendingPaidOrderSync | null = paymentWasCaptured
+      ? {
+          orderId,
+          userId: auth.currentUser!.uid,
+          userEmail: (currentUser.email || auth.currentUser?.email || 'guest@example.com').trim().slice(0, 160),
+          userName: (currentUser.fullName || auth.currentUser?.displayName || 'Guest').trim().slice(0, 120),
+          studentStaffId: (currentUser.studentStaffId || 'VISITOR').trim().slice(0, 64),
+          orderType: orderType === 'dine_in' ? 'dine_in' : 'takeaway',
+          tableNumber: orderType === 'dine_in' ? tableNumber.trim().slice(0, 32) : '',
+          slotId: resolvedSlotId,
+          slotTime: targetSlot.timeStr,
+          dateStr,
+          items: snapshot.items,
+          subtotal: Math.round(snapshot.subtotal),
+          discount: Math.round(snapshot.discount),
+          totalAmount: wholeOrderTotal,
+          maxPrepTimeMinutes: Math.max(1, Math.round(snapshot.maxPrepTimeMinutes)),
+          paymentMode: settledPaymentMode === 'test' ? 'test' : 'saptienpay',
+          paymentId: settledPaymentId,
+          sessionId: settledSessionId,
+          ...(settledUpiUtr ? { upiUtr: settledUpiUtr.slice(0, 40) } : {}),
+          ...(settledPaymentChannelLabel
+            ? { paymentChannelLabel: settledPaymentChannelLabel.slice(0, 120) }
+            : {}),
+          ...(settledMerchantUpiId ? { merchantUpiId: settledMerchantUpiId.slice(0, 100) } : {}),
+          paymentVerificationStatus: settledVerificationStatus,
+          createdAtMs: nowMs,
+          attempts: 0,
+        }
+      : null;
+
+    if (recoveryPayload) {
+      setPendingPaidOrders((prev) => [
+        recoveryPayload,
+        ...prev.filter((r) => r.orderId !== orderId),
+      ]);
+      void authorizedFetch('/api/orders/pending-sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(recoveryPayload),
+      }).catch(() => null);
+    }
+
+    // Build ordered candidate slots: preferred slot first, then remaining open slots
+    // so an already-paid student order never gets discarded just because one slot filled up.
+    const candidateSlots = paymentWasCaptured
+      ? [
+          targetSlot,
+          ...slots.filter((s) => s.slotId !== resolvedSlotId && !s.isFull),
+        ]
+      : [targetSlot];
+
+    // 3. Atomic transaction with idempotency check + automatic retry for transient errors.
+    const attemptCommit = async (slotCandidate: SlotInfo): Promise<boolean> => {
+      const result = await runTransaction(db, async (tx) => {
         const orderRef = doc(db, 'orders', orderId);
+        const existingOrderSnap = await tx.get(orderRef);
+        if (existingOrderSnap.exists()) {
+          const existingOrder = existingOrderSnap.data() as CanteenOrder;
+          return {
+            alreadyExists: true,
+            tokenNumber: Math.max(101, Math.floor(Number(existingOrder.tokenNumber || 101))),
+            slotId: existingOrder.slotId || slotCandidate.slotId,
+            slotTime: existingOrder.slotTime || slotCandidate.timeStr,
+          };
+        }
+
+        const slotRef = doc(db, 'slots', slotCandidate.slotId);
+        const counterRef = doc(db, 'counters', dateStr);
         const walletRef = doc(db, 'wallets', auth.currentUser!.uid);
         const walletTxnRef = doc(db, 'wallet_txns', settledPaymentId);
 
@@ -2614,8 +2761,6 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
           100,
           Math.max(1, Math.floor(Number(settings.ordersPerSlot || 4)))
         );
-        // Non-staff customers must honour existing slot capacity (rules keep capacity immutable for customers),
-        // while staff can expand an older slot's capacity if settings.ordersPerSlot increased.
         const slotCapacity =
           existingCap > 0
             ? isStaffBooking
@@ -2626,7 +2771,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
           throw new Error('Slot just filled up! Another student took the last place.');
         }
 
-        const wholeTotal = Math.round(snapshot.subtotal) - Math.round(snapshot.discount);
+        const wholeTotal = wholeOrderTotal;
         if (settledPaymentMode === 'wallet') {
           const currentBalance = walletSnap?.exists()
             ? Math.max(0, Math.round(Number(walletSnap.data().balance || 0)))
@@ -2643,16 +2788,11 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
           });
         }
 
-        // Daily counter restarts at 101 every day (rules enforce first create
-        // == 101 and each update == previous + 1).
         const existingCounterData = counterSnap.exists() ? counterSnap.data() : null;
         const rawLastToken = existingCounterData
           ? Math.floor(Number(existingCounterData.lastToken || 0))
           : 0;
 
-        // Seat accounting must be a MERGE, never a whole-document overwrite: two
-        // students booking the same slot simultaneously would otherwise each write
-        // their own bookedCount and one seat would vanish.
         if (existingSlotData) {
           const slotUpdatePatch: Record<string, unknown> = {
             bookedCount: currentBooked + 1,
@@ -2664,17 +2804,18 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
           tx.update(slotRef, slotUpdatePatch);
         } else {
           tx.set(slotRef, {
-            slotId: resolvedSlotId,
-            dateStr: slotDateStr,
-            timeStr: targetSlot.timeStr,
+            slotId: slotCandidate.slotId,
+            dateStr: slotCandidate.dateStr || slotDateStr,
+            timeStr: slotCandidate.timeStr,
             bookedCount: 1,
             capacity: slotCapacity,
             updatedAt: nowMs,
           });
         }
 
+        let nextToken = 101;
         if (!existingCounterData) {
-          assignedToken = 101;
+          nextToken = 101;
           tx.set(counterRef, {
             dateStr,
             lastToken: 101,
@@ -2685,9 +2826,9 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
           rawLastToken >= 100 &&
           rawLastToken < 99999
         ) {
-          assignedToken = rawLastToken + 1;
+          nextToken = rawLastToken + 1;
           tx.update(counterRef, {
-            lastToken: assignedToken,
+            lastToken: nextToken,
             updatedAt: nowMs,
           });
         } else if (
@@ -2695,28 +2836,28 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
           rawLastToken >= 100 &&
           rawLastToken < 99999
         ) {
-          assignedToken = rawLastToken + 1;
+          nextToken = rawLastToken + 1;
           tx.set(counterRef, {
             dateStr,
-            lastToken: assignedToken,
+            lastToken: nextToken,
             updatedAt: nowMs,
           });
         } else if (isStaffBooking) {
-          assignedToken = Math.min(99999, Math.max(101, rawLastToken + 1));
+          nextToken = Math.min(99999, Math.max(101, rawLastToken + 1));
           tx.set(counterRef, {
             dateStr,
-            lastToken: assignedToken,
+            lastToken: nextToken,
             updatedAt: nowMs,
           });
         } else {
-          assignedToken = Math.min(99999, Math.max(101, rawLastToken + 1));
+          nextToken = Math.min(99999, Math.max(101, rawLastToken + 1));
           tx.update(counterRef, {
-            lastToken: assignedToken,
+            lastToken: nextToken,
             updatedAt: nowMs,
           });
         }
 
-        if (assignedToken > 99999) {
+        if (nextToken > 99999) {
           throw new Error('Daily token limit reached — please contact the canteen counter.');
         }
 
@@ -2728,10 +2869,10 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
             amount: wholeTotal,
             reason: 'order_payment',
             orderId,
-            tokenNumber: assignedToken,
+            tokenNumber: nextToken,
             createdAtMs: nowMs,
             createdBy: auth.currentUser!.uid,
-            note: `Order #T-${assignedToken}`,
+            note: `Order #T-${nextToken}`,
           });
         }
 
@@ -2751,12 +2892,12 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
           userEmail: safeUserEmail,
           userName: safeUserName,
           studentStaffId: safeStudentStaffId,
-          tokenNumber: assignedToken,
+          tokenNumber: nextToken,
           dateStr,
           orderType: orderType === 'dine_in' ? 'dine_in' : 'takeaway',
           tableNumber: orderType === 'dine_in' ? tableNumber.trim().slice(0, 32) : '',
-          slotTime: targetSlot.timeStr,
-          slotId: resolvedSlotId,
+          slotTime: slotCandidate.timeStr,
+          slotId: slotCandidate.slotId,
           items: snapshot.items,
           subtotal: Math.round(snapshot.subtotal),
           discount: Math.round(snapshot.discount),
@@ -2777,7 +2918,67 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         };
 
         tx.set(orderRef, newOrderDoc);
+        return {
+          alreadyExists: false,
+          tokenNumber: nextToken,
+          slotId: slotCandidate.slotId,
+          slotTime: slotCandidate.timeStr,
+        };
       });
+
+      assignedToken = result.tokenNumber;
+      committedSlotId = result.slotId;
+      committedSlotTime = result.slotTime;
+      return true;
+    };
+
+    try {
+      let committed = false;
+      let lastTxErr: unknown = null;
+      const maxRounds = paymentWasCaptured ? 3 : 1;
+
+      for (let round = 0; round < maxRounds && !committed; round++) {
+        for (const slotCandidate of candidateSlots) {
+          try {
+            committed = await attemptCommit(slotCandidate);
+            if (committed) break;
+          } catch (innerErr) {
+            lastTxErr = innerErr;
+            const isSlotRaceInner =
+              innerErr instanceof Error && innerErr.message.includes('Slot just filled up');
+            if (isSlotRaceInner && paymentWasCaptured) {
+              // Automatically try next open slot so paid order reaches Kitchen!
+              continue;
+            }
+            const code = (innerErr as { code?: string })?.code || '';
+            const isTransient =
+              code === 'aborted' ||
+              code === 'unavailable' ||
+              code === 'deadline-exceeded' ||
+              code === 'resource-exhausted';
+            if (isTransient && round < maxRounds - 1) {
+              break; // retry after short backoff
+            }
+            throw innerErr;
+          }
+        }
+        if (!committed && round < maxRounds - 1) {
+          await new Promise((r) => setTimeout(r, 450 * (round + 1)));
+        }
+      }
+
+      if (!committed) {
+        throw lastTxErr || new Error('Could not save your order after multiple retries.');
+      }
+
+      // Order landed safely in shared Firestore — clear recovery record immediately!
+      if (recoveryPayload) {
+        setPendingPaidOrders((prev) => prev.filter((r) => r.orderId !== orderId));
+        void authorizedFetch(
+          `/api/orders/pending-sync/${encodeURIComponent(orderId)}/resolve`,
+          { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }
+        ).catch(() => null);
+      }
     } catch (err) {
       const isSlotRace = err instanceof Error && err.message.includes('Slot just filled up');
       const isWalletShort = err instanceof Error && err.message.includes('Wallet balance');
@@ -2794,28 +2995,28 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         throw err;
       }
 
-      // If a SaptienPay session was already captured but the order could not be saved
-      // (slot race or lost connection), trigger a wallet refund record immediately.
-      if (paymentWasCaptured) {
-        const refundReason = isSlotRace
-          ? 'Selected pickup slot just filled up after payment — refund to Saptien Wallet requested'
-          : 'Order could not be saved after payment — refund to Saptien Wallet requested';
-        await authorizedFetch('/api/wallet/refund', {
+      // If a SaptienPay session was already captured, KEEP the recovery payload alive
+      // (both locally and on server) so the user can retry with 1 tap and Kitchen sees it.
+      if (paymentWasCaptured && recoveryPayload) {
+        const errMessage =
+          err instanceof Error ? err.message : 'Connection interrupted while saving order.';
+        const updatedRecovery: PendingPaidOrderSync = {
+          ...recoveryPayload,
+          lastError: errMessage.slice(0, 240),
+          attempts: 3,
+        };
+        setPendingPaidOrders((prev) => [
+          updatedRecovery,
+          ...prev.filter((r) => r.orderId !== orderId),
+        ]);
+        void authorizedFetch('/api/orders/pending-sync', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            orderId,
-            targetUid: currentUser.uid,
-            amount: snapshot.totalAmount,
-            reason: refundReason,
-            orderStatus: 'cancelled',
-            ownerAutoRefund: true,
-          }),
+          body: JSON.stringify(updatedRecovery),
         }).catch(() => null);
+
         throw new Error(
-          `Your payment of ₹${snapshot.totalAmount} could not be attached to an order because ${
-            isSlotRace ? 'that pickup slot just filled up' : 'the order could not be saved'
-          }. Please ask the counter to refund it to your Saptien Wallet (Ref: ${settledPaymentId}).`
+          `Your payment of ₹${wholeOrderTotal} was received (Ref: ${settledPaymentId}), and we saved your order for automatic retry. Tap "Retry Sending Order" in the banner above — do NOT pay again.`
         );
       }
 
@@ -2860,12 +3061,12 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       dateStr,
       orderType: orderType === 'dine_in' ? 'dine_in' : 'takeaway',
       tableNumber: orderType === 'dine_in' ? tableNumber.trim().slice(0, 32) : '',
-      slotTime: targetSlot.timeStr,
-      slotId: resolvedSlotId,
+      slotTime: committedSlotTime,
+      slotId: committedSlotId,
       items: snapshot.items,
       subtotal: Math.round(snapshot.subtotal),
       discount: Math.round(snapshot.discount),
-      totalAmount: Math.round(snapshot.subtotal) - Math.round(snapshot.discount),
+      totalAmount: wholeOrderTotal,
       status: 'placed',
       paymentMode: settledPaymentMode,
       paymentId: settledPaymentId,
@@ -4310,6 +4511,197 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     await sendOrderReadyBrowserPushNotification(sampleOrder);
   };
 
+  const refreshPendingPaidOrders = async () => {
+    if (!isFirebaseConnectedUser || !auth.currentUser) return;
+    try {
+      const res = await authorizedFetch('/api/orders/pending-sync', { method: 'GET' });
+      if (!res.ok) return;
+      const data = (await res.json().catch(() => ({}))) as { pending?: PendingPaidOrderSync[] };
+      if (!Array.isArray(data.pending)) return;
+      setPendingPaidOrders((prev) => {
+        const merged = new Map<string, PendingPaidOrderSync>();
+        for (const item of data.pending!) {
+          if (item && item.orderId) merged.set(item.orderId, item);
+        }
+        for (const local of prev) {
+          if (local && local.orderId && !merged.has(local.orderId)) {
+            merged.set(local.orderId, local);
+          }
+        }
+        return Array.from(merged.values()).sort((a, b) => b.createdAtMs - a.createdAtMs);
+      });
+    } catch {
+      // ignore transient network errors during background sync check
+    }
+  };
+
+  useEffect(() => {
+    if (!isFirebaseConnectedUser || !firebaseProfile?.uid) return;
+    void refreshPendingPaidOrders();
+  }, [isFirebaseConnectedUser, firebaseProfile?.uid]);
+
+  const dismissPendingPaidOrder = async (orderId: string) => {
+    setPendingPaidOrders((prev) => prev.filter((r) => r.orderId !== orderId));
+    if (isFirebaseConnectedUser && auth.currentUser) {
+      await authorizedFetch(`/api/orders/pending-sync/${encodeURIComponent(orderId)}/resolve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      }).catch(() => null);
+    }
+  };
+
+  const retryPendingPaidOrder = async (orderId: string): Promise<CanteenOrder | null> => {
+    const record = pendingPaidOrders.find((r) => r.orderId === orderId);
+    if (!record || !isFirebaseConnectedUser || !auth.currentUser) return null;
+    if (auth.currentUser.uid !== record.userId) {
+      throw new Error('Only the customer who paid can auto-resubmit this order from their device.');
+    }
+
+    setRetryingPaidOrderId(orderId);
+    try {
+      const candidateSlots = [
+        slots.find((s) => s.slotId === record.slotId) || {
+          slotId: record.slotId,
+          dateStr: record.dateStr,
+          timeStr: record.slotTime,
+          label: record.slotTime,
+          bookedCount: 0,
+          capacity: settings.ordersPerSlot || 4,
+          isFull: false,
+          isPastCutoff: false,
+          loadRatio: 0,
+          qualifiesForQuietDiscount: false,
+          discountAmount: record.discount,
+        },
+        ...slots.filter((s) => s.slotId !== record.slotId && !s.isFull),
+      ];
+
+      let committedOrder: CanteenOrder | null = null;
+      let lastErr: unknown = null;
+      const nowMs = Date.now();
+
+      for (const slotCandidate of candidateSlots) {
+        try {
+          committedOrder = await runTransaction(db, async (tx) => {
+            const orderRef = doc(db, 'orders', record.orderId);
+            const existingSnap = await tx.get(orderRef);
+            if (existingSnap.exists()) {
+              return { id: existingSnap.id, ...(existingSnap.data() as Omit<CanteenOrder, 'id'>) };
+            }
+
+            const slotRef = doc(db, 'slots', slotCandidate.slotId);
+            const counterRef = doc(db, 'counters', record.dateStr);
+            const [slotSnap, counterSnap] = await Promise.all([
+              tx.get(slotRef),
+              tx.get(counterRef),
+            ]);
+
+            const existingSlotData = slotSnap.exists() ? slotSnap.data() : null;
+            const currentBooked = existingSlotData
+              ? Math.max(0, Math.floor(Number(existingSlotData.bookedCount || 0)))
+              : 0;
+            const existingCap =
+              existingSlotData &&
+              Number(existingSlotData.capacity) >= 1 &&
+              Number(existingSlotData.capacity) <= 100
+                ? Math.floor(Number(existingSlotData.capacity))
+                : 0;
+            const configuredCap = Math.min(100, Math.max(1, Math.floor(Number(settings.ordersPerSlot || 4))));
+            const slotCapacity = existingCap > 0 ? existingCap : configuredCap;
+            if (currentBooked >= slotCapacity) {
+              throw new Error('Slot just filled up');
+            }
+
+            if (existingSlotData) {
+              tx.update(slotRef, { bookedCount: currentBooked + 1, updatedAt: nowMs });
+            } else {
+              tx.set(slotRef, {
+                slotId: slotCandidate.slotId,
+                dateStr: slotCandidate.dateStr || record.dateStr,
+                timeStr: slotCandidate.timeStr,
+                bookedCount: 1,
+                capacity: slotCapacity,
+                updatedAt: nowMs,
+              });
+            }
+
+            const existingCounterData = counterSnap.exists() ? counterSnap.data() : null;
+            const rawLastToken = existingCounterData
+              ? Math.floor(Number(existingCounterData.lastToken || 0))
+              : 0;
+            const nextToken = !existingCounterData
+              ? 101
+              : Math.min(99999, Math.max(101, rawLastToken + 1));
+            if (!existingCounterData) {
+              tx.set(counterRef, { dateStr: record.dateStr, lastToken: 101, updatedAt: nowMs });
+            } else if (typeof existingCounterData.dateStr === 'string' && rawLastToken >= 100) {
+              tx.update(counterRef, { lastToken: nextToken, updatedAt: nowMs });
+            } else {
+              tx.set(counterRef, { dateStr: record.dateStr, lastToken: nextToken, updatedAt: nowMs });
+            }
+
+            const orderDoc: Omit<CanteenOrder, 'id'> = {
+              userId: auth.currentUser!.uid,
+              userEmail: record.userEmail,
+              userName: record.userName,
+              studentStaffId: record.studentStaffId,
+              tokenNumber: nextToken,
+              dateStr: record.dateStr,
+              orderType: record.orderType,
+              tableNumber: record.tableNumber,
+              slotTime: slotCandidate.timeStr,
+              slotId: slotCandidate.slotId,
+              items: record.items,
+              subtotal: record.subtotal,
+              discount: record.discount,
+              totalAmount: record.totalAmount,
+              status: 'placed',
+              paymentMode: record.paymentMode,
+              paymentId: record.paymentId,
+              ...(record.upiUtr ? { upiUtr: record.upiUtr } : {}),
+              paymentVerificationStatus: record.paymentVerificationStatus,
+              ...(record.paymentChannelLabel ? { paymentChannelLabel: record.paymentChannelLabel } : {}),
+              ...(record.merchantUpiId ? { merchantUpiId: record.merchantUpiId } : {}),
+              refundStatus: 'none',
+              maxPrepTimeMinutes: record.maxPrepTimeMinutes,
+              createdAtMs: record.createdAtMs,
+              updatedAtMs: nowMs,
+            };
+            tx.set(orderRef, orderDoc);
+            return { id: record.orderId, ...orderDoc };
+          });
+          if (committedOrder) break;
+        } catch (err) {
+          lastErr = err;
+          if (err instanceof Error && err.message.includes('Slot just filled up')) continue;
+          throw err;
+        }
+      }
+
+      if (!committedOrder) {
+        throw lastErr || new Error('All pickup slots are currently full. Please contact the counter.');
+      }
+
+      setOrders((prev) =>
+        prev.some((o) => o.id === committedOrder!.id) ? prev : [committedOrder!, ...prev]
+      );
+      setCart({});
+      await dismissPendingPaidOrder(orderId);
+      return committedOrder;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Retry failed.';
+      setPendingPaidOrders((prev) =>
+        prev.map((r) =>
+          r.orderId === orderId ? { ...r, lastError: msg.slice(0, 240), attempts: r.attempts + 1 } : r
+        )
+      );
+      throw err;
+    } finally {
+      setRetryingPaidOrderId(null);
+    }
+  };
+
   const syncStatus: 'live' | 'error' | 'demo' | 'signed-out' = firebaseProfile
     ? syncError
       ? 'error'
@@ -4397,6 +4789,11 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         loadMoreOrders,
         readyBannerOrder,
         dismissReadyBanner: () => setReadyBannerOrder(null),
+        pendingPaidOrders,
+        retryingPaidOrderId,
+        retryPendingPaidOrder,
+        dismissPendingPaidOrder,
+        refreshPendingPaidOrders,
         pushPermission,
         pushAlertsEnabled,
         enableBrowserPushNotifications,

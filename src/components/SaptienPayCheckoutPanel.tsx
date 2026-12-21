@@ -96,6 +96,27 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
   const qrMatrix = useMemo(() => (upiUri ? generateQrCodeMatrix(upiUri) : []), [upiUri]);
   const quietZone = 3;
   const qrViewBox = qrMatrix.length > 0 ? qrMatrix.length + quietZone * 2 : 0;
+  // Merge contiguous horizontal dark modules into a single SVG <path> instead of
+  // 1,200+ individual <rect> nodes for instant zero-lag rendering on low-RAM phones.
+  const qrSvgPath = useMemo(() => {
+    if (qrMatrix.length === 0) return '';
+    const segments: string[] = [];
+    for (let r = 0; r < qrMatrix.length; r++) {
+      const row = qrMatrix[r];
+      const y = r + quietZone;
+      let c = 0;
+      while (c < row.length) {
+        if (!row[c]) {
+          c++;
+          continue;
+        }
+        const start = c;
+        while (c < row.length && row[c]) c++;
+        segments.push(`M${start + quietZone} ${y}h${c - start}v1h-${c - start}z`);
+      }
+    }
+    return segments.join('');
+  }, [qrMatrix]);
 
   const mins = String(Math.floor(secondsLeft / 60)).padStart(2, '0');
   const secs = String(secondsLeft % 60).padStart(2, '0');
@@ -349,20 +370,7 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
                     shapeRendering="crispEdges"
                   >
                     <rect width={qrViewBox} height={qrViewBox} fill="#ffffff" />
-                    {qrMatrix.map((row, r) =>
-                      row.map((cell, c) =>
-                        cell ? (
-                          <rect
-                            key={`${r}-${c}`}
-                            x={c + quietZone}
-                            y={r + quietZone}
-                            width={1}
-                            height={1}
-                            fill="#0f172a"
-                          />
-                        ) : null
-                      )
-                    )}
+                    <path d={qrSvgPath} fill="#0f172a" />
                   </svg>
                 </div>
 
@@ -375,8 +383,12 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
                   <span>Open in UPI App (GPay / PhonePe / Paytm)</span>
                 </a>
 
-                <p className="mt-2 rounded-xl border border-slate-200 bg-white/80 px-2.5 py-1.5 text-[10px] leading-relaxed text-slate-600 dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-300">
-                  Paying a personal UPI ID from mobile browser? If a UPI app blocks direct redirects, scan this QR inside GPay/PhonePe/Paytm or tap <strong>Copy UPI ID</strong> and pay ₹{session.amount}.
+                <p className="mt-2 rounded-xl border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[10px] font-semibold leading-relaxed text-amber-950 dark:border-amber-500/35 dark:bg-amber-950/45 dark:text-amber-200">
+                  Pay the exact amount <strong>₹{session.amount}</strong> — do not edit the amount inside GPay/PhonePe/Paytm. Mismatched amounts will not be accepted by the Kitchen.
+                </p>
+
+                <p className="mt-1.5 rounded-xl border border-slate-200 bg-white/80 px-2.5 py-1.5 text-[10px] leading-relaxed text-slate-600 dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-300">
+                  Paying a personal UPI ID from mobile browser? Scan this QR inside GPay/PhonePe/Paytm or tap <strong>Copy UPI ID</strong>. After paying, paste the 12-digit UTR below and tap Confirm so your order goes straight to the Kitchen.
                 </p>
               </>
             ) : (

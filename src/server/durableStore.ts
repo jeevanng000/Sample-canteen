@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type {
   PaymentLedgerRecord,
+  PendingPaidOrderSync,
   WalletAccount,
   WalletTxn,
 } from '../utils/canteenLogic.ts';
@@ -23,6 +24,8 @@ export interface DurableServerSnapshot {
   wallets: Record<string, WalletAccount>;
   walletTxns: Record<string, WalletTxn>;
   walletRefundByOrderId: Record<string, WalletRefundRecord>;
+  consumedPaymentIds?: Record<string, string>;
+  pendingOrderSyncs?: Record<string, PendingPaidOrderSync>;
   rateLimitBuckets: Record<string, number[]>;
   updatedAtIso: string;
 }
@@ -55,6 +58,8 @@ function createEmptySnapshot(): DurableServerSnapshot {
     wallets: {},
     walletTxns: {},
     walletRefundByOrderId: {},
+    consumedPaymentIds: {},
+    pendingOrderSyncs: {},
     rateLimitBuckets: {},
     updatedAtIso: new Date().toISOString(),
   };
@@ -124,6 +129,12 @@ function sanitizeSnapshot(raw: unknown): DurableServerSnapshot {
   if (obj.walletRefundByOrderId && typeof obj.walletRefundByOrderId === 'object') {
     base.walletRefundByOrderId = { ...obj.walletRefundByOrderId };
   }
+  if (obj.consumedPaymentIds && typeof obj.consumedPaymentIds === 'object') {
+    base.consumedPaymentIds = { ...obj.consumedPaymentIds };
+  }
+  if (obj.pendingOrderSyncs && typeof obj.pendingOrderSyncs === 'object') {
+    base.pendingOrderSyncs = { ...obj.pendingOrderSyncs };
+  }
   if (obj.rateLimitBuckets && typeof obj.rateLimitBuckets === 'object') {
     base.rateLimitBuckets = { ...obj.rateLimitBuckets };
   }
@@ -142,6 +153,8 @@ export class DurableServerStore {
   public wallets = new Map<string, WalletAccount>();
   public walletTxns = new Map<string, WalletTxn>();
   public walletRefundByOrderId = new Map<string, WalletRefundRecord>();
+  public consumedPaymentIds = new Map<string, string>();
+  public pendingOrderSyncs = new Map<string, PendingPaidOrderSync>();
   public rateLimitBuckets = new Map<string, number[]>();
 
   private loadedFromDisk = false;
@@ -213,6 +226,8 @@ export class DurableServerStore {
     this.wallets = new Map(Object.entries(snap.wallets));
     this.walletTxns = new Map(Object.entries(snap.walletTxns));
     this.walletRefundByOrderId = new Map(Object.entries(snap.walletRefundByOrderId));
+    this.consumedPaymentIds = new Map(Object.entries(snap.consumedPaymentIds || {}));
+    this.pendingOrderSyncs = new Map(Object.entries(snap.pendingOrderSyncs || {}));
     this.rateLimitBuckets = new Map(Object.entries(snap.rateLimitBuckets));
   }
 
@@ -235,6 +250,8 @@ export class DurableServerStore {
       wallets: Object.fromEntries(this.wallets),
       walletTxns: Object.fromEntries(this.walletTxns),
       walletRefundByOrderId: Object.fromEntries(this.walletRefundByOrderId),
+      consumedPaymentIds: Object.fromEntries(this.consumedPaymentIds),
+      pendingOrderSyncs: Object.fromEntries(this.pendingOrderSyncs),
       rateLimitBuckets: prunedBuckets,
       updatedAtIso: new Date().toISOString(),
     };
@@ -307,6 +324,8 @@ export class DurableServerStore {
       pruneMapSize(this.paymentOrderOwners, MAX_LEDGER_ENTRIES);
       pruneMapSize(this.walletTxns, MAX_WALLET_TXNS);
       pruneMapSize(this.walletRefundByOrderId, MAX_LEDGER_ENTRIES);
+      pruneMapSize(this.consumedPaymentIds, MAX_WALLET_TXNS);
+      pruneMapSize(this.pendingOrderSyncs, 500);
       pruneMapSize(this.rateLimitBuckets, MAX_RATE_LIMIT_KEYS);
 
       const mode = getBackendMode();
@@ -375,6 +394,8 @@ export class DurableServerStore {
     this.wallets.clear();
     this.walletTxns.clear();
     this.walletRefundByOrderId.clear();
+    this.consumedPaymentIds.clear();
+    this.pendingOrderSyncs.clear();
     this.rateLimitBuckets.clear();
     this.loadedFromDisk = false;
     this.lastDiskMeta = '';

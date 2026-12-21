@@ -1447,4 +1447,196 @@ describe('Saptien server API security, authoritative pricing & durable state', (
     assert.equal(admin.json.isStaff, true);
     assert.equal('email' in admin.json, false);
   });
+
+  it('fails closed when authenticated session creation cannot read live canteen settings and blocks payment replay', async () => {
+    const unavailable = await invokeApi({
+      method: 'POST',
+      url: '/api/gateway/sessions',
+      caller: STUDENT_CALLER,
+      canteenSettings: null,
+      body: { orderId: 'ord_no_settings_1', amount: 55 },
+    });
+    assert.equal(unavailable.status, 503);
+
+    // Create & authorize a live SaptienPay session for ord_bind_a
+    const created = await invokeApi({
+      method: 'POST',
+      url: '/api/gateway/sessions',
+      caller: STUDENT_CALLER,
+      canteenSettings: LIVE_SETTINGS,
+      body: { orderId: 'ord_bind_a', amount: 55 },
+    });
+    assert.equal(created.status, 201);
+    const sid = String(created.json.session.sessionId);
+
+    const paid = await invokeApi({
+      method: 'POST',
+      url: `/api/gateway/sessions/${sid}/authorize`,
+      caller: STUDENT_CALLER,
+      canteenSettings: LIVE_SETTINGS,
+      body: { method: 'upi_qr', upiUtr: '512345678901' },
+    });
+    assert.equal(paid.status, 200);
+    const paymentId = String(paid.json.session.paymentId);
+
+    // First verify for matching orderId succeeds
+    const okVerify = await invokeApi({
+      method: 'POST',
+      url: '/api/orders/verify-payment',
+      caller: STUDENT_CALLER,
+      canteenSettings: LIVE_SETTINGS,
+      body: {
+        paymentMode: 'saptienpay',
+        paymentId,
+        sessionId: sid,
+        orderId: 'ord_bind_a',
+        expectedAmount: 55,
+      },
+    });
+    assert.equal(okVerify.status, 200);
+    assert.equal(okVerify.json.verified, true);
+
+    // Idempotent retry for SAME orderId succeeds
+    const retryVerify = await invokeApi({
+      method: 'POST',
+      url: '/api/orders/verify-payment',
+      caller: STUDENT_CALLER,
+      canteenSettings: LIVE_SETTINGS,
+      body: {
+        paymentMode: 'saptienpay',
+        paymentId,
+        sessionId: sid,
+        orderId: 'ord_bind_a',
+        expectedAmount: 55,
+      },
+    });
+    assert.equal(retryVerify.status, 200);
+
+    // Replaying same sessionId or paymentId on a DIFFERENT orderId MUST fail (409)
+    const wrongOrderBySid = await invokeApi({
+      method: 'POST',
+      url: '/api/orders/verify-payment',
+      caller: STUDENT_CALLER,
+      canteenSettings: LIVE_SETTINGS,
+      body: {
+        paymentMode: 'saptienpay',
+        paymentId,
+        sessionId: sid,
+        orderId: 'ord_bind_b',
+        expectedAmount: 55,
+      },
+    });
+    assert.equal(wrongOrderBySid.status, 409);
+
+    // Wrong paymentId fails
+    const wrongPid = await invokeApi({
+      method: 'POST',
+      url: '/api/orders/verify-payment',
+      caller: STUDENT_CALLER,
+      canteenSettings: LIVE_SETTINGS,
+      body: {
+        paymentMode: 'saptienpay',
+        paymentId: 'sp_pay_live_forged_999',
+        sessionId: sid,
+        orderId: 'ord_bind_a',
+        expectedAmount: 55,
+      },
+    });
+    assert.equal(wrongPid.status, 409);
+  });
+
+  it('persists and resolves pending paid orders safely for owner and kitchen staff', async () => {
+    const created = await invokeApi({
+      method: 'POST',
+      url: '/api/gateway/sessions',
+      caller: STUDENT_CALLER,
+      canteenSettings: LIVE_SETTINGS,
+      body: { orderId: 'ord_sync_1', amount: 110 },
+    });
+    assert.equal(created.status, 201);
+    const sid = String(created.json.session.sessionId);
+
+    const paid = await invokeApi({
+      method: 'POST',
+      url: `/api/gateway/sessions/${sid}/authorize`,
+      caller: STUDENT_CALLER,
+      canteenSettings: LIVE_SETTINGS,
+      body: { method: 'upi_qr', upiUtr: '512345678902' },
+    });
+    assert.equal(paid.status, 200);
+    const paymentId = String(paid.json.session.paymentId);
+
+    // Other user cannot save recovery record for someone else's session
+    const hijacked = await invokeApi({
+      method: 'POST',
+      url: '/api/orders/pending-sync',
+      caller: OTHER_STUDENT_CALLER,
+      body: {
+        orderId: 'ord_sync_1',
+        sessionId: sid,
+        paymentId,
+        items: [{ itemId: 'dosa', name: 'Masala Dosa', price: 55, quantity: 2, isVeg: true, prepTimeMinutes: 8 }],
+      },
+    });
+    assert.equal(hijacked.status, 403);
+
+    // Owner saves pending paid order
+    const saved = await invokeApi({
+      method: 'POST',
+      url: '/api/orders/pending-sync',
+      caller: STUDENT_CALLER,
+      body: {
+        orderId: 'ord_sync_1',
+        sessionId: sid,
+        paymentId,
+        slotId: '2026-12-18_12:10',
+        slotTime: '12:10',
+        dateStr: '2026-12-18',
+        items: [{ itemId: 'dosa', name: 'Masala Dosa', price: 55, quantity: 2, isVeg: true, prepTimeMinutes: 8 }],
+      },
+    });
+    assert.equal(saved.status, 200);
+
+    // Other student cannot see it
+    const otherList = await invokeApi({
+      method: 'GET',
+      url: '/api/orders/pending-sync',
+      caller: OTHER_STUDENT_CALLER,
+    });
+    assert.equal(otherList.status, 200);
+    assert.equal((otherList.json.pending as unknown[]).length, 0);
+
+    // Kitchen staff CAN see it so paid orders are never missed
+    const staffList = await invokeApi({
+      method: 'GET',
+      url: '/api/orders/pending-sync',
+      caller: KITCHEN_CALLER,
+    });
+    assert.equal(staffList.status, 200);
+    assert.equal((staffList.json.pending as unknown[]).length, 1);
+
+    // Other student cannot resolve it
+    const badResolve = await invokeApi({
+      method: 'POST',
+      url: '/api/orders/pending-sync/ord_sync_1/resolve',
+      caller: OTHER_STUDENT_CALLER,
+    });
+    assert.equal(badResolve.status, 403);
+
+    // Owner resolves it once order lands in Firestore
+    const okResolve = await invokeApi({
+      method: 'POST',
+      url: '/api/orders/pending-sync/ord_sync_1/resolve',
+      caller: STUDENT_CALLER,
+    });
+    assert.equal(okResolve.status, 200);
+    assert.equal(okResolve.json.resolved, true);
+
+    const afterList = await invokeApi({
+      method: 'GET',
+      url: '/api/orders/pending-sync',
+      caller: KITCHEN_CALLER,
+    });
+    assert.equal((afterList.json.pending as unknown[]).length, 0);
+  });
 });

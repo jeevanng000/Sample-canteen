@@ -58,6 +58,9 @@ export const KitchenQueueView: React.FC = () => {
     clearAllOrders,
     studentsOnline,
     presenceSummary,
+    pendingPaidOrders,
+    dismissPendingPaidOrder,
+    refreshPendingPaidOrders,
   } = useCanteen();
 
   const [filterTab, setFilterTab] = useState<'active' | 'completed'>('active');
@@ -592,6 +595,60 @@ export const KitchenQueueView: React.FC = () => {
         </div>
       )}
 
+      {pendingPaidOrders.length > 0 && (
+        <section
+          aria-label="Paid orders awaiting queue sync"
+          className="rounded-3xl border-2 border-amber-300 bg-amber-50 p-4 space-y-2.5 dark:border-amber-500/50 dark:bg-amber-950/40"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 text-amber-700 dark:text-amber-300" />
+              <h2 className="font-display text-sm font-bold text-amber-950 dark:text-amber-100">
+                Paid Orders Awaiting Queue Sync ({pendingPaidOrders.length})
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => void refreshPendingPaidOrders()}
+              className="rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-bold text-amber-900 hover:bg-amber-100 cursor-pointer"
+            >
+              Refresh
+            </button>
+          </div>
+          <p className="text-[11px] text-amber-900/90 dark:text-amber-200">
+            These customers completed payment, but their phone lost signal before saving to the live queue. Ask them to tap &ldquo;Retry Sending Order&rdquo; or resolve after verifying at the counter.
+          </p>
+          <div className="space-y-2">
+            {pendingPaidOrders.map((rec) => (
+              <div
+                key={rec.orderId}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-white px-3.5 py-2.5 text-xs dark:border-amber-500/30 dark:bg-slate-900"
+              >
+                <div className="min-w-0">
+                  <p className="font-bold text-slate-900 dark:text-slate-100">
+                    ₹{rec.totalAmount} · {rec.userName} ({rec.studentStaffId})
+                  </p>
+                  <p className="font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                    {rec.items.map((i) => `${i.quantity}× ${i.name}`).join(', ')}
+                    {rec.upiUtr ? ` · UTR: ${rec.upiUtr}` : ''}
+                  </p>
+                  <p className="font-mono text-[10px] text-slate-500">
+                    Ref: {rec.paymentId} · Order: {rec.orderId}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void dismissPendingPaidOrder(rec.orderId)}
+                  className="min-h-[34px] rounded-xl border border-slate-300 bg-slate-50 px-3 py-1 text-[11px] font-bold text-slate-800 hover:bg-slate-100 cursor-pointer"
+                >
+                  Mark Resolved
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* Live Kitchen Station Load Visualization & Interactive Urgency Filters */}
       {filterTab === 'active' && (
         <div className="mac-glass-card rounded-3xl p-5 space-y-4">
@@ -828,12 +885,24 @@ export const KitchenQueueView: React.FC = () => {
                       </div>
 
                       <div className="text-right">
-                        <p className="text-[11px] font-semibold text-slate-500">Ready-by</p>
-                        <p className="font-mono text-base font-bold text-slate-900 tabular-nums">
-                          {formatTime12Hour(order.slotTime)}
+                        <p className="font-mono text-base font-extrabold text-slate-900 tabular-nums">
+                          ₹{order.totalAmount}
+                        </p>
+                        <p className="text-[11px] font-semibold text-slate-500">
+                          Ready-by {formatTime12Hour(order.slotTime)}
                         </p>
                       </div>
                     </div>
+
+                    {order.paymentVerificationStatus === 'pending_utr' && (
+                      <div className="mt-2.5 flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-950 dark:border-amber-500/40 dark:bg-amber-950/50 dark:text-amber-200">
+                        <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-700 dark:text-amber-300" />
+                        <span>
+                          Verify exact <strong>₹{order.totalAmount}</strong> received in UPI app
+                          {order.upiUtr ? ` for UTR ${order.upiUtr}` : ''} before accepting.
+                        </span>
+                      </div>
+                    )}
 
                     {/* Start Cooking At & Countdown Strip */}
                     <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-white/90 px-3.5 py-2.5 text-xs">
