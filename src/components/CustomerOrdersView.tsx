@@ -58,8 +58,6 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
     syncOrdersNow,
     cancelCustomerOrder,
     orderAgainFromPastOrder,
-    stepActiveOrderDemoStage,
-    syncStatus,
     pushPermission,
     pushAlertsEnabled,
     enableBrowserPushNotifications,
@@ -448,12 +446,12 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
                 No orders placed yet
               </h2>
               <p className="mt-1 text-xs text-slate-500">
-                Pick your favorite South Indian tiffin items and place an instant campus pre-order.
+                Pick fresh dishes from the Sapthagiri NPS University Canteen menu and place a quick pre-order.
               </p>
               <button
                 type="button"
                 onClick={onNavigateToMenu}
-                className="mt-5 min-h-[44px] rounded-xl bg-amber-500 px-5 py-2.5 text-xs font-bold text-slate-950 hover:bg-amber-400 cursor-pointer"
+                className="mac-pill-active mt-5 min-h-[44px] rounded-xl px-5 py-2.5 text-xs font-bold cursor-pointer"
               >
                 Browse Menu
               </button>
@@ -910,27 +908,6 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
                         (80mm GST #{order.tokenNumber})
                       </span>
                     </button>
-
-                    {settings.testMode &&
-                      syncStatus === 'demo' &&
-                      (order.status === 'placed' ||
-                        order.status === 'preparing' ||
-                        order.status === 'ready') && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const wasPlaced = order.status === 'placed';
-                            const elapsedSec = (Date.now() - order.createdAtMs) / 1000;
-                            stepActiveOrderDemoStage(order.id);
-                            if (wasPlaced && elapsedSec >= 90) {
-                              setSelectedBillOrderId(order.id);
-                            }
-                          }}
-                          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 cursor-pointer whitespace-nowrap"
-                        >
-                          <span>Simulate Next Stage →</span>
-                        </button>
-                      )}
 
                     {order.status === 'placed' && (
                       <button

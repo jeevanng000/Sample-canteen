@@ -43,6 +43,7 @@ import {
 import { AuthScreen } from './components/AuthScreen';
 import { CustomerMenuView } from './components/CustomerMenuView';
 import { CustomerOrdersView } from './components/CustomerOrdersView';
+import { SaptienLogo } from './components/SaptienLogo';
 import { CustomerProfileView } from './components/CustomerProfileView';
 import { FirebaseGuideModal } from './components/FirebaseGuideModal';
 import { OrderFeedbackModal } from './components/OrderFeedbackModal';
@@ -303,9 +304,8 @@ export const LayoutRatioControl: React.FC<{ compact?: boolean }> = ({ compact = 
 };
 
 /**
- * Realtime sync health indicator — tells users at a glance whether this
- * device is connected to the shared Firebase data (orders visible everywhere)
- * or running an isolated demo session.
+ * Realtime sync health indicator — shows whether this device is connected
+ * to the shared Firebase data in real time.
  */
 export const SyncStatusPill: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
   const { syncStatus, syncMessage } = useCanteen();
@@ -325,8 +325,8 @@ export const SyncStatusPill: React.FC<{ compact?: boolean }> = ({ compact = fals
           }
         : {
             dot: 'bg-slate-400',
-            text: 'Demo · this device',
-            title: syncMessage || 'Demo mode — data stays on this device.',
+            text: 'Offline',
+            title: syncMessage || 'Waiting for live connection.',
           };
   return (
     <span
@@ -591,23 +591,20 @@ const StudentOrderingWebsite: React.FC<{
             e.preventDefault();
             selectTab('menu');
           }}
-          className={`min-w-0 truncate font-display font-bold tracking-tight text-slate-900 whitespace-nowrap ${
-            isPhoneLayout ? 'text-base' : 'text-base sm:text-lg'
-          }`}
+          className="min-w-0 shrink-0 whitespace-nowrap"
         >
-          Saptien{' '}
-          {!isPhoneLayout && (
-            <span className="hidden text-xs font-semibold text-amber-600 lg:inline">
-              · SAPTHAGIRI NPS UNIVERSITY
-            </span>
-          )}
+          <SaptienLogo
+            variant="header"
+            compact={isPhoneLayout}
+            subtitle="Sapthagiri NPS University Canteen"
+          />
         </a>
 
         {/* Zone 2: Laptop / Desktop Top Navigation Links */}
         {!isPhoneLayout && (
           <nav
             aria-label="Customer ordering navigation"
-            className="flex items-center gap-5 text-sm font-medium text-slate-600"
+            className="flex items-center gap-6 text-sm font-medium text-slate-600"
           >
             <button
               type="button"
@@ -615,7 +612,7 @@ const StudentOrderingWebsite: React.FC<{
               onClick={() => selectTab('menu')}
               className={`min-h-[36px] border-b-2 px-1 py-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                 customerTab === 'menu'
-                  ? 'border-amber-500 font-bold text-slate-900'
+                  ? 'border-[#9e1f3a] font-bold text-[#0d0d0e] dark:border-[#d9627a] dark:text-white'
                   : 'border-transparent text-slate-600 hover:border-slate-300 hover:text-slate-900'
               }`}
             >
@@ -627,7 +624,7 @@ const StudentOrderingWebsite: React.FC<{
               onClick={() => selectTab('orders')}
               className={`min-h-[36px] border-b-2 px-1 py-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                 customerTab === 'orders'
-                  ? 'border-amber-500 font-bold text-slate-900'
+                  ? 'border-[#9e1f3a] font-bold text-[#0d0d0e] dark:border-[#d9627a] dark:text-white'
                   : 'border-transparent text-slate-600 hover:border-slate-300 hover:text-slate-900'
               }`}
             >
@@ -639,7 +636,7 @@ const StudentOrderingWebsite: React.FC<{
               onClick={() => selectTab('profile')}
               className={`min-h-[36px] border-b-2 px-1 py-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                 customerTab === 'profile'
-                  ? 'border-amber-500 font-bold text-slate-900'
+                  ? 'border-[#9e1f3a] font-bold text-[#0d0d0e] dark:border-[#d9627a] dark:text-white'
                   : 'border-transparent text-slate-600 hover:border-slate-300 hover:text-slate-900'
               }`}
             >
@@ -824,9 +821,9 @@ const KitchenPortalWebsite: React.FC<{ onOpenGuide: () => void }> = ({ onOpenGui
       <header className="mac-glass-bar sticky top-0 z-30 flex h-14 items-center justify-between gap-2 px-3 sm:gap-6 sm:px-6 lg:px-8">
         <a
           href="/?portal=kitchen"
-          className="min-w-0 truncate font-display text-base font-bold tracking-tight text-slate-900 whitespace-nowrap sm:text-lg"
+          className="min-w-0 shrink-0 whitespace-nowrap"
         >
-          Saptien Kitchen <span className="hidden text-xs font-semibold text-amber-600 sm:inline">· SAPTHAGIRI NPS UNIVERSITY</span>
+          <SaptienLogo variant="header" subtitle="Kitchen Dispatch · Sapthagiri NPS University" />
         </a>
 
         <div className="hidden items-center gap-3 text-xs font-medium text-slate-600 lg:flex">
@@ -906,9 +903,9 @@ const AdminAndPaymentWebsite: React.FC<{
       <header className="mac-glass-bar sticky top-0 z-30 flex h-14 items-center justify-between gap-2 px-3 sm:gap-6 sm:px-6 lg:px-8">
         <a
           href="/?portal=admin"
-          className="min-w-0 truncate font-display text-base font-bold tracking-tight text-slate-900 whitespace-nowrap sm:text-lg"
+          className="min-w-0 shrink-0 whitespace-nowrap"
         >
-          Saptien <span className="hidden sm:inline">Payment &amp; </span>Admin <span className="hidden text-xs font-semibold text-amber-600 sm:inline">· SAPTHAGIRI NPS UNIVERSITY</span>
+          <SaptienLogo variant="header" subtitle="Admin · Sapthagiri NPS University" />
         </a>
 
         <div className="hidden items-center gap-2 text-xs font-medium text-slate-600 lg:flex">
@@ -1075,10 +1072,10 @@ const MainShell: React.FC = () => {
       effectivePortal === 'gateway'
         ? 'SaptienPay · Standalone Payment Gateway'
         : effectivePortal === 'kitchen'
-          ? 'Saptien Kitchen · SAPTHAGIRI NPS UNIVERSITY'
+          ? 'Saptien Kitchen · Sapthagiri NPS University Canteen'
           : effectivePortal === 'admin'
-            ? 'Saptien Payment & Admin · SAPTHAGIRI NPS UNIVERSITY'
-            : 'Saptien · SAPTHAGIRI NPS UNIVERSITY';
+            ? 'Saptien Admin · Sapthagiri NPS University Canteen'
+            : 'Saptien · Sapthagiri NPS University Canteen';
   }, [effectivePortal]);
 
   const isAuthorizedForCurrentWebsite =

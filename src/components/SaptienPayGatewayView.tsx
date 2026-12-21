@@ -48,9 +48,9 @@ export const SaptienPayGatewayView: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Sandbox launcher state for live presentation demos
+  // Sandbox launcher state for payment testing
   const [demoAmount, setDemoAmount] = useState('55');
-  const [demoOrderRef, setDemoOrderRef] = useState(() => `demo_${Date.now().toString().slice(-6)}`);
+  const [demoOrderRef, setDemoOrderRef] = useState(() => `sandbox_${Date.now().toString().slice(-6)}`);
   const [creatingDemo, setCreatingDemo] = useState(false);
 
   const loadLedger = useCallback(async () => {
@@ -109,15 +109,15 @@ export const SaptienPayGatewayView: React.FC = () => {
     setCreatingDemo(true);
     try {
       const cleanOrderId =
-        demoOrderRef.trim().replace(/[^A-Za-z0-9_-]/g, '_') || `demo_${Date.now()}`;
+        demoOrderRef.trim().replace(/[^A-Za-z0-9_-]/g, '_') || `sandbox_${Date.now()}`;
       const res = await authorizedFetch('/api/gateway/sessions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           orderId: cleanOrderId,
           amount: Math.max(1, Math.round(Number(demoAmount) || 55)),
-          customerName: currentUser?.fullName || 'Campus Presenter',
-          customerEmail: currentUser?.email || 'presenter@snpsu.edu.in',
+          customerName: currentUser?.fullName || 'Sandbox Tester',
+          customerEmail: currentUser?.email || 'sandbox@snpsu.edu.in',
           merchantName: settings.merchantName,
           merchantUpiId: settings.merchantUpiId,
           isTestMode: settings.testMode !== false,
@@ -130,7 +130,7 @@ export const SaptienPayGatewayView: React.FC = () => {
       }
       setCompletedSession(null);
       setActiveSession(data.session as SaptienPaySessionPublic);
-      setDemoOrderRef(`demo_${Date.now().toString().slice(-6)}`);
+      setDemoOrderRef(`sandbox_${Date.now().toString().slice(-6)}`);
       await loadLedger();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to start gateway session.');
@@ -316,10 +316,10 @@ export const SaptienPayGatewayView: React.FC = () => {
                 </div>
                 <div>
                   <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-50">
-                    Launch Hosted Checkout Session
+                    Launch Payment Sandbox Session
                   </h2>
                   <p className="text-xs text-slate-600 dark:text-slate-400">
-                    Create a real signed payment session to demo SaptienPay live
+                    Create a signed SaptienPay sandbox session to test checkout
                   </p>
                 </div>
               </div>

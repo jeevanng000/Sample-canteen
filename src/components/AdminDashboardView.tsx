@@ -26,7 +26,7 @@ import {
 } from 'lucide-react';
 import { useCanteen } from '../services/canteenContext';
 import { authorizedFetch } from '../utils/apiClient';
-import { LAST_7_DAYS_SALES_SEED, SEED_SOUTH_INDIAN_MENU } from '../data/seedMenu';
+import { SEED_SOUTH_INDIAN_MENU } from '../data/seedMenu';
 import {
   buildCustomerDirectoryDetails,
   buildPortalShareUrl,
@@ -135,7 +135,6 @@ export const AdminDashboardView: React.FC = () => {
     gatewayTotalCaptured: number;
   } | null>(null);
   const [reconcileLoading, setReconcileLoading] = useState(false);
-  const [simulateDiscrepancies, setSimulateDiscrepancies] = useState(false);
   const [clearOrdersMessage, setClearOrdersMessage] = useState<string | null>(null);
   const [settingsMessage, setSettingsMessage] = useState<string | null>(null);
   const [menuSaving, setMenuSaving] = useState(false);
@@ -170,7 +169,7 @@ export const AdminDashboardView: React.FC = () => {
   const [gatewayHealthError, setGatewayHealthError] = useState<string | null>(null);
   const [reconcileFilter, setReconcileFilter] = useState<'all' | 'matched' | 'mismatch'>('all');
   const [reconcileSearch, setReconcileSearch] = useState('');
-  const [selectedDayIdx, setSelectedDayIdx] = useState<number>(LAST_7_DAYS_SALES_SEED.length - 1);
+  const [selectedDayIdx, setSelectedDayIdx] = useState<number>(6);
 
   // Restrict to admin role only
   if (!currentUser || currentUser.role !== 'admin') {
@@ -205,14 +204,7 @@ export const AdminDashboardView: React.FC = () => {
   }, []);
 
   // Run server-side SaptienPay & Wallet reconciliation when tab opens or orders change
-  const isDemoSession = Boolean(currentUser?.uid.startsWith('demo_'));
   useEffect(() => {
-    if (isDemoSession) {
-      setReconciliationRows([]);
-      setReconcileSummary(null);
-      setReconcileLoading(false);
-      return;
-    }
     let active = true;
     async function runReconciliation() {
       setReconcileLoading(true);
@@ -222,7 +214,7 @@ export const AdminDashboardView: React.FC = () => {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             dbOrders: orders,
-            includeSimulatedDiscrepancies: simulateDiscrepancies,
+            includeSimulatedDiscrepancies: false,
           }),
         });
         if (res.ok && active) {
@@ -240,7 +232,7 @@ export const AdminDashboardView: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [orders, simulateDiscrepancies, activeTab, isDemoSession]);
+  }, [orders, activeTab]);
 
   // Analytics Computations
   const analyticsData = useMemo(() => {
@@ -263,16 +255,28 @@ export const AdminDashboardView: React.FC = () => {
     }
     const bestSellers = Object.values(itemCounts).sort((a, b) => b.qty - a.qty);
 
-    // Last 7 days with today's live total
-    const sevenDays = LAST_7_DAYS_SALES_SEED.map((d, idx) =>
-      idx === LAST_7_DAYS_SALES_SEED.length - 1
-        ? {
-            ...d,
-            orders: d.orders + validOrders.length,
-            revenue: d.revenue + todayRevenue,
-          }
-        : d
-    );
+    // Real last 7 days aggregated directly from live Firestore orders
+    const dayFormatter = new Intl.DateTimeFormat('en-IN', { weekday: 'short' });
+    const dateFormatter = new Intl.DateTimeFormat('en-IN', { month: 'short', day: 'numeric' });
+    const nowDate = new Date();
+    const sevenDays = Array.from({ length: 7 }, (_, i) => {
+      const target = new Date(nowDate);
+      target.setHours(0, 0, 0, 0);
+      target.setDate(target.getDate() - (6 - i));
+      const next = new Date(target);
+      next.setDate(next.getDate() + 1);
+      const startMs = target.getTime();
+      const endMs = next.getTime();
+      const dayOrders = validOrders.filter(
+        (o) => o.createdAtMs >= startMs && o.createdAtMs < endMs
+      );
+      return {
+        day: i === 6 ? `${dayFormatter.format(target)} (Today)` : dayFormatter.format(target),
+        date: dateFormatter.format(target),
+        orders: dayOrders.length,
+        revenue: dayOrders.reduce((sum, o) => sum + o.totalAmount, 0),
+      };
+    });
 
     const categoryBreakdown = computeCategorySalesBreakdown(orders, menu);
 
@@ -701,7 +705,7 @@ export const AdminDashboardView: React.FC = () => {
                   Category Revenue &amp; Live Stock Distribution
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Real-time revenue share, portions sold, and active dish availability across all 4 South Indian kitchen stations
+                  Real-time revenue share, portions sold, and active dish availability across all 4 campus kitchen stations
                 </p>
               </div>
             </div>
@@ -2319,20 +2323,8 @@ export const AdminDashboardView: React.FC = () => {
                 onClick={() => setActiveTab('settings')}
                 className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer"
               >
-                <Landmark className="h-3.5 w-3.5 text-amber-600" />
+                <Landmark className="h-3.5 w-3.5 text-[#9e1f3a] dark:text-[#d9627a]" />
                 <span>Collection Account</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setSimulateDiscrepancies((prev) => !prev)}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 cursor-pointer"
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-                <span>
-                  {simulateDiscrepancies
-                    ? 'Showing Sample Ledger Mismatches'
-                    : 'Strict Live Ledger Only'}
-                </span>
               </button>
             </div>
           </div>

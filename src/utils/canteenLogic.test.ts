@@ -703,7 +703,7 @@ test('Simple local Bengaluru seed menu includes everyday canteen dishes across a
   assert.ok(names.includes('Akki Rotti & Kempu Chutney'));
   assert.ok(names.includes('Bisi Bele Bath & Kara Boondi'));
   assert.ok(names.includes('Donne Chicken Biryani'));
-  assert.ok(names.includes('Filter Kaapi'));
+  assert.ok(names.includes('Filter Coffee'));
   // Ensure no copied hotel names remain
   for (const name of names) {
     assert.equal(/CTR|Bidadi|VV Puram|Chikmagalur|Gandhinagar|Military/i.test(name), false);
@@ -730,14 +730,14 @@ test('Browser Push Notification triggers strictly on preparing -> ready transiti
     slotTime: '12:20',
     items: [
       { itemId: 'item_masala_dosa', name: 'Benne Masala Dosa', price: 55, quantity: 2, isVeg: true, prepTimeMinutes: 8 },
-      { itemId: 'item_filter_coffee', name: 'Filter Kaapi', price: 20, quantity: 1, isVeg: true, prepTimeMinutes: 4 },
+      { itemId: 'item_filter_coffee', name: 'Filter Coffee', price: 20, quantity: 1, isVeg: true, prepTimeMinutes: 4 },
     ],
   });
 
   assert.ok(payload.title.includes('Order Ready for Collection!'));
   assert.ok(payload.title.includes('Token #109'));
   assert.ok(payload.body.includes('2× Benne Masala Dosa'));
-  assert.ok(payload.body.includes('1× Filter Kaapi'));
+  assert.ok(payload.body.includes('1× Filter Coffee'));
   assert.ok(payload.body.includes('Counter Pickup'));
   assert.equal(payload.tag, 'saptien-order-ready-ord_push_109');
 });

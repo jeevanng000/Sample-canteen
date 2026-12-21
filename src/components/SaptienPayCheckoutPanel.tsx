@@ -514,7 +514,7 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
                   onClick={fillDemoCard}
                   className="rounded-lg bg-amber-100 px-2.5 py-1 text-[11px] font-bold text-amber-900 hover:bg-amber-200 dark:bg-amber-500/20 dark:text-amber-200 cursor-pointer"
                 >
-                  Fill Demo Test Card
+                  Fill Sandbox Test Card
                 </button>
               )}
             </div>

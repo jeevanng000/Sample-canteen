@@ -30,7 +30,7 @@ function makeSquareDishPhotoUri(
     <circle cx="46" cy="264" r="48" fill="#ffffff" opacity="0.06" />
     <!-- Plate drop shadow -->
     <circle cx="160" cy="162" r="118" fill="#000000" opacity="0.32" />
-    <!-- Ceramic/Steel Darshini Platter -->
+    <!-- Ceramic/Steel Canteen Platter -->
     <circle cx="160" cy="154" r="114" fill="${plateRimColor}" stroke="${accentColor}" stroke-width="2.5" stroke-opacity="0.5" />
     <circle cx="160" cy="154" r="102" fill="#f8fafc" opacity="0.94" />
     <!-- Fresh Banana Leaf Liner -->
@@ -58,7 +58,7 @@ export const INITIAL_CANTEEN_SETTINGS: CanteenSettings = {
   maxOrdersPerWindow: 30,
   merchantName: 'Saptien - Sapthagiri NPS University',
   merchantUpiId: '',
-  merchantBranch: 'SAPTHAGIRI NPS UNIVERSITY Campus · Hesaraghatta Main Rd, Bengaluru',
+  merchantBranch: 'Sapthagiri NPS University Campus Canteen',
   merchantGstin: '',
   merchantFssai: '',
   merchantPhone: '',
@@ -78,13 +78,13 @@ export const SEED_SOUTH_INDIAN_MENU: MenuItem[] = [
     available: true,
     inventoryCount: 18,
     description:
-      'Crispy golden Bengaluru dosa roasted with fresh white butter (benne), spicy red chutney, and potato palya, served with coconut chutney & sambar.',
+      'Crispy golden dosa roasted with fresh white butter, spicy red chutney, and seasoned potato filling, served with coconut chutney & sambar.',
     photo: makeSquareDishPhotoUri(
       '#78350f',
       '#451a03',
       '#fbbf24',
       '#fef3c7',
-      `<!-- Chutney & Bengaluru Dip Katoris -->
+      `<!-- Chutney Dip Bowls -->
        <circle cx="116" cy="106" r="22" fill="#ffffff" stroke="#cbd5e1" stroke-width="3"/>
        <circle cx="116" cy="106" r="16" fill="#f1f5f9"/>
        <circle cx="116" cy="106" r="3" fill="#15803d"/>
@@ -147,7 +147,7 @@ export const SEED_SOUTH_INDIAN_MENU: MenuItem[] = [
     available: true,
     inventoryCount: 3,
     description:
-      'Homestyle Bengaluru spiced rice-flour flatbread griddled crisp with fresh dill leaves (sabsige soppu), chopped onions, grated carrot, cumin & red garlic chutney.',
+      'Homestyle spiced rice-flour flatbread griddled crisp with fresh dill leaves, chopped onions, grated carrot, cumin & red garlic chutney.',
     photo: makeSquareDishPhotoUri(
       '#1e40af',
       '#172554',
@@ -214,7 +214,7 @@ export const SEED_SOUTH_INDIAN_MENU: MenuItem[] = [
     available: true,
     inventoryCount: 14,
     description:
-      'Classic Bengaluru canteen combo: savory spiced vegetable rava Khara Bath served side-by-side with sweet saffron Kesari Bath and coconut chutney.',
+      'Classic campus canteen combo: savory spiced vegetable rava Khara Bath served side-by-side with sweet saffron Kesari Bath and coconut chutney.',
     photo: makeSquareDishPhotoUri(
       '#7c2d12',
       '#431407',
@@ -276,7 +276,7 @@ export const SEED_SOUTH_INDIAN_MENU: MenuItem[] = [
     available: true,
     inventoryCount: 4,
     description:
-      'Local Bengaluru style short-grain Jeera Samba rice cooked in fresh mint, coriander & green-chilli masala with tender chicken & boiled egg in a palm-leaf donne.',
+      'Fragrant short-grain Jeera Samba rice cooked in fresh mint, coriander & green-chilli masala with tender chicken & boiled egg.',
     photo: makeSquareDishPhotoUri(
       '#14532d',
       '#052e16',
@@ -381,7 +381,7 @@ export const SEED_SOUTH_INDIAN_MENU: MenuItem[] = [
   },
   {
     id: 'item_filter_coffee',
-    name: 'Filter Kaapi',
+    name: 'Filter Coffee',
     price: 20,
     category: 'Beverages',
     isVeg: true,
@@ -390,7 +390,7 @@ export const SEED_SOUTH_INDIAN_MENU: MenuItem[] = [
     available: true,
     inventoryCount: 30,
     description:
-      'Freshly brewed South Indian filter coffee frothed high with hot boiled milk in a traditional brass davara-tumbler.',
+      'Freshly brewed campus filter coffee frothed high with hot boiled milk and served piping hot.',
     photo: makeSquareDishPhotoUri(
       '#451a03',
       '#271001',
@@ -401,7 +401,7 @@ export const SEED_SOUTH_INDIAN_MENU: MenuItem[] = [
        <ellipse cx="160" cy="192" rx="52" ry="16" fill="#ca8a04"/>
        <!-- Brass Tumbler -->
        <rect x="126" y="114" width="68" height="76" rx="10" fill="#facc15" stroke="#a16207" stroke-width="4"/>
-       <!-- Rich Kaapi & Frothy White Foam Crown -->
+       <!-- Rich Coffee & Frothy White Foam Crown -->
        <ellipse cx="160" cy="116" rx="34" ry="12" fill="#78350f" stroke="#a16207" stroke-width="2"/>
        <ellipse cx="160" cy="114" rx="28" ry="9" fill="#ffffff"/>
        <circle cx="150" cy="113" r="4" fill="#fef3c7"/>
@@ -708,14 +708,4 @@ export const SEED_SOUTH_INDIAN_MENU: MenuItem[] = [
        <rect x="148" y="88" width="24" height="16" rx="4" fill="#ef4444"/>`
     ),
   },
-];
-
-export const LAST_7_DAYS_SALES_SEED = [
-  { day: 'Fri', date: 'Oct 17', orders: 64, revenue: 4280 },
-  { day: 'Sat', date: 'Oct 18', orders: 52, revenue: 3510 },
-  { day: 'Sun', date: 'Oct 19', orders: 38, revenue: 2490 },
-  { day: 'Mon', date: 'Oct 20', orders: 89, revenue: 5940 },
-  { day: 'Tue', date: 'Oct 21', orders: 94, revenue: 6320 },
-  { day: 'Wed', date: 'Oct 22', orders: 82, revenue: 5480 },
-  { day: 'Thu (Today)', date: 'Oct 23', orders: 18, revenue: 1245 },
 ];

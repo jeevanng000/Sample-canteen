@@ -502,8 +502,8 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
             type="search"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search Benne Dosa, Thatte Idli, Kaapi, Donne Biryani..."
-            className="min-h-[44px] w-full rounded-2xl border border-white/80 pr-9 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-amber-500 focus:outline-hidden"
+            placeholder="Search Dosa, Idli, Fried Rice, Sandwich, Chai, Coffee..."
+            className="min-h-[44px] w-full rounded-[6px] border border-[#0d0d0e]/16 pr-9 pl-10 text-sm text-[#0d0d0e] placeholder:text-[#71717a] focus:border-[#0d0d0e] focus:outline-hidden"
           />
           {searchQuery && (
             <button
@@ -1100,7 +1100,7 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
                 ·
               </span>
               <span className="inline-flex items-center gap-1 text-slate-600">
-                <Clock className="h-3.5 w-3.5 text-amber-600" />
+                <Clock className="h-3.5 w-3.5 text-[#9e1f3a] dark:text-[#d9627a]" />
                 8–12 mins
               </span>
             </div>
@@ -1113,7 +1113,7 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
                 onClick={() => setIsPaymentTermsOpen(true)}
                 className="mac-pill-inactive inline-flex min-h-[28px] items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-bold text-slate-700 cursor-pointer transition"
               >
-                <ShieldCheck className="h-3.5 w-3.5 text-amber-600" />
+                <ShieldCheck className="h-3.5 w-3.5 text-[#9e1f3a] dark:text-[#d9627a]" />
                 <span>Payment Terms</span>
               </button>
 
@@ -1146,11 +1146,11 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
             </div>
           </div>
 
-          <h1 className="mt-1.5 font-display text-xl font-bold text-slate-900 sm:text-2xl">
-            Saptien · Local Bengaluru Campus Menu
+          <h1 className="mt-2 font-display text-2xl font-bold tracking-tight text-slate-900 sm:text-[1.75rem]">
+            Sapthagiri NPS University Canteen
           </h1>
-          <p className="mt-0.5 text-xs sm:text-sm text-slate-600">
-            SAPTHAGIRI NPS UNIVERSITY (Bengaluru) — Simple everyday canteen tiffin &amp; meals. Tap <strong className="font-bold text-emerald-700">ADD +</strong>, pay from the <strong className="font-bold text-emerald-700">Side Cart Bubble</strong>, and get a browser push alert when Ready!
+          <p className="mt-1 text-xs sm:text-sm text-slate-600">
+            Freshly prepared campus meals, ready when you arrive. Tap <strong className="font-bold text-[#0d0d0e] dark:text-white">ADD +</strong>, pick your slot, and collect with your live token.
           </p>
         </div>
 
@@ -1168,8 +1168,8 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
                   <Sparkles className="h-5 w-5 stroke-[2.2]" />
                 </div>
                 <div>
-                  <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-amber-700">
-                    Campus Price Offer
+                  <span className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[#9e1f3a] dark:text-[#d9627a]">
+                    Quiet-Slot Offer
                   </span>
                   <p className="font-display text-sm sm:text-base font-bold text-slate-900">
                     {activeSlotDiscount > 0 && selectedSlot
@@ -1272,7 +1272,7 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
                   aria-label={`Open Cart Bubble: ${totalCartItems} items, ₹${cartSummary.totalAmount}`}
                   className="side-cart-bubble group relative flex items-center gap-2.5 rounded-full px-4 py-2.5 text-left cursor-pointer"
                 >
-                  <span className="flex h-6 min-w-[24px] items-center justify-center rounded-full bg-amber-400 px-1.5 font-mono text-xs font-extrabold text-slate-950 shadow-xs ring-2 ring-white tabular-nums">
+                  <span className="flex h-6 min-w-[24px] items-center justify-center rounded-[4px] bg-[#9e1f3a] px-1.5 font-mono text-xs font-bold text-white tabular-nums dark:bg-[#d9627a] dark:text-[#09090b]">
                     {totalCartItems}
                   </span>
 

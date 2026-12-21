@@ -33,7 +33,7 @@ export const OrderFeedbackModal: React.FC<OrderFeedbackModalProps> = ({
   const [hoveredStar, setHoveredStar] = useState<number>(0);
   const [selectedTags, setSelectedTags] = useState<string[]>([
     'Hot & Fresh',
-    'Authentic Bengaluru Taste',
+    'Great Campus Taste',
   ]);
   const [comment, setComment] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -50,7 +50,7 @@ export const OrderFeedbackModal: React.FC<OrderFeedbackModalProps> = ({
     setSelectedTags(
       Array.isArray(order.feedbackTags) && order.feedbackTags.length > 0
         ? order.feedbackTags
-        : ['Hot & Fresh', 'Authentic Bengaluru Taste']
+        : ['Hot & Fresh', 'Great Campus Taste']
     );
     setComment(order.feedbackComment || '');
     setErrorMsg(null);
@@ -296,8 +296,8 @@ export const OrderFeedbackModal: React.FC<OrderFeedbackModalProps> = ({
               maxLength={280}
               value={comment}
               onChange={(e) => setComment(e.target.value)}
-              placeholder="e.g., Crispy Benne Masala Dosa and piping hot Filter Kaapi, ready right on time!"
-              className="mt-1.5 w-full rounded-2xl border border-slate-200 px-3.5 py-2.5 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-amber-500 focus:outline-hidden"
+              placeholder="e.g., Fresh, hot meal and quick pickup right on time!"
+              className="mt-1.5 w-full rounded-[6px] border border-[#0d0d0e]/16 px-3.5 py-2.5 text-xs sm:text-sm text-[#0d0d0e] placeholder:text-[#71717a] focus:border-[#0d0d0e] focus:outline-hidden"
             />
           </div>
 

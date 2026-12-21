@@ -45,7 +45,7 @@ export const MerchantCollectionSetupCard: React.FC = () => {
   );
   const [merchantUpiId, setMerchantUpiId] = useState(settings.merchantUpiId || '');
   const [merchantBranch, setMerchantBranch] = useState(
-    settings.merchantBranch || 'Chikkasandra, Hesaraghatta Main Rd, Bengaluru 560090'
+    settings.merchantBranch || 'Sapthagiri NPS University Campus Canteen'
   );
   const [merchantPhone, setMerchantPhone] = useState(settings.merchantPhone || '');
   const [merchantGstin, setMerchantGstin] = useState(settings.merchantGstin || '');
@@ -81,7 +81,7 @@ export const MerchantCollectionSetupCard: React.FC = () => {
     setMerchantName(settings.merchantName || 'Saptien - Sapthagiri NPS University');
     setMerchantUpiId(settings.merchantUpiId || '');
     setMerchantBranch(
-      settings.merchantBranch || 'Chikkasandra, Hesaraghatta Main Rd, Bengaluru 560090'
+      settings.merchantBranch || 'Sapthagiri NPS University Campus Canteen'
     );
     setMerchantPhone(settings.merchantPhone || '');
     setMerchantGstin(settings.merchantGstin || '');
@@ -435,7 +435,7 @@ export const MerchantCollectionSetupCard: React.FC = () => {
             <p className="font-bold">Action Needed: Configure Your Real UPI ID</p>
             <p className="mt-0.5 font-normal">
               {hasPlaceholderVpa
-                ? 'The demo placeholder UPI ID (saptien.canteen@okaxis) is not a real bank handle and will show "invalid UPI ID" in Paytm/GPay. Enter your own GPay, PhonePe, Paytm, or bank Merchant UPI ID below and click Verify.'
+                ? 'The placeholder UPI ID is not a real bank handle and will show "invalid UPI ID" in Paytm/GPay. Enter your own GPay, PhonePe, Paytm, or bank Merchant UPI ID below and click Verify.'
                 : 'Live IRL UPI mode requires a real verified receiving UPI ID before student checkout will open.'}
             </p>
           </div>
@@ -476,7 +476,7 @@ export const MerchantCollectionSetupCard: React.FC = () => {
               >
                 <div>
                   <p className="font-bold">Test Sandbox Mode</p>
-                  <p className="text-[11px] opacity-80">Simulated pays &amp; demo test cards</p>
+                  <p className="text-[11px] opacity-80">Payment sandbox &amp; test cards</p>
                 </div>
                 {!liveMode && <CheckCircle2 className="h-4 w-4 shrink-0" />}
               </button>
@@ -613,7 +613,7 @@ export const MerchantCollectionSetupCard: React.FC = () => {
                   maxLength={180}
                   value={merchantBranch}
                   onChange={(e) => setMerchantBranch(e.target.value)}
-                  placeholder="Chikkasandra, Hesaraghatta Main Rd, Bengaluru 560090"
+                  placeholder="Sapthagiri NPS University Campus Canteen"
                   className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm text-slate-900"
                 />
               </div>

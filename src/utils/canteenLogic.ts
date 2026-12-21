@@ -1672,7 +1672,7 @@ export function generateGstTaxBill(
     (settings?.merchantName || '').trim() || 'SAPTIEN · SAPTHAGIRI NPS UNIVERSITY';
   const canteenBranch =
     (settings?.merchantBranch || '').trim() ||
-    'SAPTHAGIRI NPS UNIVERSITY Campus · Hesaraghatta Main Rd, Bengaluru';
+    'Sapthagiri NPS University Campus Canteen';
   const gstin = (settings?.merchantGstin || '').trim() || 'UNREGISTERED / EXEMPT';
   const fssaiLicense = (settings?.merchantFssai || '').trim() || 'PENDING UPDATE';
 
@@ -1828,7 +1828,7 @@ export function buildOrderReadyPushPayload(
   const itemSummary =
     order.items.length > 0
       ? order.items.map((item) => `${item.quantity}× ${item.name}`).join(', ')
-      : 'Campus Tiffin Order';
+      : 'Campus Canteen Order';
 
   const collectionMode =
     order.orderType === 'dine_in' && order.tableNumber
@@ -2225,7 +2225,7 @@ export const PAYMENT_TERMS_AND_CONDITIONS: PaymentTermsSection[] = [
     title: 'Payments via SaptienPay (UPI) & Saptien Wallet',
     summaryBadge: 'Verified Order Total',
     clauses: [
-      'All payments on Saptien (SAPTHAGIRI NPS UNIVERSITY) are processed via SaptienPay (UPI QR / UPI ID) or your Saptien Wallet balance. Test Mode orders are simulated for demos and do not move real money.',
+      'All payments on Saptien (Sapthagiri NPS University Canteen) are processed via SaptienPay (UPI QR / UPI ID) or your Saptien Wallet balance. Sandbox mode orders are simulated for payment testing and do not move real money.',
       'Server-Verified Menu Prices: Your payable total is always checked against the live Saptien menu on our server. Out-of-stock dishes and full pickup slots are blocked before payment.',
       'Zero Credential Storage: Saptien never stores your UPI MPIN or banking passwords. Your pickup token number (#) is generated immediately after verified payment confirmation.',
     ],
@@ -2323,7 +2323,7 @@ export function filterPaymentTermsSections(
 export const ORDER_FEEDBACK_QUICK_TAGS: readonly string[] = [
   'Hot & Fresh',
   'Fast Prep Time',
-  'Authentic Bengaluru Taste',
+  'Great Campus Taste',
   'Generous Portion',
   'Clean Counter Pickup',
   'Great Value',

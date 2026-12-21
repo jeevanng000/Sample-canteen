@@ -162,7 +162,6 @@ interface CanteenContextValue {
     studentStaffId: string
   ) => Promise<void>;
   loginWithGoogle: () => Promise<void>;
-  quickDemoLogin: (role: UserRole) => void;
   requestPasswordReset: (email: string) => Promise<{ ok: boolean; message: string }>;
   logout: () => Promise<void>;
   updateOwnProfile: (fullName: string, studentStaffId: string) => Promise<void>;
@@ -265,7 +264,6 @@ interface CanteenContextValue {
     reason: string
   ) => Promise<{ refundStatus: 'processed' | 'failed'; refundId: string; refundReason: string } | undefined>;
   simulateOrderAgedReadyForNoShow: (orderId: string) => Promise<void>;
-  stepActiveOrderDemoStage: (orderId: string) => void;
   clearAllOrders: () => Promise<{ ok: boolean; message: string }>;
 
   // Admin Role & Staff Management
@@ -1771,21 +1769,6 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         message: describeFirebaseAuthError(err),
       };
     }
-  };
-
-  const quickDemoLogin = (role: UserRole) => {
-    setAuthError(null);
-    if (firebaseProfileRef.current) {
-      setAuthError('Sign out of your real account first to explore the demo.');
-      return;
-    }
-    if (role !== 'customer' || activePortalRef.current !== 'order') {
-      setAuthError('Demo access is only available on the Student Ordering website.');
-      return;
-    }
-    const found = registeredUsers.find((u) => u.role === 'customer');
-    const fallback: UserProfile = found || sample.initialUsers[0];
-    setPortalUsers((prev) => ({ ...prev, order: fallback }));
   };
 
   const logout = async () => {
@@ -3936,64 +3919,6 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     );
   };
 
-  const stepActiveOrderDemoStage = (orderId: string) => {
-    // Demo-only helper: real status transitions must go through the kitchen
-    // actions (advanceKitchenOrderStatus) so they persist for every device.
-    if (isFirebaseConnectedUser) return;
-    const nowMs = Date.now();
-    setOrders((prev) =>
-      prev.map((o) => {
-        if (o.id !== orderId) return o;
-        const elapsedSec = (nowMs - o.createdAtMs) / 1000;
-        if (o.status === 'placed' && elapsedSec < 90) {
-          // Move from "About to be accepted" -> "Order accepted"
-          return {
-            ...o,
-            createdAtMs: nowMs - 180 * 1000,
-            updatedAtMs: nowMs,
-          };
-        }
-        if (o.status === 'placed') {
-          // Move from "Order accepted" -> "Preparing"
-          return {
-            ...o,
-            status: 'preparing',
-            updatedAtMs: nowMs - 120 * 1000,
-          };
-        }
-        if (o.status === 'preparing') {
-          // Move from "Preparing" -> "Prepared (Ready)"
-          const readyOrd: CanteenOrder = {
-            ...o,
-            status: 'ready',
-            readyAtMs: nowMs,
-            updatedAtMs: nowMs,
-          };
-          if (!notifiedReadyOrderIdsRef.current.has(o.id)) {
-            notifiedReadyOrderIdsRef.current.add(o.id);
-            if (pushAlertsEnabled) {
-              void sendOrderReadyBrowserPushNotification(readyOrd);
-            } else {
-              triggerOrderReadyAlert();
-            }
-          }
-          previousStatusMapRef.current[o.id] = 'ready';
-          setReadyBannerOrder(readyOrd);
-          return readyOrd;
-        }
-        if (o.status === 'ready') {
-          // Move from "Prepared" -> "Collected"
-          return {
-            ...o,
-            status: 'collected',
-            updatedAtMs: nowMs,
-          };
-        }
-        return o;
-      })
-    );
-  };
-
   const updateUserRoleByEmail = async (
     email: string,
     newRole: UserRole
@@ -4745,7 +4670,6 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         loginWithEmail,
         signupWithEmail,
         loginWithGoogle,
-        quickDemoLogin,
         requestPasswordReset,
         firebaseEmailVerified,
         resendVerificationEmail,
@@ -4804,7 +4728,6 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         verifyOrderPaymentUtr,
         rejectKitchenOrderWithRefund,
         simulateOrderAgedReadyForNoShow,
-        stepActiveOrderDemoStage,
         clearAllOrders,
         registeredUsers,
         hasMoreCustomers,
