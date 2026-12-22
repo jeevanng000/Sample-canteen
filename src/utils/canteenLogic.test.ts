@@ -16,6 +16,8 @@ import {
   buildProfileOrderHistory,
   evaluatePeakHourAlertBanner,
   resolveEffectiveTheme,
+  isValidDishPhotoUrl,
+  sanitizeDishPhotoUrl,
   DEFAULT_KITCHEN_CREDENTIALS,
   DEFAULT_ADMIN_CREDENTIALS,
   buildCustomerDirectoryDetails,
@@ -23,6 +25,7 @@ import {
   type SlotInfo,
   type CanteenOrder,
 } from './canteenLogic';
+import { SEED_SOUTH_INDIAN_MENU } from '../data/seedMenu';
 
 test('email validation allows any valid email (students, lecturers, parents, visitors) and rejects malformed addresses', () => {
   assert.equal(isValidCollegeEmail('arjun@snpsu.edu.in'), true);
@@ -1346,4 +1349,65 @@ test('dual theme palette and Boys vs Girls ordering insights/recommendations wor
   assert.equal(boysRec.label, 'Popular with Boys');
   assert.equal(boysRec.items[0].item.id, 'item_dosa');
 });
+
+test('dish photo validator accepts all seed SVGs and valid HTTPS/raster data URIs while blocking unsafe URLs', () => {
+  for (const item of SEED_SOUTH_INDIAN_MENU) {
+    assert.equal(isValidDishPhotoUrl(item.photo), true, `Seed photo should validate for ${item.id}`);
+  }
+  assert.equal(isValidDishPhotoUrl('https://cdn.example.com/dishes/dosa.jpg'), true);
+  assert.equal(isValidDishPhotoUrl('data:image/png;base64,iVBORw0KGgo='), true);
+
+  assert.equal(isValidDishPhotoUrl('http://insecure.example.com/dosa.jpg'), false);
+  assert.equal(isValidDishPhotoUrl('javascript:alert(1)'), false);
+  assert.equal(isValidDishPhotoUrl('data:text/html,<script>alert(1)</script>'), false);
+  assert.equal(
+    isValidDishPhotoUrl('data:image/svg+xml;utf8,%3Csvg%3E%3Cscript%3Ealert(1)%3C/script%3E%3C/svg%3E'),
+    false
+  );
+  assert.equal(
+    isValidDishPhotoUrl('data:image/svg+xml;utf8,%3Csvg%20onload=alert(1)%3E%3C/svg%3E'),
+    false
+  );
+  assert.equal(
+    sanitizeDishPhotoUrl('javascript:alert(1)', 'https://cdn.example.com/fallback.png'),
+    'https://cdn.example.com/fallback.png'
+  );
+});
+
+test('All-in-One Prototype routing parses portals cleanly while remaining blocked under studentOnly mode', async () => {
+  const {
+    isAllInOnePrototypeMode,
+    resolvePortalFromPath,
+    buildPrototypeRelativeUrl,
+    buildPrototypeHubUrl,
+  } = await import('./canteenLogic');
+
+  assert.equal(isAllInOnePrototypeMode('?prototype=1'), true);
+  assert.equal(isAllInOnePrototypeMode('?prototype=all'), true);
+  assert.equal(isAllInOnePrototypeMode('?portal=prototype'), true);
+  assert.equal(isAllInOnePrototypeMode('', '#prototype'), true);
+  assert.equal(isAllInOnePrototypeMode('', '', '/prototype'), true);
+  assert.equal(isAllInOnePrototypeMode('?portal=kitchen'), false);
+
+  // Security invariant: ?studentOnly=1 MUST lock out prototype mode even if combined
+  assert.equal(isAllInOnePrototypeMode('?studentOnly=1&prototype=1'), false);
+  assert.equal(isAllInOnePrototypeMode('?mode=student&portal=prototype'), false);
+
+  assert.equal(resolvePortalFromPath('/', '?prototype=1'), 'order');
+  assert.equal(resolvePortalFromPath('/', '?prototype=1&portal=kitchen'), 'kitchen');
+  assert.equal(resolvePortalFromPath('/', '?prototype=1&portal=admin'), 'admin');
+  assert.equal(resolvePortalFromPath('/', '?prototype=1&portal=gateway'), 'gateway');
+  assert.equal(resolvePortalFromPath('/', '?studentOnly=1&prototype=1&portal=admin'), 'order');
+
+  assert.equal(buildPrototypeRelativeUrl(), '/?prototype=1');
+  assert.equal(buildPrototypeRelativeUrl('order'), '/?prototype=1');
+  assert.equal(buildPrototypeRelativeUrl('kitchen'), '/?prototype=1&portal=kitchen');
+  assert.equal(buildPrototypeRelativeUrl('admin'), '/?prototype=1&portal=admin');
+  assert.equal(buildPrototypeRelativeUrl('gateway'), '/?prototype=1&portal=gateway');
+  assert.equal(
+    buildPrototypeHubUrl('https://ais-dev-example.run.app/', 'kitchen'),
+    'https://ais-dev-example.run.app/?prototype=1&portal=kitchen'
+  );
+});
+
 

@@ -342,7 +342,7 @@ export const CounterTopUpModal: React.FC<CounterTopUpModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto px-5 py-4">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain touch-pan-y px-5 py-4">
           {receipt ? (
             /* Step 3: Success Receipt */
             <div
@@ -474,7 +474,7 @@ export const CounterTopUpModal: React.FC<CounterTopUpModalProps> = ({
                   </p>
                 </div>
               ) : (
-                <ul className="max-h-72 space-y-2 overflow-y-auto pr-0.5">
+                <ul className="max-h-72 space-y-2 overflow-y-auto overscroll-y-contain touch-pan-y pr-0.5">
                   {filteredCustomers.map((cust) => (
                     <li key={cust.uid}>
                       <button

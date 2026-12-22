@@ -36,6 +36,7 @@ type UrgencyFilter = 'all' | 'red' | 'amber' | 'green' | 'ready';
 export const KitchenQueueView: React.FC = () => {
   const {
     currentUser,
+    isPrototypeMode,
     navigateToPortal,
     orders,
     hasMoreOrders,
@@ -81,8 +82,8 @@ export const KitchenQueueView: React.FC = () => {
   const [topUpNote, setTopUpNote] = useState('Counter cash top-up');
   const [topUpSubmitting, setTopUpSubmitting] = useState(false);
 
-  // Restrict access to kitchen and admin roles only
-  if (!currentUser || (currentUser.role !== 'kitchen' && currentUser.role !== 'admin')) {
+  // Restrict access to kitchen and admin roles unless exploring via All-in-One Prototype mode
+  if (!isPrototypeMode && (!currentUser || (currentUser.role !== 'kitchen' && currentUser.role !== 'admin'))) {
     return (
       <div className="rounded-3xl border border-red-200 bg-red-50 p-10 text-center">
         <AlertCircle className="mx-auto h-10 w-10 text-red-600" />
@@ -1263,12 +1264,12 @@ export const KitchenQueueView: React.FC = () => {
           role="dialog"
           aria-modal="true"
           aria-label="Confirm refund to Saptien Wallet"
-          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 p-0 sm:items-center sm:p-4"
+          className="fixed inset-0 z-50 flex items-end justify-center overflow-y-auto overscroll-y-contain touch-pan-y bg-slate-950/60 p-0 sm:items-center sm:p-4"
           onClick={() => !refundSubmitting && setConfirmRefundOrder(null)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-t-3xl bg-white p-6 shadow-2xl sm:rounded-3xl dark:bg-slate-900"
+            className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-6 shadow-2xl sm:rounded-3xl dark:bg-slate-900"
           >
             <div className="flex items-center gap-3">
               <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-800">
@@ -1315,13 +1316,13 @@ export const KitchenQueueView: React.FC = () => {
           role="dialog"
           aria-modal="true"
           aria-label="Top up Saptien Wallet"
-          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 p-0 sm:items-center sm:p-4"
+          className="fixed inset-0 z-50 flex items-end justify-center overflow-y-auto overscroll-y-contain touch-pan-y bg-slate-950/60 p-0 sm:items-center sm:p-4"
           onClick={() => !topUpSubmitting && setTopUpTarget(null)}
         >
           <form
             onSubmit={handleSubmitTopUp}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md space-y-4 rounded-t-3xl bg-white p-6 shadow-2xl sm:rounded-3xl dark:bg-slate-900"
+            className="max-h-[90dvh] w-full max-w-md space-y-4 overflow-y-auto rounded-t-3xl bg-white p-6 shadow-2xl sm:rounded-3xl dark:bg-slate-900"
           >
             <div>
               <h3 className="font-display text-lg font-bold text-slate-900 dark:text-white">

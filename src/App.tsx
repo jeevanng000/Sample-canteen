@@ -79,13 +79,25 @@ const PrototypeUnifiedSwitcherBar: React.FC<{
   hiddenInStudentOnlyMode: boolean;
   onOpenClassQr: () => void;
 }> = ({ hiddenInStudentOnlyMode, onOpenClassQr }) => {
-  const { activePortal, currentUser, navigateToPortal, orders, orderRateLimit } = useCanteen();
+  const {
+    activePortal,
+    currentUser,
+    isPrototypeMode,
+    exitPrototypeMode,
+    navigateToPortal,
+    orders,
+    orderRateLimit,
+  } = useCanteen();
 
-  if (!PROTOTYPE_UNIFIED_MODE || hiddenInStudentOnlyMode || currentUser?.role !== 'admin') {
+  if (
+    !PROTOTYPE_UNIFIED_MODE ||
+    hiddenInStudentOnlyMode ||
+    (currentUser?.role !== 'admin' && !isPrototypeMode)
+  ) {
     return null;
   }
 
-  const isAdmin = true;
+  const canShareClassQr = currentUser?.role === 'admin' || isPrototypeMode;
   const placedCount = orders.filter((o) => o.status === 'placed').length;
   const activeKitchenCount = orders.filter(
     (o) => o.status === 'placed' || o.status === 'preparing' || o.status === 'ready'
@@ -113,7 +125,7 @@ const PrototypeUnifiedSwitcherBar: React.FC<{
               {orderRateLimit.ordersInWindow}/{orderRateLimit.maxOrders} per {orderRateLimit.shortWindowLabel}
             </strong>
           </span>
-          {isAdmin && (
+          {canShareClassQr && (
             <button
               type="button"
               onClick={onOpenClassQr}
@@ -121,6 +133,17 @@ const PrototypeUnifiedSwitcherBar: React.FC<{
             >
               <QrCode className="h-3 w-3 text-emerald-600" />
               <span>Class QR (Student-Only)</span>
+            </button>
+          )}
+          {isPrototypeMode && (
+            <button
+              type="button"
+              onClick={exitPrototypeMode}
+              title="Exit All-in-One Prototype URL"
+              className="mac-pill-inactive inline-flex min-h-[28px] items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-semibold text-slate-600 hover:text-slate-900 cursor-pointer whitespace-nowrap"
+            >
+              <X className="h-3 w-3" />
+              <span>Exit</span>
             </button>
           )}
         </div>
@@ -534,11 +557,7 @@ const StudentOrderingWebsite: React.FC<{
   isUrlStudentOnly: boolean;
   isStudentOnlyPreview: boolean;
   onExitStudentOnlyPreview: () => void;
-}> = ({
-  isUrlStudentOnly,
-  isStudentOnlyPreview,
-  onExitStudentOnlyPreview,
-}) => {
+}> = ({ isUrlStudentOnly, isStudentOnlyPreview, onExitStudentOnlyPreview }) => {
   const {
     myOrders,
     readyBannerOrder,
@@ -827,8 +846,8 @@ const KitchenPortalWebsite: React.FC<{ onOpenGuide: () => void }> = ({ onOpenGui
           <SaptienLogo variant="header" subtitle="Kitchen Dispatch · Sapthagiri NPS University" />
         </a>
 
-        <div className="hidden items-center gap-3 text-xs font-medium text-slate-600 lg:flex">
-          <span>
+        <div className="hidden min-w-0 items-center gap-3 text-xs font-medium text-slate-600 whitespace-nowrap 2xl:flex">
+          <span className="truncate">
             Kitchen Staff: <strong className="text-slate-900">{currentUser?.fullName}</strong> ·{' '}
             <span className="font-mono tabular-nums">{currentUser?.studentStaffId}</span>
           </span>
@@ -901,7 +920,7 @@ const AdminAndPaymentWebsite: React.FC<{
 
   return (
     <div className="ios-ambient-canvas min-h-screen text-slate-900">
-      <header className="mac-glass-bar sticky top-0 z-30 flex h-14 items-center justify-between gap-2 px-3 sm:gap-6 sm:px-6 lg:px-8">
+      <header className="mac-glass-bar sticky top-0 z-30 flex h-14 items-center justify-between gap-2 px-3 sm:gap-3 sm:px-5 lg:px-6">
         <a
           href="/?portal=admin"
           className="min-w-0 shrink-0 whitespace-nowrap"
@@ -909,9 +928,9 @@ const AdminAndPaymentWebsite: React.FC<{
           <SaptienLogo variant="header" subtitle="Admin · Sapthagiri NPS University" />
         </a>
 
-        <div className="hidden items-center gap-2 text-xs font-medium text-slate-600 lg:flex">
-          <span>
-            Administrator: <strong className="text-slate-900">{currentUser?.fullName}</strong> ·{' '}
+        <div className="hidden min-w-0 items-center gap-2 text-xs font-medium text-slate-600 whitespace-nowrap 2xl:flex">
+          <span className="truncate">
+            Admin: <strong className="text-slate-900">{currentUser?.fullName}</strong> ·{' '}
           </span>
           <span
             className={`font-mono transition ${
@@ -926,7 +945,7 @@ const AdminAndPaymentWebsite: React.FC<{
             onClick={() => setRevealAdminEmail((prev) => !prev)}
             aria-label={revealAdminEmail ? 'Hide admin email' : 'Reveal admin email'}
             title={revealAdminEmail ? 'Hide admin email' : 'Reveal admin email'}
-            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-500 hover:bg-slate-200/70 hover:text-slate-900 dark:hover:bg-slate-800 cursor-pointer"
+            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-500 hover:bg-slate-200/70 hover:text-slate-900 dark:hover:bg-slate-800 cursor-pointer"
           >
             {revealAdminEmail ? (
               <EyeOff className="h-3.5 w-3.5" />
@@ -956,7 +975,7 @@ const AdminAndPaymentWebsite: React.FC<{
           <button
             type="button"
             onClick={onOpenGuide}
-            className="mac-pill-inactive hidden min-h-[34px] rounded-xl px-3 py-1.5 text-xs font-semibold whitespace-nowrap cursor-pointer sm:inline-flex sm:items-center"
+            className="mac-pill-inactive hidden min-h-[34px] rounded-xl px-3 py-1.5 text-xs font-semibold whitespace-nowrap cursor-pointer 2xl:inline-flex 2xl:items-center"
           >
             Setup Guide
           </button>
@@ -1009,6 +1028,7 @@ const AdminAndPaymentWebsite: React.FC<{
 const MainShell: React.FC = () => {
   const {
     activePortal,
+    isPrototypeMode,
     currentUser,
     logout,
     navigateToPortal,
@@ -1049,23 +1069,28 @@ const MainShell: React.FC = () => {
   }, [activePortal, navigateToPortal]);
 
   const isAdminUser = currentUser?.role === 'admin';
+  const showAllInOnePrototype =
+    isPrototypeMode && !isUrlStudentOnly && !isStudentOnlyPreview;
+  const canAccessPrototypeTools = isAdminUser || showAllInOnePrototype;
   const studentOnlyLocked =
-    isUrlStudentOnly || isStudentOnlyPreview || currentUser?.role === 'customer';
+    isUrlStudentOnly ||
+    isStudentOnlyPreview ||
+    (!showAllInOnePrototype && currentUser?.role === 'customer');
   const effectivePortal: CanteenPortal = studentOnlyLocked ? 'order' : activePortal;
 
   // Signed-in students (customers) are always kept strictly on the ordering website,
   // even if they manually type /kitchen, /admin, or /gateway into the address bar.
   useEffect(() => {
-    if (currentUser?.role === 'customer' && activePortal !== 'order') {
+    if (!showAllInOnePrototype && currentUser?.role === 'customer' && activePortal !== 'order') {
       navigateToPortal('order');
     }
-  }, [currentUser?.role, activePortal, navigateToPortal]);
+  }, [showAllInOnePrototype, currentUser?.role, activePortal, navigateToPortal]);
 
   useEffect(() => {
-    if (!isAdminUser && isClassQrOpen) {
+    if (!canAccessPrototypeTools && isClassQrOpen) {
       setIsClassQrOpen(false);
     }
-  }, [isAdminUser, isClassQrOpen]);
+  }, [canAccessPrototypeTools, isClassQrOpen]);
 
   // Browser tab title follows the active portal (modern multi-portal UX).
   useEffect(() => {
@@ -1080,7 +1105,8 @@ const MainShell: React.FC = () => {
   }, [effectivePortal]);
 
   const isAuthorizedForCurrentWebsite =
-    currentUser !== null && canUserAccessPortal(effectivePortal, currentUser.role);
+    showAllInOnePrototype ||
+    (currentUser !== null && canUserAccessPortal(effectivePortal, currentUser.role));
 
   const handleToggleStudentOnlyPreview = (nextVal: boolean) => {
     setIsStudentOnlyPreview(nextVal);
@@ -1090,7 +1116,7 @@ const MainShell: React.FC = () => {
   };
 
   const handleOpenClassQr = () => {
-    if (isAdminUser) {
+    if (canAccessPrototypeTools) {
       setIsClassQrOpen(true);
     }
   };
@@ -1202,14 +1228,14 @@ const MainShell: React.FC = () => {
       </div>
 
       <ClassroomQrModal
-        isOpen={isAdminUser && isClassQrOpen}
+        isOpen={canAccessPrototypeTools && isClassQrOpen}
         onClose={() => setIsClassQrOpen(false)}
         isStudentOnlyPreview={isStudentOnlyPreview}
         onToggleStudentOnlyPreview={handleToggleStudentOnlyPreview}
       />
 
       <FirebaseGuideModal
-        isOpen={(isAdminUser || activePortal === 'admin') && isGuideOpen}
+        isOpen={(canAccessPrototypeTools || activePortal === 'admin') && isGuideOpen}
         onClose={() => setIsGuideOpen(false)}
       />
 

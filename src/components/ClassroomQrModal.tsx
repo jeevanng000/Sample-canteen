@@ -85,16 +85,17 @@ export const ClassroomQrModal: React.FC<ClassroomQrModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 lg:backdrop-blur-xs"
+      className="fixed inset-0 z-50 overflow-y-auto overscroll-y-contain touch-pan-y bg-slate-950/70 p-3 sm:p-4 lg:backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
       aria-label="Classroom Student-Only QR Code"
       onClick={onClose}
     >
-      <div
-        className="ios-glass-drawer animate-drawer-up flex max-h-[90dvh] w-full max-w-lg flex-col overflow-y-auto rounded-3xl p-5 sm:p-6"
-        onClick={(e) => e.stopPropagation()}
-      >
+      <div className="flex min-h-full items-start justify-center py-2 sm:items-center">
+        <div
+          className="ios-glass-drawer my-auto flex w-full max-w-lg flex-col rounded-3xl p-5 sm:p-6"
+          onClick={(e) => e.stopPropagation()}
+        >
         {/* Modal Header */}
         <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-4">
           <div className="flex items-center gap-3">
@@ -243,6 +244,7 @@ export const ClassroomQrModal: React.FC<ClassroomQrModalProps> = ({
             <span>Open Student-Only</span>
           </a>
         </div>
+      </div>
       </div>
     </div>
   );

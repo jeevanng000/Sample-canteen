@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildPersonalSafeUpiQrUri,
   buildUpiDeepLink,
   canTransitionSaptienPayStatus,
   formatCardNumberInput,
+  formatCleanOrderNote,
   formatExpiryInput,
   inspectUpiVpa,
   isPlaceholderUpiId,
@@ -174,6 +176,19 @@ test('IRL merchant payout validators check IFSC, masked bank account, GSTIN, FSS
   assert.ok(p2pUri.includes('pa=jeevan.canteen%40okicici'));
   assert.ok(p2pUri.includes('am=145.00'));
   assert.ok(!p2pUri.includes('&tr='));
+
+  const staticSafeUri = buildPersonalSafeUpiQrUri({
+    merchantUpiId: 'jeevan.canteen@okicici',
+    merchantName: 'Real Campus Canteen',
+  });
+  assert.equal(staticSafeUri, 'upi://pay?pa=jeevan.canteen%40okicici&pn=Real%20Campus%20Canteen&cu=INR');
+  assert.ok(!staticSafeUri.includes('&tr='));
+  assert.ok(!staticSafeUri.includes('&am='));
+  assert.ok(!staticSafeUri.includes('&tn='));
+
+  assert.equal(formatCleanOrderNote('ord_1797870581420_0_cajn'), 'Saptien CAJN');
+  assert.equal(formatCleanOrderNote('ord_1797870581420_5xmm'), 'Saptien 5XMM');
+  assert.equal(formatCleanOrderNote(''), 'Saptien Order');
 
   assert.equal(validateUpiUtr('UTR: 4351 8902-4612').valid, true);
   assert.equal(validateUpiUtr('UTR: 4351 8902-4612').normalized, '435189024612');

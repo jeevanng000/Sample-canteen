@@ -32,9 +32,9 @@ export const GenderThemePromptModal: React.FC = () => {
       role="dialog"
       aria-modal="true"
       aria-labelledby="gender-prompt-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto overscroll-y-contain touch-pan-y bg-black/55 p-4 backdrop-blur-[2px] sm:items-center"
     >
-      <div className="mac-glass-card animate-terms-popup-in w-full max-w-md rounded-2xl p-6 sm:p-7">
+      <div className="mac-glass-card animate-terms-popup-in my-auto w-full max-w-md rounded-2xl p-6 sm:p-7">
         <div className="text-canteen-accent flex items-center gap-2 font-mono text-[10px] font-semibold uppercase tracking-[0.16em]">
           <Sparkles className="h-3.5 w-3.5" />
           <span>Gender</span>

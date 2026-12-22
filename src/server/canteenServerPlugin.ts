@@ -1508,6 +1508,18 @@ export async function handleCanteenApiRequest(
           });
           return true;
         }
+        const boundTestOrderId = durableServerStore.consumedPaymentIds.get(paymentId);
+        if (boundTestOrderId && boundTestOrderId !== orderId) {
+          sendJson(res, 409, {
+            verified: false,
+            error: 'This payment reference has already been used for another order.',
+          });
+          return true;
+        }
+        if (!boundTestOrderId) {
+          durableServerStore.consumedPaymentIds.set(paymentId, orderId);
+          await durableServerStore.persist();
+        }
         sendJson(res, 200, { verified: true, paymentMode: 'test', paymentId, amount: expectedAmount });
         return true;
       }
@@ -1613,6 +1625,18 @@ export async function handleCanteenApiRequest(
           });
           return true;
         }
+        const boundWalletOrderId = durableServerStore.consumedPaymentIds.get(txn.id);
+        if (boundWalletOrderId && boundWalletOrderId !== orderId) {
+          sendJson(res, 409, {
+            verified: false,
+            error: 'This payment reference has already been used for another order.',
+          });
+          return true;
+        }
+        if (!boundWalletOrderId) {
+          durableServerStore.consumedPaymentIds.set(txn.id, orderId);
+          await durableServerStore.persist();
+        }
         sendJson(res, 200, {
           verified: true,
           paymentMode: 'wallet',
@@ -1659,7 +1683,12 @@ export async function handleCanteenApiRequest(
         Array.from(durableServerStore.saptienPaySessions.values()).find(
           (s) => s.orderId === orderId && s.paymentId === paymentId
         );
-      if (!session || session.orderId !== orderId || session.status !== 'PAID') {
+      if (
+        !session ||
+        session.orderId !== orderId ||
+        session.status !== 'PAID' ||
+        (session.paymentId && session.paymentId !== paymentId)
+      ) {
         sendJson(res, 409, { error: 'Matching PAID SaptienPay session not found.' });
         return true;
       }
@@ -1692,7 +1721,13 @@ export async function handleCanteenApiRequest(
       }
       const subtotal = items.reduce((sum, it) => sum + it.price * it.quantity, 0);
       const totalAmount = session.amount;
-      const discount = Math.max(0, subtotal - totalAmount);
+      if (subtotal < totalAmount) {
+        sendJson(res, 400, {
+          error: 'Order item subtotal cannot be less than captured payment amount.',
+        });
+        return true;
+      }
+      const discount = subtotal - totalAmount;
       const existing = durableServerStore.pendingOrderSyncs.get(orderId);
       const record: PendingPaidOrderSync = {
         orderId,
@@ -1923,7 +1958,13 @@ export async function handleCanteenApiRequest(
       }
 
       const liveSettings = await resolveServerCanteenSettings(caller, options);
-      if (hasItemsArray && liveSettings) {
+      if (hasItemsArray && !quoteToken && !liveSettings) {
+        sendJson(res, 503, {
+          error: 'Could not verify live canteen menu/settings to price order items.',
+        });
+        return true;
+      }
+      if (hasItemsArray && liveSettings && !quoteToken) {
         const quote = await computeServerOrderQuote({
           rawItems: body.items as unknown[],
           slotId,
@@ -2055,13 +2096,27 @@ export async function handleCanteenApiRequest(
       );
       const ledgerEntry = durableServerStore.paymentLedger.get(orderId);
       const matchingGatewaySess = Array.from(durableServerStore.saptienPaySessions.values()).find(
-        (s) => s.orderId === orderId
+        (s) => s.orderId === orderId && s.status === 'PAID'
       );
       const ownerFromStore =
         durableServerStore.paymentOrderOwners.get(orderId) ||
         (matchingGatewaySess
           ? durableServerStore.saptienPaySessionOwners.get(matchingGatewaySess.sessionId)
           : null);
+
+      if (!isStaff) {
+        if (!remoteOrder) {
+          sendJson(res, 404, {
+            refundStatus: 'failed',
+            error: 'Confirmed order record not found for customer self-refund.',
+          });
+          return true;
+        }
+        if (String(remoteOrder.userId || '') !== caller.uid) {
+          sendJson(res, 403, { error: 'Forbidden: you can only cancel your own order.' });
+          return true;
+        }
+      }
 
       const targetUid = String(
         (remoteOrder?.userId as string | undefined) ||
@@ -2079,17 +2134,29 @@ export async function handleCanteenApiRequest(
         return true;
       }
 
-      const orderStatus = String(remoteOrder?.status || body.orderStatus || 'placed');
-      const orderRefundStatus = String(remoteOrder?.refundStatus || 'none');
-      const authoritativeTotal = Math.round(
-        Number(
-          remoteOrder?.totalAmount ??
-            ledgerEntry?.capturedAmount ??
-            matchingGatewaySess?.amount ??
-            body.refundAmount ??
-            0
-        )
+      const orderStatus = String(
+        remoteOrder?.status || (isStaff ? body.orderStatus || 'placed' : '')
       );
+      const orderRefundStatus = String(remoteOrder?.refundStatus || 'none');
+      const authoritativeTotal = isStaff
+        ? Math.round(
+            Number(
+              remoteOrder?.totalAmount ??
+                ledgerEntry?.capturedAmount ??
+                matchingGatewaySess?.amount ??
+                body.refundAmount ??
+                0
+            )
+          )
+        : Math.round(Number(remoteOrder?.totalAmount || 0));
+
+      if (!isStaff && orderStatus !== 'placed') {
+        sendJson(res, 409, {
+          refundStatus: 'failed',
+          error: `Orders in "${orderStatus || 'unknown'}" status cannot be self-refunded.`,
+        });
+        return true;
+      }
 
       if (
         !isOrderRefundableToWallet({
@@ -2108,6 +2175,39 @@ export async function handleCanteenApiRequest(
         return true;
       }
 
+      if (!isStaff && remoteOrder) {
+        const remotePaymentMode = String(remoteOrder.paymentMode || '');
+        const remotePaymentId = String(remoteOrder.paymentId || '');
+        const hasVerifiedWalletDebit =
+          remotePaymentMode === 'wallet' &&
+          Array.from(durableServerStore.walletTxns.values()).some(
+            (t) =>
+              t.uid === caller.uid &&
+              t.orderId === orderId &&
+              t.type === 'debit' &&
+              t.reason === 'order_payment' &&
+              t.amount === authoritativeTotal &&
+              (!remotePaymentId || t.id === remotePaymentId)
+          );
+        const hasVerifiedGatewayCapture =
+          remotePaymentMode === 'saptienpay' &&
+          ((matchingGatewaySess &&
+            matchingGatewaySess.status === 'PAID' &&
+            matchingGatewaySess.amount === authoritativeTotal &&
+            (!remotePaymentId || matchingGatewaySess.paymentId === remotePaymentId)) ||
+            (ledgerEntry &&
+              ledgerEntry.paymentStatus === 'SUCCESS' &&
+              ledgerEntry.capturedAmount === authoritativeTotal &&
+              (!remotePaymentId || ledgerEntry.paymentRefId === remotePaymentId)));
+        if (!hasVerifiedWalletDebit && !hasVerifiedGatewayCapture) {
+          sendJson(res, 409, {
+            refundStatus: 'failed',
+            error: 'No verified payment capture found for self-refund.',
+          });
+          return true;
+        }
+      }
+
       if (remoteOrder) {
         const decision = validateRefundRequest({
           order: {
@@ -2117,7 +2217,10 @@ export async function handleCanteenApiRequest(
             status: orderStatus,
             refundStatus: orderRefundStatus,
           },
-          requestedAmount: body.refundAmount !== undefined ? Number(body.refundAmount) : authoritativeTotal,
+          requestedAmount:
+            isStaff && body.refundAmount !== undefined
+              ? Number(body.refundAmount)
+              : authoritativeTotal,
           nowMs: Date.now(),
         });
         if (!decision.allowed) {
@@ -2254,18 +2357,20 @@ export async function handleCanteenApiRequest(
         })
         .map((s) => sanitizeLedgerRowForViewer(s, s.sessionId, caller));
 
-      const qMerchantName = sanitizeUpiAscii(String(queryParams.get('merchantName') || ''), 80);
-      const qMerchantUpi = (queryParams.get('merchantUpiId') || '').trim();
-      const validMerchantUpi =
-        qMerchantUpi && validateUpiId(qMerchantUpi, { allowPlaceholder: false }).valid
-          ? validateUpiId(qMerchantUpi, { allowPlaceholder: false }).normalized
-          : 'NOT_CONFIGURED';
+      const liveSettings = await resolveServerCanteenSettings(caller, options);
+      const rawMerchantName = liveSettings?.merchantName
+        ? sanitizeUpiAscii(String(liveSettings.merchantName), 80)
+        : '';
+      const rawMerchantUpi = String(liveSettings?.merchantUpiId || '').trim();
+      const upiValidation = rawMerchantUpi
+        ? validateUpiId(rawMerchantUpi, { allowPlaceholder: false })
+        : { valid: false, normalized: '' };
 
       sendJson(res, 200, {
         gateway: {
           name: 'SaptienPay Gateway',
-          merchantName: qMerchantName || SAPTIEN_MERCHANT_NAME,
-          merchantUpiId: validMerchantUpi,
+          merchantName: rawMerchantName || SAPTIEN_MERCHANT_NAME,
+          merchantUpiId: upiValidation.valid ? upiValidation.normalized : 'NOT_CONFIGURED',
           signatureAlgorithm: 'HMAC-SHA256',
           status: 'ONLINE',
         },
@@ -2364,6 +2469,12 @@ export async function handleCanteenApiRequest(
       // If cart items are supplied without a signed quoteToken, recompute authoritative amount on the server.
       // When a valid quoteToken was already verified above, keep its locked price so a quiet-slot shift
       // between quote and session creation cannot cause a 409 amount mismatch after the student pays.
+      if (hasItemsArray && !quoteToken && !liveSettings) {
+        sendJson(res, 503, {
+          error: 'Could not verify live canteen menu/settings to price order items.',
+        });
+        return true;
+      }
       if (hasItemsArray && liveSettings && !quoteToken) {
         const quote = await computeServerOrderQuote({
           rawItems: body.items as unknown[],

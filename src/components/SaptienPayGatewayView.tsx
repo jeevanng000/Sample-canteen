@@ -35,7 +35,8 @@ interface LedgerResponse {
 }
 
 export const SaptienPayGatewayView: React.FC = () => {
-  const { currentUser, settings, navigateToPortal } = useCanteen();
+  const { currentUser, settings, orders, isPrototypeMode, isLiveFirebaseSyncActive, navigateToPortal } =
+    useCanteen();
 
   const [urlSessionId, setUrlSessionId] = useState<string | null>(() => {
     if (typeof window === 'undefined') return null;
@@ -53,20 +54,69 @@ export const SaptienPayGatewayView: React.FC = () => {
   const [demoOrderRef, setDemoOrderRef] = useState(() => `sandbox_${Date.now().toString().slice(-6)}`);
   const [creatingDemo, setCreatingDemo] = useState(false);
 
+  const buildLocalPreviewLedger = useCallback((): LedgerResponse => {
+    const gatewayOrders = orders.filter((o) => o.paymentMode === 'saptienpay' || Boolean(o.paymentId));
+    const sessions: SaptienPaySessionPublic[] = gatewayOrders.map((o) => ({
+      sessionId: `sp_sess_${o.id.slice(-10)}`,
+      gatewayOrderId: `gw_${o.id.slice(-10)}`,
+      orderId: o.id,
+      amount: o.totalAmount,
+      currency: 'INR',
+      merchantName: settings.merchantName || 'Saptien - Sapthagiri NPS University',
+      merchantUpiId: o.merchantUpiId || settings.merchantUpiId || 'saptien.canteen@okaxis',
+      customerName: o.userName,
+      customerEmail: o.userEmail,
+      isTestMode: settings.testMode !== false,
+      status: o.refundStatus === 'processed' ? 'REFUNDED' : 'PAID',
+      paymentId: o.paymentId,
+      upiUtr: o.upiUtr,
+      instrumentLabel: o.paymentChannelLabel || 'SaptienPay · Preview',
+      signature: `proto_sig_${o.id.slice(-8)}`,
+      createdAtIso: new Date(o.createdAtMs).toISOString(),
+      updatedAtIso: new Date(o.updatedAtMs || o.createdAtMs).toISOString(),
+      expiresAtMs: o.createdAtMs + 15 * 60 * 1000,
+    }));
+    const captured = sessions.filter((s) => s.status === 'PAID');
+    const refunded = sessions.filter((s) => s.status === 'REFUNDED');
+    return {
+      gateway: {
+        name: 'SaptienPay Gateway',
+        merchantName: settings.merchantName || 'Saptien - Sapthagiri NPS University',
+        merchantUpiId: settings.merchantUpiId || 'saptien.canteen@okaxis',
+        signatureAlgorithm: 'HMAC-SHA256',
+        status: settings.testMode !== false ? 'TEST_MODE' : 'LIVE_ACTIVE',
+      },
+      summary: {
+        totalSessions: sessions.length,
+        capturedVolume: captured.reduce((sum, s) => sum + s.amount, 0),
+        capturedCount: captured.length,
+        refundedVolume: refunded.reduce((sum, s) => sum + s.amount, 0),
+        refundedCount: refunded.length,
+        pendingCount: 0,
+        failedOrCancelledCount: 0,
+      },
+      sessions,
+    };
+  }, [orders, settings.merchantName, settings.merchantUpiId, settings.testMode]);
+
   const loadLedger = useCallback(async () => {
+    const allowOfflineFallback = isPrototypeMode && !isLiveFirebaseSyncActive;
     try {
-      const qs = new URLSearchParams();
-      if (settings.merchantName) qs.set('merchantName', settings.merchantName);
-      if (settings.merchantUpiId) qs.set('merchantUpiId', settings.merchantUpiId);
-      const res = await authorizedFetch(`/api/gateway/ledger?${qs.toString()}`);
+      const res = await authorizedFetch('/api/gateway/ledger');
       if (res.ok) {
         const data = (await res.json()) as LedgerResponse;
         setLedger(data);
+        return;
+      }
+      if (allowOfflineFallback) {
+        setLedger(buildLocalPreviewLedger());
       }
     } catch {
-      // ignore if offline
+      if (allowOfflineFallback) {
+        setLedger(buildLocalPreviewLedger());
+      }
     }
-  }, [settings.merchantName, settings.merchantUpiId]);
+  }, [isPrototypeMode, isLiveFirebaseSyncActive, buildLocalPreviewLedger]);
 
   const loadTargetSession = useCallback(async (sessId: string) => {
     setLoading(true);
@@ -110,28 +160,54 @@ export const SaptienPayGatewayView: React.FC = () => {
     try {
       const cleanOrderId =
         demoOrderRef.trim().replace(/[^A-Za-z0-9_-]/g, '_') || `sandbox_${Date.now()}`;
+      const amountNum = Math.max(1, Math.round(Number(demoAmount) || 55));
       const res = await authorizedFetch('/api/gateway/sessions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           orderId: cleanOrderId,
-          amount: Math.max(1, Math.round(Number(demoAmount) || 55)),
+          amount: amountNum,
           customerName: currentUser?.fullName || 'Sandbox Tester',
           customerEmail: currentUser?.email || 'sandbox@snpsu.edu.in',
           merchantName: settings.merchantName,
           merchantUpiId: settings.merchantUpiId,
           isTestMode: settings.testMode !== false,
         }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.session) {
-        setErrorMsg(data.error || 'Could not create SaptienPay session.');
+      }).catch(() => null);
+      const data = res ? await res.json().catch(() => ({})) : {};
+      if (res && res.ok && data.session) {
+        setCompletedSession(null);
+        setActiveSession(data.session as SaptienPaySessionPublic);
+        setDemoOrderRef(`sandbox_${Date.now().toString().slice(-6)}`);
+        await loadLedger();
         return;
       }
-      setCompletedSession(null);
-      setActiveSession(data.session as SaptienPaySessionPublic);
-      setDemoOrderRef(`sandbox_${Date.now().toString().slice(-6)}`);
-      await loadLedger();
+      if (isPrototypeMode && !isLiveFirebaseSyncActive) {
+        const now = Date.now();
+        const nowIso = new Date(now).toISOString();
+        const localSess: SaptienPaySessionPublic = {
+          sessionId: `sp_sandbox_local_${now.toString(36)}`,
+          gatewayOrderId: `gw_sandbox_${now.toString(36)}`,
+          orderId: cleanOrderId,
+          amount: amountNum,
+          currency: 'INR',
+          merchantName: settings.merchantName || 'Saptien - Sapthagiri NPS University',
+          merchantUpiId: settings.merchantUpiId || 'saptien.canteen@okaxis',
+          customerName: currentUser?.fullName || 'Ananya Krishnan',
+          customerEmail: currentUser?.email || 'ananya.r@snpsu.edu.in',
+          isTestMode: settings.testMode !== false,
+          status: 'PENDING',
+          signature: `proto_sig_${now.toString(36)}`,
+          createdAtIso: nowIso,
+          updatedAtIso: nowIso,
+          expiresAtMs: now + 15 * 60 * 1000,
+        };
+        setCompletedSession(null);
+        setActiveSession(localSess);
+        setDemoOrderRef(`sandbox_${Date.now().toString().slice(-6)}`);
+        return;
+      }
+      setErrorMsg(data.error || 'Could not create SaptienPay session.');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to start gateway session.');
     } finally {

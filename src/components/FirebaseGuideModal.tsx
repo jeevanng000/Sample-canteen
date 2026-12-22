@@ -11,12 +11,13 @@ export const FirebaseGuideModal: React.FC<FirebaseGuideModalProps> = ({ isOpen, 
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 lg:backdrop-blur-xs"
+      className="fixed inset-0 z-50 overflow-y-auto overscroll-y-contain touch-pan-y bg-slate-950/70 p-3 sm:p-4 lg:backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
       aria-labelledby="firebase-guide-title"
     >
-      <div className="ios-glass-drawer max-h-[90dvh] w-full max-w-2xl overflow-y-auto rounded-2xl p-6 shadow-2xl">
+      <div className="flex min-h-full items-start justify-center py-2 sm:items-center">
+        <div className="ios-glass-drawer my-auto w-full max-w-2xl rounded-2xl p-6 shadow-2xl">
         <div className="flex items-start justify-between gap-4 border-b border-slate-100 pb-4">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-100 text-amber-800">
@@ -159,6 +160,7 @@ export const FirebaseGuideModal: React.FC<FirebaseGuideModalProps> = ({ isOpen, 
             Done
           </button>
         </div>
+      </div>
       </div>
     </div>
   );

@@ -104,6 +104,26 @@ service cloud.firestore {
         (!('gender' in data) || data.gender in ['male', 'female', 'unspecified']);
     }
 
+    function isValidMenuPhoto(photo) {
+      return photo is string &&
+        photo.size() >= 1 &&
+        photo.size() <= 15000 &&
+        (
+          photo.matches('^https://.*') ||
+          photo.matches('^data:image/(png|jpeg|jpg|webp|gif|svg\\+xml)[;,].*')
+        ) &&
+        !photo.lower().matches('.*(%3c|<)(script|foreignobject|iframe|object|embed).*') &&
+        !photo.lower().matches('.*javascript:.*') &&
+        !photo.lower().matches('.*(%20|\\s)on[a-z]+(=|%3d).*');
+    }
+
+    function isValidNewSlotCapacity(capacity) {
+      return isKitchenOrAdmin() ||
+        !exists(/databases/$(database)/documents/settings/global) ||
+        !('ordersPerSlot' in settingsDoc().data) ||
+        capacity == settingsDoc().data.ordersPerSlot;
+    }
+
     function isValidMenuItem(data) {
       return data.keys().hasAll(['name', 'price', 'category', 'photo', 'isVeg', 'description', 'prepTimeMinutes', 'available']) &&
         data.keys().hasOnly(['name', 'price', 'category', 'photo', 'isVeg', 'description', 'prepTimeMinutes', 'available', 'inventoryCount', 'dietaryBadge', 'createdAt', 'updatedAt']) &&
@@ -112,7 +132,7 @@ service cloud.firestore {
         data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
         data.price is int && data.price >= 1 && data.price <= 5000 &&
         data.category in ['Dosa & Idli', 'Rice & Meals', 'Snacks & Vada', 'Beverages'] &&
-        data.photo is string && data.photo.size() <= 15000 &&
+        isValidMenuPhoto(data.photo) &&
         data.isVeg is bool &&
         data.description is string && data.description.size() <= 400 &&
         data.prepTimeMinutes is int && data.prepTimeMinutes >= 1 && data.prepTimeMinutes <= 120 &&
@@ -477,6 +497,7 @@ service cloud.firestore {
       allow list: if isSignedIn();
       allow create: if isSignedIn() && isValidId(slotId) && isValidSlotBooking(incoming()) &&
         incoming().bookedCount <= 1 &&
+        isValidNewSlotCapacity(incoming().capacity) &&
         slotId == incoming().slotId &&
         slotId == (incoming().dateStr + '_' + incoming().timeStr);
       allow update: if isSignedIn() && isValidId(slotId) &&

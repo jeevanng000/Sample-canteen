@@ -78,7 +78,7 @@ export const PhysicalGstBillModal: React.FC<PhysicalGstBillModalProps> = ({
       aria-label={`80mm Thermal GST Receipt for Token ${bill.tokenDisplay}`}
       data-testid="thermal-gst-receipt-modal"
       data-receipt-width="80mm"
-      className="animate-terms-backdrop-in fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-3 lg:backdrop-blur-xs sm:p-6 overflow-y-auto"
+      className="animate-terms-backdrop-in fixed inset-0 z-50 flex items-start justify-center overflow-y-auto overscroll-y-contain touch-pan-y bg-slate-950/75 p-3 lg:backdrop-blur-xs sm:items-center sm:p-6"
       onClick={onClose}
     >
       <div

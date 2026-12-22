@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   Building2,
@@ -19,8 +19,10 @@ import { authorizedFetch } from '../utils/apiClient';
 import {
   BANK_OPTIONS,
   WALLET_OPTIONS,
+  buildPersonalSafeUpiQrUri,
   buildUpiDeepLink,
   formatCardNumberInput,
+  formatCleanOrderNote,
   formatExpiryInput,
   sanitizeUpiAscii,
   validateUpiId,
@@ -29,6 +31,45 @@ import {
   type SaptienPaySessionPublic,
 } from '../utils/saptienPayLogic';
 import { generateQrCodeMatrix } from '../utils/qrCode';
+
+const SessionCountdownBadge = React.memo<{
+  expiresAtMs: number;
+  onExpire: () => void;
+}>(({ expiresAtMs, onExpire }) => {
+  const [secondsLeft, setSecondsLeft] = useState(() =>
+    Math.max(0, Math.floor((expiresAtMs - Date.now()) / 1000))
+  );
+
+  useEffect(() => {
+    const computeLeft = () => Math.max(0, Math.floor((expiresAtMs - Date.now()) / 1000));
+    const initial = computeLeft();
+    setSecondsLeft(initial);
+    if (initial === 0) {
+      onExpire();
+      return undefined;
+    }
+    const timer = window.setInterval(() => {
+      const next = computeLeft();
+      setSecondsLeft(next);
+      if (next === 0) {
+        onExpire();
+        window.clearInterval(timer);
+      }
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [expiresAtMs, onExpire]);
+
+  const mins = String(Math.floor(secondsLeft / 60)).padStart(2, '0');
+  const secs = String(secondsLeft % 60).padStart(2, '0');
+
+  return (
+    <span className="rounded-lg bg-white/10 px-2 py-1 font-mono text-[11px] font-semibold tabular-nums text-amber-300">
+      {mins}:{secs}
+    </span>
+  );
+});
+
+SessionCountdownBadge.displayName = 'SessionCountdownBadge';
 
 interface SaptienPayCheckoutPanelProps {
   session: SaptienPaySessionPublic;
@@ -53,6 +94,7 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
   const [copiedVpa, setCopiedVpa] = useState(false);
   const [copiedAmount, setCopiedAmount] = useState(false);
   const [savedQr, setSavedQr] = useState(false);
+  const [useBusinessAutoFillQr, setUseBusinessAutoFillQr] = useState(false);
   const [cardNumber, setCardNumber] = useState('');
   const [expiry, setExpiry] = useState('');
   const [cvv, setCvv] = useState('');
@@ -61,16 +103,15 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
   const [walletCode, setWalletCode] = useState<string>(WALLET_OPTIONS[0].code);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(session.failureReason || null);
-  const [secondsLeft, setSecondsLeft] = useState(() =>
-    Math.max(0, Math.floor((session.expiresAtMs - Date.now()) / 1000))
-  );
+  const [isExpired, setIsExpired] = useState(() => session.expiresAtMs <= Date.now());
 
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      setSecondsLeft(Math.max(0, Math.floor((session.expiresAtMs - Date.now()) / 1000)));
-    }, 1000);
-    return () => window.clearInterval(timer);
+    setIsExpired(session.expiresAtMs <= Date.now());
   }, [session.expiresAtMs]);
+
+  const handleSessionExpire = useCallback(() => {
+    setIsExpired(true);
+  }, []);
 
   useEffect(() => {
     if (isLiveMode && method !== 'upi_qr' && method !== 'upi_id') {
@@ -83,9 +124,21 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
     [session.merchantUpiId]
   );
 
-  // Use includeTr: false so personal GPay / PhonePe / Paytm VPAs do not fail with
-  // merchant-reference rejections when scanning the QR or opening the UPI intent link.
-  const upiUri = useMemo(
+  // Default to a static QR (pa + pn + cu=INR only, no tr/tn/am) so PhonePe, GPay, Paytm,
+  // and BHIM never decline payments to personal/P2P UPI IDs for security reasons.
+  // Business/Merchant UPI IDs can toggle Auto-Fill ₹ to include amount and a clean order note.
+  const staticUpiUri = useMemo(
+    () =>
+      merchantVpaCheck.valid
+        ? buildPersonalSafeUpiQrUri({
+            merchantUpiId: merchantVpaCheck.normalized,
+            merchantName: sanitizeUpiAscii(session.merchantName, 40),
+          })
+        : '',
+    [merchantVpaCheck.valid, merchantVpaCheck.normalized, session.merchantName]
+  );
+
+  const businessUpiUri = useMemo(
     () =>
       merchantVpaCheck.valid
         ? buildUpiDeepLink({
@@ -93,12 +146,14 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
             amount: session.amount,
             merchantUpiId: merchantVpaCheck.normalized,
             merchantName: sanitizeUpiAscii(session.merchantName, 40),
-            note: `Saptien Order ${session.orderId.slice(-6)}`,
+            note: formatCleanOrderNote(session.orderId),
             includeTr: false,
           })
         : '',
     [merchantVpaCheck.valid, merchantVpaCheck.normalized, session.orderId, session.amount, session.merchantName]
   );
+
+  const upiUri = useBusinessAutoFillQr ? businessUpiUri : staticUpiUri;
 
   const qrMatrix = useMemo(() => (upiUri ? generateQrCodeMatrix(upiUri) : []), [upiUri]);
   const quietZone = 3;
@@ -124,9 +179,6 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
     }
     return segments.join('');
   }, [qrMatrix]);
-
-  const mins = String(Math.floor(secondsLeft / 60)).padStart(2, '0');
-  const secs = String(secondsLeft % 60).padStart(2, '0');
 
   // Live mode always requires a unique 12-digit UTR (enforced by server for fraud/replay protection).
   const needsUtr =
@@ -211,6 +263,34 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
 
     setSubmitting(true);
     try {
+      if (session.sessionId.startsWith('sp_sandbox_local_')) {
+        if (simulateOutcome === 'decline') {
+          setErrorMsg('Simulated bank decline triggered. Switch to Success or retry.');
+          return;
+        }
+        const paidSession: SaptienPaySessionPublic = {
+          ...session,
+          status: 'PAID',
+          method,
+          paymentId: `sp_pay_proto_${Date.now().toString(36)}`,
+          instrumentLabel:
+            method === 'upi_id' && upiId.trim()
+              ? `UPI (${upiId.trim()})`
+              : method === 'card'
+                ? 'Visa Test Card'
+                : method === 'netbanking'
+                  ? `NetBanking (${bankCode})`
+                  : method === 'wallet'
+                    ? `Wallet (${walletCode})`
+                    : 'UPI QR (Prototype Sandbox)',
+          ...(upiUtr.trim() ? { upiUtr: upiUtr.trim() } : {}),
+          receiptSignature: `proto_hmac_${Date.now().toString(36)}`,
+          updatedAtIso: new Date().toISOString(),
+        };
+        await onSuccess(paidSession);
+        return;
+      }
+
       const res = await authorizedFetch(
         `/api/gateway/sessions/${encodeURIComponent(session.sessionId)}/authorize`,
         {
@@ -252,6 +332,10 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
   };
 
   const handleCancel = async () => {
+    if (session.sessionId.startsWith('sp_sandbox_local_')) {
+      onCancel?.({ ...session, status: 'CANCELLED' });
+      return;
+    }
     setSubmitting(true);
     try {
       const res = await authorizedFetch(
@@ -294,9 +378,9 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
         ];
 
   return (
-    <div className="ios-glass-drawer overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-xl dark:border-slate-700/80 dark:bg-slate-900">
+    <div className="ios-glass-drawer rounded-3xl border border-slate-200 bg-white shadow-xl dark:border-slate-700/80 dark:bg-slate-900">
       {/* Branded SaptienPay Gateway Header */}
-      <div className="border-b border-white/10 bg-slate-900 px-5 py-4 text-white dark:bg-slate-950">
+      <div className="rounded-t-3xl border-b border-white/10 bg-slate-900 px-5 py-4 text-white dark:bg-slate-950">
         <div className="flex flex-wrap items-center justify-between gap-2 pr-8 sm:pr-0">
           <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-400 text-slate-950">
@@ -322,9 +406,10 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
               <Lock className="h-3 w-3" />
               {isLiveMode ? 'LIVE UPI' : 'SANDBOX · HMAC'}
             </span>
-            <span className="rounded-lg bg-white/10 px-2 py-1 font-mono text-[11px] font-semibold tabular-nums text-amber-300">
-              {mins}:{secs}
-            </span>
+            <SessionCountdownBadge
+              expiresAtMs={session.expiresAtMs}
+              onExpire={handleSessionExpire}
+            />
           </div>
         </div>
 
@@ -431,7 +516,11 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
                 <div className="qr-paper-card mt-3 rounded-2xl border border-slate-200 bg-white p-2.5 shadow-xs">
                   <svg
                     role="img"
-                    aria-label={`UPI payment QR code for ₹${session.amount}`}
+                    aria-label={
+                      useBusinessAutoFillQr
+                        ? `UPI payment QR code for ₹${session.amount}`
+                        : 'Static UPI payment QR code'
+                    }
                     viewBox={`0 0 ${qrViewBox} ${qrViewBox}`}
                     className="h-36 w-36"
                     shapeRendering="crispEdges"
@@ -441,7 +530,38 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
                   </svg>
                 </div>
 
-                <div className="mt-3 grid w-full grid-cols-1 gap-2 sm:grid-cols-2">
+                <div className="mt-2.5 inline-flex rounded-xl border border-slate-200 bg-white p-0.5 text-[10px] font-bold dark:border-white/15 dark:bg-slate-900">
+                  <button
+                    type="button"
+                    onClick={() => setUseBusinessAutoFillQr(false)}
+                    className={`rounded-lg px-2.5 py-1 transition cursor-pointer ${
+                      !useBusinessAutoFillQr
+                        ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-950'
+                        : 'text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    Safe QR (All Apps)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setUseBusinessAutoFillQr(true)}
+                    className={`rounded-lg px-2.5 py-1 transition cursor-pointer ${
+                      useBusinessAutoFillQr
+                        ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-950'
+                        : 'text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    Auto-Fill ₹{session.amount} (Business UPI)
+                  </button>
+                </div>
+
+                <p className="mt-2 text-[11px] font-bold text-slate-800 dark:text-slate-100">
+                  {useBusinessAutoFillQr
+                    ? `Business UPI mode · Auto-fills ₹${session.amount}`
+                    : `Scan & enter ₹${session.amount} manually in your UPI app`}
+                </p>
+
+                <div className="mt-2.5 grid w-full grid-cols-1 gap-2 sm:grid-cols-2">
                   <button
                     type="button"
                     data-testid="checkout-save-qr-btn"
@@ -458,18 +578,20 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
 
                   <a
                     href={upiUri}
-                    target="_blank"
-                    rel="noopener noreferrer"
                     data-testid="checkout-upi-app-link"
                     className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-extrabold text-slate-900 shadow-xs transition hover:bg-slate-100 dark:border-white/25 dark:bg-slate-900 dark:text-white dark:hover:bg-slate-800"
                   >
                     <Smartphone className="h-4 w-4" />
-                    <span>Open UPI App · ₹{session.amount}</span>
+                    <span>
+                      {useBusinessAutoFillQr
+                        ? `Open UPI App · ₹${session.amount}`
+                        : 'Open UPI App'}
+                    </span>
                   </a>
                 </div>
 
                 <p className="mt-2 rounded-xl border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[10px] font-semibold leading-relaxed text-amber-950 dark:border-amber-500/35 dark:bg-amber-950/45 dark:text-amber-200">
-                  Paying on the same phone? Tap <strong>Save QR for Paytm / GPay</strong> and use <em>Scan from Gallery</em>, or tap <strong>Copy UPI ID</strong> and pay inside Paytm/GPay/PhonePe (direct browser app links are often blocked for personal UPI IDs).
+                  <strong>Getting &ldquo;declined for security reasons&rdquo; on PhonePe?</strong> Personal UPI IDs block direct browser links and pre-filled amount QRs. Tap <strong>Copy UPI ID</strong> above and pay <strong>₹{session.amount}</strong> inside PhonePe/GPay/Paytm directly, or save this <strong>Safe QR</strong> and scan from Gallery. (Admins can switch to a free GPay/PhonePe/Paytm Business UPI ID for 1-tap auto-fill.)
                 </p>
               </>
             ) : (
@@ -721,7 +843,7 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
         <div className="space-y-2 pt-1">
           <button
             type="button"
-            disabled={submitting || secondsLeft === 0}
+            disabled={submitting || isExpired}
             data-testid="sp-confirm-pay-btn"
             onClick={() => void submitAuthorization('success')}
             className="mac-pill-active flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl px-5 py-3 text-sm font-extrabold shadow-md transition disabled:opacity-50 cursor-pointer"

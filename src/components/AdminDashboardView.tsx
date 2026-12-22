@@ -30,12 +30,16 @@ import { SEED_SOUTH_INDIAN_MENU } from '../data/seedMenu';
 import {
   buildCustomerDirectoryDetails,
   buildPortalShareUrl,
+  buildPrototypeHubUrl,
   computeCategorySalesBreakdown,
   computeGenderOrderingInsights,
   formatTime12Hour,
+  isValidDishPhotoUrl,
+  reconcileOrdersWithGateway,
   resolveMenuItemInventoryCount,
   type MenuItem,
   type OrderStatus,
+  type PaymentLedgerRecord,
   type ReconciliationRow,
   type UserRole,
 } from '../utils/canteenLogic';
@@ -47,7 +51,7 @@ import {
 import { MerchantCollectionSetupCard } from './MerchantCollectionSetupCard';
 import { PhysicalGstBillModal } from './PhysicalGstBillModal';
 
-type AdminTab =
+export type AdminTab =
   | 'reconciliation'
   | 'orders'
   | 'customers'
@@ -64,6 +68,9 @@ const PUBLIC_ORIGIN =
 export const AdminDashboardView: React.FC = () => {
   const {
     currentUser,
+    isPrototypeMode,
+    isLiveFirebaseSyncActive,
+    enterPrototypeMode,
     navigateToPortal,
     menu,
     settings,
@@ -173,8 +180,8 @@ export const AdminDashboardView: React.FC = () => {
   const [reconcileSearch, setReconcileSearch] = useState('');
   const [selectedDayIdx, setSelectedDayIdx] = useState<number>(6);
 
-  // Restrict to admin role only
-  if (!currentUser || currentUser.role !== 'admin') {
+  // Restrict to admin role unless exploring via All-in-One Prototype mode
+  if (!isPrototypeMode && (!currentUser || currentUser.role !== 'admin')) {
     return (
       <div className="rounded-3xl border border-red-200 bg-red-50 p-10 text-center">
         <ShieldAlert className="mx-auto h-10 w-10 text-red-600" />
@@ -208,9 +215,45 @@ export const AdminDashboardView: React.FC = () => {
   // Run server-side SaptienPay & Wallet reconciliation when tab opens or orders change
   useEffect(() => {
     let active = true;
+    const allowOfflineFallback = isPrototypeMode && !isLiveFirebaseSyncActive;
+    const applyLocalReconcileFallback = () => {
+      if (!active) return;
+      const localLedger: PaymentLedgerRecord[] = orders
+        .filter((o) => Boolean(o.paymentId))
+        .map((o) => ({
+          paymentRefId: o.paymentId,
+          orderId: o.id,
+          tokenNumber: o.tokenNumber,
+          customerEmail: o.userEmail,
+          paymentMode: o.paymentMode,
+          capturedAmount: o.totalAmount,
+          paymentStatus: o.refundStatus === 'processed' ? 'REFUNDED' : 'SUCCESS',
+          refundedAmount: o.refundStatus === 'processed' ? o.totalAmount : 0,
+          capturedAt: new Date(o.createdAtMs).toISOString(),
+        }));
+      const rows = reconcileOrdersWithGateway(orders, localLedger);
+      const matchedCount = rows.filter((r) => r.reconciliationStatus === 'MATCHED').length;
+      const dbTotalRevenue = orders
+        .filter((o) => o.status !== 'cancelled' && o.status !== 'rejected')
+        .reduce((sum, o) => sum + o.totalAmount, 0);
+      const gatewayTotalCaptured = localLedger.reduce((sum, r) => sum + r.capturedAmount, 0);
+      setReconciliationRows(rows);
+      setReconcileSummary({
+        totalChecked: rows.length,
+        matchedCount,
+        mismatchCount: rows.length - matchedCount,
+        dbTotalRevenue,
+        gatewayTotalCaptured,
+      });
+    };
+
     async function runReconciliation() {
       setReconcileLoading(true);
       try {
+        if (allowOfflineFallback) {
+          applyLocalReconcileFallback();
+          return;
+        }
         const res = await authorizedFetch('/api/reconcile', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -225,16 +268,16 @@ export const AdminDashboardView: React.FC = () => {
           setReconcileSummary(data.summary || null);
         }
       } catch {
-        // ignore
+        // ignore transient network errors
       } finally {
         if (active) setReconcileLoading(false);
       }
     }
-    runReconciliation();
+    void runReconciliation();
     return () => {
       active = false;
     };
-  }, [orders, activeTab]);
+  }, [orders, activeTab, isPrototypeMode, isLiveFirebaseSyncActive]);
 
   // Analytics Computations
   const analyticsData = useMemo(() => {
@@ -347,6 +390,13 @@ export const AdminDashboardView: React.FC = () => {
   const handleSaveMenuForm = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!itemName.trim() || menuSaving) return;
+    const trimmedPhoto = itemPhoto.trim();
+    if (trimmedPhoto && !isValidDishPhotoUrl(trimmedPhoto)) {
+      setMenuBanner(
+        'Invalid dish photo URL: enter an https:// image URL or safe uploaded image (scripts and unsafe schemes are blocked).'
+      );
+      return;
+    }
     setMenuBanner(null);
     setMenuSaving(true);
     const parsedStock = Math.min(999, Math.max(0, Math.floor(Number(itemInventoryCount) || 0)));
@@ -1762,6 +1812,45 @@ export const AdminDashboardView: React.FC = () => {
                 >
                   <ExternalLink className="h-3.5 w-3.5" />
                   <span>Open Admin Website</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Separate All-in-One Prototype Hub Link */}
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-300 bg-slate-950 p-4 text-white">
+              <div className="min-w-0">
+                <p className="font-mono text-[11px] font-bold uppercase tracking-[0.12em] text-amber-400">
+                  4. All-in-One Prototype Website (Every Page in One Link)
+                </p>
+                <p className="mt-1 break-all font-mono text-xs font-semibold text-white">
+                  {buildPrototypeHubUrl(PUBLIC_ORIGIN)}
+                </p>
+                <p className="mt-1 text-[11px] text-slate-300">
+                  Test Student Menu, My Orders, Profile &amp; Wallet, Kitchen Queue, Admin Reports, and SaptienPay Gateway together in one place.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    try {
+                      void navigator.clipboard?.writeText(buildPrototypeHubUrl(PUBLIC_ORIGIN));
+                      setRoleMessage('Copied All-in-One Prototype URL to clipboard.');
+                    } catch {
+                      // ignore clipboard restrictions
+                    }
+                  }}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/25 bg-white/10 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-white/20 cursor-pointer"
+                >
+                  <span>Copy Link</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => enterPrototypeMode('order')}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-amber-400 px-3.5 py-1.5 text-xs font-bold text-slate-950 hover:bg-amber-300 cursor-pointer"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  <span>Open Prototype</span>
                 </button>
               </div>
             </div>

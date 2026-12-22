@@ -31,8 +31,10 @@ import {
   formatTime12Hour,
   getMaxOrderableQuantity,
   getRecommendedMenuItemsForGender,
+  isValidDishPhotoUrl,
   normalizeUserGender,
   resolveMenuItemDietaryBadge,
+  sanitizeDishPhotoUrl,
   type MenuItem,
   type OrderType,
 } from '../utils/canteenLogic';
@@ -427,7 +429,15 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
   const handleSavePhoto = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingPhotoItem) return;
-    await updateMenuItemPhoto(editingPhotoItem.id, customPhotoInput);
+    const trimmed = customPhotoInput.trim();
+    if (trimmed && !isValidDishPhotoUrl(trimmed)) {
+      setPhotoUploadError(
+        'Enter a valid https:// image URL, pick a preset, or upload an image file.'
+      );
+      return;
+    }
+    setPhotoUploadError(null);
+    await updateMenuItemPhoto(editingPhotoItem.id, trimmed);
     setEditingPhotoItem(null);
   };
 
@@ -1434,7 +1444,7 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
                     </div>
                   </div>
 
-                  <div className="flex-1 overflow-y-auto p-5">{renderCartBody()}</div>
+                  <div className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain touch-pan-y p-5">{renderCartBody()}</div>
 
                   {renderCartSubmitFooter()}
                 </div>
@@ -1475,7 +1485,7 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
                   )}
                 </div>
 
-                <div className="flex-1 overflow-y-auto p-4">{renderCartBody()}</div>
+                <div className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain touch-pan-y p-4">{renderCartBody()}</div>
 
                 {renderCartSubmitFooter()}
               </div>
@@ -1487,16 +1497,17 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
       {/* 6. EDIT ITEM PICTURE MODAL (Upload Photo, Paste Image URL, or Choose Preset) */}
       {editingPhotoItem && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
+          className="fixed inset-0 z-50 overflow-y-auto overscroll-y-contain touch-pan-y bg-slate-950/60 p-3 sm:p-4"
           role="dialog"
           aria-modal="true"
           aria-label={`Edit picture for ${editingPhotoItem.name}`}
           onClick={() => setEditingPhotoItem(null)}
         >
-          <div
-            className="ios-glass-drawer animate-drawer-up w-full max-w-md overflow-hidden rounded-3xl p-5"
-            onClick={(e) => e.stopPropagation()}
-          >
+          <div className="flex min-h-full items-start justify-center py-2 sm:items-center">
+            <div
+              className="ios-glass-drawer my-auto w-full max-w-md rounded-3xl p-5"
+              onClick={(e) => e.stopPropagation()}
+            >
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
               <div>
                 <h3 className="font-display text-base font-bold text-slate-900">
@@ -1518,7 +1529,7 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
               {/* Live Thumbnail Preview */}
               <div className="flex items-center gap-4">
                 <img
-                  src={customPhotoInput.trim() || editingPhotoItem.photo}
+                  src={sanitizeDishPhotoUrl(customPhotoInput, editingPhotoItem.photo)}
                   alt={editingPhotoItem.name}
                   referrerPolicy="no-referrer"
                   className="h-24 w-24 shrink-0 rounded-2xl border border-slate-200 bg-slate-900 object-cover"
@@ -1606,6 +1617,7 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
                 </button>
               </div>
             </form>
+            </div>
           </div>
         </div>
       )}

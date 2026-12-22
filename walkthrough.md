@@ -1,34 +1,38 @@
 # Security Summary
 
-This document summarizes the verified security architecture, UPI payment integrity protections, and API hardening across the Saptien Campus Canteen web application and payment gateway:
+This document summarizes the verified security architecture, payment integrity protections, and API/Firestore hardening across Saptien Campus Canteen:
 
-1. **Authenticated Backend APIs & Strict Role-Based Access (`src/server/canteenServerPlugin.ts`, `src/utils/apiClient.ts`)**:
-   - All client requests to `/api/*` go through `authorizedFetch`, attaching the signed-in user's Firebase ID token (`Authorization: Bearer <token>`) and custom anti-CSRF header (`X-Requested-With: SaptienCanteenClient`).
-   - The server independently verifies Firebase RS256 ID tokens against Google's public x509 certificates (`securetoken@system.gserviceaccount.com`) and resolves user roles (`admin`, `kitchen`, `customer`) from verified claims and Firestore user profiles.
-   - Administrative endpoints (`POST /api/merchant/verify-vpa`, `POST /api/reconcile`) strictly enforce `admin` role or scoped reconcile token (`401`/`403` otherwise); wallet counter top-ups (`POST /api/wallet/topup`) and idempotent order refunds to Saptien Wallet (`POST /api/wallet/refund`) enforce `kitchen` or `admin`; wallet reads/debits (`GET /api/wallet/:uid`, `POST /api/wallet/pay`) enforce ownership and non-negative integer balances; session reads/authorizations/cancellations enforce ownership and mask sensitive PII on `GET /api/gateway/ledger` for non-staff viewers.
+1. **Authenticated Backend APIs & Role-Based Access (`src/server/canteenServerPlugin.ts`, `src/utils/apiClient.ts`)**:
+   - All client requests to `/api/*` go through `authorizedFetch`, attaching the user's Firebase ID token (`Authorization: Bearer <token>`) and custom anti-CSRF header (`X-Requested-With: SaptienCanteenClient`).
+   - The server verifies Firebase RS256 ID tokens against Google's public x509 certificates and resolves roles (`admin`, `kitchen`, `customer`) from verified claims and Firestore profiles.
+   - `POST /api/wallet/refund` verifies staff permissions or requires a confirmed placed order record owned by the caller plus an already-captured `PAID` gateway session or wallet debit transaction (never trusting unpaid/pending gateway sessions or unverified client totals).
+   - `GET /api/gateway/ledger` reads merchant identity strictly from authoritative server settings rather than URL query parameters.
 
-2. **Real-World UPI Intent Sanitization & Live Collection Guardrails (`src/utils/saptienPayLogic.ts`, `src/components/MerchantCollectionSetupCard.tsx`, `src/components/SaptienPayCheckoutPanel.tsx`)**:
-   - Eliminated non-ASCII punctuation (`·` / `%C2%B7`) from UPI payee (`pn`) and note (`tn`) fields, stripped underscores from transaction references (`tr`), and encoded URI components strictly with `%20` instead of `+` so bank/PSP apps like Paytm, Google Pay, and PhonePe parse the merchant name and amount cleanly.
-   - Blocked unconfigured or placeholder VPAs (`saptien.canteen@okaxis`) from generating live payment QR codes/links or entering Live UPI collection mode (`isTestMode: false`).
-   - Live mode on the server (`POST /api/gateway/sessions`, `POST /api/gateway/sessions/:id/authorize`, `POST /api/gateway/verify`) requires an authenticated user, a verified non-placeholder VPA, blocks simulated Card/NetBanking/Wallet methods, ignores client flags attempting to bypass the mandatory 12-digit UTR (`requireUtr`), prevents replay of the same UTR across multiple orders (`409`), and verifies exact payment amounts.
+2. **Authoritative Pricing, Replay Protection & Payment Integrity (`src/server/canteenServerPlugin.ts`, `src/utils/saptienPayLogic.ts`)**:
+   - `POST /api/wallet/pay` and `POST /api/gateway/sessions` fail closed (`503`) if cart items are submitted without a signed `quoteToken` and live catalog settings cannot be read.
+   - `POST /api/orders/verify-payment` binds each consumed payment reference (`saptienpay`, `wallet`, and `test`) to a single `orderId` (`409` on replay).
+   - `POST /api/orders/pending-sync` verifies matching `paymentId` against the `PAID` gateway session and rejects underpriced item subtotals.
+   - Live UPI links strip non-ASCII punctuation (`·`), clean transaction references, reject placeholder VPAs (`saptien.canteen@okaxis`), require a unique 12-digit UTR, and enforce exact captured amounts.
 
-3. **Request Hardening, Rate Limiting & Headers (`src/server/canteenServerPlugin.ts`, `server.ts`)**:
-   - Enforced same-origin checks (`Origin` / `ALLOWED_ORIGINS` / `returnUrl` validation), 64 KB JSON body size limits (`413`), prototype-pollution key rejection (`__proto__`, `constructor`, `prototype` -> `400`), sliding-window per-IP rate limiting (`429` + `Retry-After`), disabled `X-Powered-By`, set `trust proxy`, and emitted `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, and `Cache-Control: no-store` on API responses.
+3. **Request Hardening, Headers & Dish Media Validation (`src/server/canteenServerPlugin.ts`, `server.ts`, `src/utils/canteenLogic.ts`)**:
+   - Enforced same-origin checks, 64 KB JSON body limits (`413`), prototype-pollution key rejection (`400`), per-IP rate limiting (`429` + `Retry-After`), `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, and `Cache-Control: no-store`.
+   - Client and Firestore validation restrict dish photos to valid `https://` URLs or safe raster/SVG image data URIs while blocking `javascript:` schemes, HTML documents, and active SVG tags/handlers (`<script`, `foreignObject`, `on*=`).
+   - Dependency audit reviewed dev-only tooling notices without altering dependencies.
 
 4. **Firestore Rules Integrity (`firestore.rules`, `DRAFT_firestore.rules`)**:
-   - Rules enforce per-user order and wallet isolation, non-negative integer wallet balances, atomic wallet-debit + order + transaction pairing via `getAfter()`, idempotent `wal_ref_<orderId>` kitchen refunds, immutable order totals matching `subtotal - discount`, bounded discounts, monotonic `+1`/`-1` pickup slot booking deltas with immutable slot capacity, and admin-only merchant settings updates.
+   - Rules enforce per-user order/wallet isolation, non-negative integer wallet balances, atomic wallet-debit + order + transaction pairing, idempotent `wal_ref_<orderId>` kitchen refunds, immutable totals, admin-only menu pricing and safe photo formats, and matching `settings/global.ordersPerSlot` capacity when creating new pickup slots.
 
 ---
 
 ## PoC Verification
 
-All checks are automated in `npm run verify` (`tsc --noEmit && npm run test && npm run lint:rules`):
+All checks run automatically via `npm run verify` (`tsc --noEmit && npm run test && npm run lint:rules`):
 
-- **PoC 1 — UPI Deep Link Cleanliness & Placeholder Rejection (`src/utils/saptienPayLogic.test.ts`)**:
-  - Verified `buildUpiDeepLink` normalizes `'SAPTIEN · SAPTHAGIRI NPS UNIVERSITY'` to ASCII without `%C2%B7`, encodes spaces with `%20` (no `+`), strips underscores from `tr`, and returns `''` for placeholder VPAs like `saptien.canteen@okaxis`.
-- **PoC 2 — VPA Verification RBAC & Rejection (`src/server/canteenServerPlugin.test.ts`)**:
-  - Confirmed `POST /api/merchant/verify-vpa` returns `401` for anonymous callers, `403` for students/kitchen staff, `400` for placeholder or malformed VPAs, and `200` with NPCI handle inspection for authorized admins.
-- **PoC 3 — Live Payment Bypass & UTR Replay Prevention (`src/server/canteenServerPlugin.test.ts`)**:
-  - Confirmed Live mode rejects unauthenticated sessions (`401`), placeholder VPAs (`400`), Card/NetBanking simulation (`400`), attempts to bypass UTR with `{ requireUtr: false }` (`400`), mismatched verification totals (`409`), cross-user session hijacking (`403`), and reusing an already-claimed 12-digit UTR (`409`).
-- **PoC 4 — API Abuse & Cross-Origin Defenses (`src/server/canteenServerPlugin.test.ts`, `firestore.rules.test.ts`)**:
-  - Verified untrusted `Origin` headers (`403`), prototype-pollution keys (`400`), payloads >64 KB (`413`), unauthenticated or over-limit refunds (`401`/`403`/`409`), PII redaction on the public ledger, per-IP mutation throttling (`429`), and Firestore security rules via `@firebase/eslint-plugin-security-rules`.
+- **PoC 1 — Self-Refund & Unpaid Session Abuse Blocked (`src/server/canteenServerPlugin.test.ts`)**:
+  - Confirmed `POST /api/wallet/refund` with `ownerAutoRefund: true` against an unpaid `PENDING` session or uncaptured order returns `404`/`409` with wallet balance unchanged at `₹0`.
+- **PoC 2 — Fail-Closed Pricing, Replay & Spoof Prevention (`src/server/canteenServerPlugin.test.ts`)**:
+  - Confirmed `POST /api/wallet/pay` and `POST /api/gateway/sessions` fail closed (`503`) when item pricing cannot read live settings, `POST /api/orders/verify-payment` blocks `test`/`wallet`/`saptienpay` reference reuse (`409`), `GET /api/gateway/ledger` ignores merchant query overrides, and `POST /api/orders/pending-sync` rejects mismatched `paymentId` (`409`) and underpriced subtotals (`400`).
+- **PoC 3 — Dish Media & Firestore Slot Capacity Guardrails (`src/utils/canteenLogic.test.ts`, `firestore.rules.test.ts`)**:
+  - Verified all seed menu illustrations pass validation while `javascript:`, `http://`, HTML data URIs, and scripted SVGs are denied on client and Firestore rules, and verified new student slot creation rejects tampered capacity (`1` vs `ordersPerSlot: 4`).
+- **PoC 4 — UPI Deep Link & API Security Rules (`src/utils/saptienPayLogic.test.ts`, `firestore.rules.test.ts`)**:
+  - Verified ASCII/percent-encoded UPI URIs, placeholder VPA rejection, live UTR checks, origin/size/rate limits, and ESLint security rules check.

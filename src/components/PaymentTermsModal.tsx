@@ -148,7 +148,7 @@ export const PaymentTermsModal: React.FC<PaymentTermsModalProps> = ({
         </div>
 
         {/* Scrollable Content Body */}
-        <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4 sm:px-6">
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-y-contain touch-pan-y px-5 py-4 sm:px-6">
           {/* 4 Key Highlights at a Glance */}
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
             {PAYMENT_TERMS_HIGHLIGHTS.map((item) => {

@@ -164,7 +164,7 @@ export const OrderFeedbackModal: React.FC<OrderFeedbackModalProps> = ({
         </div>
 
         {/* Modal Form Body */}
-        <form onSubmit={handleSubmit} className="flex-1 space-y-4 overflow-y-auto px-5 py-4 sm:px-6">
+        <form onSubmit={handleSubmit} className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-y-contain touch-pan-y px-5 py-4 sm:px-6">
           {/* Order Snapshot Summary Card */}
           <div className="mac-glass-card flex items-center justify-between gap-3 rounded-2xl p-3.5">
             <div className="flex items-center gap-3 min-w-0">

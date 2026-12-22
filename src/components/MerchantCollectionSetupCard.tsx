@@ -16,7 +16,7 @@ import {
 import { useCanteen } from '../services/canteenContext';
 import { authorizedFetch } from '../utils/apiClient';
 import {
-  buildUpiDeepLink,
+  buildPersonalSafeUpiQrUri,
   inspectUpiVpa,
   isPlaceholderUpiId,
   sanitizeUpiAscii,
@@ -129,12 +129,9 @@ export const MerchantCollectionSetupCard: React.FC = () => {
         ? (settings.merchantUpiId || '').trim().toLowerCase()
         : '';
     if (!activeVpa) return '';
-    return buildUpiDeepLink({
-      orderId: 'VERIFY10',
-      amount: 10,
+    return buildPersonalSafeUpiQrUri({
       merchantUpiId: activeVpa,
       merchantName: merchantName.trim() || settings.merchantName,
-      note: 'Saptien Canteen UPI Test',
     });
   }, [vpaInspection.valid, vpaInspection.normalized, settings.merchantUpiId, merchantName, settings.merchantName]);
 
@@ -855,10 +852,10 @@ export const MerchantCollectionSetupCard: React.FC = () => {
         <div className="lg:col-span-4">
           <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-4 text-center dark:border-slate-700/80 dark:bg-slate-800/70">
             <p className="text-xs font-bold text-slate-900 dark:text-slate-50">
-              Live UPI QR Test Preview (₹10)
+              Live UPI QR Test Preview (Static Safe)
             </p>
             <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
-              Scan this inside GPay, PhonePe, or Paytm to verify ₹10 arrives in your bank account
+              Scan this inside GPay, PhonePe, or Paytm and enter ₹10 to verify your account (no tr/am lock, so personal VPAs won&apos;t decline)
             </p>
 
             {previewUri && qrViewBox > 0 ? (

@@ -255,6 +255,17 @@ export function inspectUpiVpa(
   };
 }
 
+/**
+ * Extracts a short, clean alphanumeric order reference for UPI notes so raw
+ * underscores never become awkward spaces like "Saptien Order 0 cajn".
+ */
+export function formatCleanOrderNote(orderId: string): string {
+  const raw = String(orderId || '').trim();
+  const suffix = raw.includes('_') ? raw.split('_').pop() || raw : raw;
+  const clean = suffix.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(-6);
+  return clean ? `Saptien ${clean}` : 'Saptien Order';
+}
+
 export function buildUpiDeepLink(params: {
   orderId: string;
   amount: number;
@@ -264,6 +275,10 @@ export function buildUpiDeepLink(params: {
   allowSandboxPlaceholder?: boolean;
   /** Set false for personal/P2P VPAs so GPay/PhonePe/Paytm do not reject `tr=` merchant references. */
   includeTr?: boolean;
+  /** Set false for static P2P-safe QR codes so PhonePe does not decline pre-filled amount QRs for personal VPAs. */
+  includeAmount?: boolean;
+  /** Set false for static P2P-safe QR codes to omit the transaction note parameter. */
+  includeNote?: boolean;
 }): string {
   const allowPlaceholder = Boolean(params.allowSandboxPlaceholder);
   const candidateVpa =
@@ -276,18 +291,42 @@ export function buildUpiDeepLink(params: {
   const pa = vpaCheck.normalized;
   const pn = sanitizeUpiAscii(params.merchantName || SAPTIEN_MERCHANT_NAME, 40) || 'Saptien Canteen';
   const tr = sanitizeUpiTr(params.orderId);
-  const tn = sanitizeUpiAscii(params.note || `Order ${tr}`, 48) || `Order ${tr}`;
+  const tn = sanitizeUpiAscii(params.note || formatCleanOrderNote(params.orderId), 48) || 'Saptien Order';
   const am = Math.max(1, Number(params.amount || 0)).toFixed(2);
   const includeTr = params.includeTr !== false;
+  const includeAmount = params.includeAmount !== false;
+  const includeNote = params.includeNote !== false;
 
   return (
     `upi://pay?pa=${encodeURIComponent(pa)}` +
     `&pn=${encodeURIComponent(pn)}` +
     (includeTr ? `&tr=${encodeURIComponent(tr)}` : '') +
-    `&tn=${encodeURIComponent(tn)}` +
-    `&am=${encodeURIComponent(am)}` +
+    (includeNote ? `&tn=${encodeURIComponent(tn)}` : '') +
+    (includeAmount ? `&am=${encodeURIComponent(am)}` : '') +
     `&cu=INR`
   );
+}
+
+/**
+ * Generates a static UPI QR URI (`pa`, `pn`, `cu=INR` only — no `tr`, `tn`, or `am`).
+ * This matches standard printed UPI stickers so PhonePe, GPay, Paytm, and BHIM do not
+ * trigger "payment declined for security reasons" when paying a personal/P2P UPI ID.
+ */
+export function buildPersonalSafeUpiQrUri(params: {
+  merchantUpiId?: string;
+  merchantName?: string;
+  allowSandboxPlaceholder?: boolean;
+}): string {
+  return buildUpiDeepLink({
+    orderId: '',
+    amount: 1,
+    merchantUpiId: params.merchantUpiId,
+    merchantName: params.merchantName,
+    allowSandboxPlaceholder: params.allowSandboxPlaceholder,
+    includeTr: false,
+    includeAmount: false,
+    includeNote: false,
+  });
 }
 
 export function validateUpiId(

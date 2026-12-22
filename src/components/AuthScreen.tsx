@@ -8,7 +8,12 @@ import {
   Sun,
 } from 'lucide-react';
 import { useCanteen } from '../services/canteenContext';
-import { resolveThemePalette, type ThemePreference, type UserGender } from '../utils/canteenLogic';
+import {
+  isStudentOnlyMode,
+  resolveThemePalette,
+  type ThemePreference,
+  type UserGender,
+} from '../utils/canteenLogic';
 import { SaptienLogo } from './SaptienLogo';
 
 interface AuthScreenProps {
@@ -19,6 +24,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
   const {
     activePortal,
     navigateToPortal,
+    isPrototypeMode,
+    enterPrototypeMode,
     firebaseProfile,
     loginWithEmail,
     signupWithEmail,
@@ -52,9 +59,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
 
   useEffect(() => {
     return () => {
-      setPreviewPalette(null);
+      if (!isPrototypeMode) {
+        setPreviewPalette(null);
+      }
     };
-  }, [setPreviewPalette]);
+  }, [setPreviewPalette, isPrototypeMode]);
 
   const handleSelectGender = (next: UserGender) => {
     setGender(next);
@@ -529,6 +538,21 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
               <p className="mt-6 text-center font-mono text-[10px] uppercase tracking-[0.12em] text-[#71717a] dark:text-[#8e8e98]">
                 Role-verified access · SNPSU Canteen
               </p>
+
+              {typeof window !== 'undefined' &&
+                !isStudentOnlyMode(window.location.search, window.location.hash) &&
+                !isPrototypeMode && (
+                  <div className="mt-3 text-center">
+                    <button
+                      type="button"
+                      data-testid="open-all-in-one-prototype-btn"
+                      onClick={() => enterPrototypeMode('order')}
+                      className="inline-flex min-h-[38px] items-center justify-center rounded-[6px] border border-[#0d0d0e]/15 bg-[#f8f8f9] px-3.5 py-2 font-mono text-[11px] font-semibold text-[#0d0d0e] hover:bg-[#ececef] dark:border-white/15 dark:bg-[#18181b] dark:text-[#f4f4f5] dark:hover:bg-[#27272a] cursor-pointer"
+                    >
+                      All-in-One Prototype Mode →
+                    </button>
+                  </div>
+                )}
             </div>
           </section>
         </div>

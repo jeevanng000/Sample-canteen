@@ -175,8 +175,21 @@ function evaluateFirestoreRuleBehavior(
   }
 
   if (collection === 'menu') {
+    const hasPhoto = typeof incoming.photo === 'string';
+    const photoOk =
+      hasPhoto &&
+      (incoming.photo as string).length >= 1 &&
+      (incoming.photo as string).length <= 15000 &&
+      (/^https:\/\/.*/.test(incoming.photo as string) ||
+        /^data:image\/(png|jpeg|jpg|webp|gif|svg\+xml)[;,].*/.test(incoming.photo as string)) &&
+      !/.*(%3c|<)(script|foreignobject|iframe|object|embed).*/.test(
+        (incoming.photo as string).toLowerCase()
+      ) &&
+      !/.*javascript:.*/.test((incoming.photo as string).toLowerCase()) &&
+      !/.*(%20|\s)on[a-z]+(=|%3d).*/.test((incoming.photo as string).toLowerCase());
+    if (operation === 'create') return isAdmin && photoOk;
+    if ('photo' in incoming && !photoOk) return false;
     // Prices/names/photos are admin-owned; customers may NEVER update /menu/{itemId}.
-    if (operation === 'create') return isAdmin;
     if (operation === 'update') {
       if (isAdmin) return true;
       if (!isKitchenOrAdmin) return false;
@@ -245,8 +258,13 @@ function evaluateFirestoreRuleBehavior(
       return false;
     }
     if (operation === 'create') {
+      const configuredCap =
+        settings && typeof settings.ordersPerSlot === 'number' ? settings.ordersPerSlot : null;
+      const capacityMatchesSettings =
+        isKitchenOrAdmin || configuredCap === null || capacity === configuredCap;
       return (
         (bookedCount <= 1 || isKitchenOrAdmin) &&
+        capacityMatchesSettings &&
         ctx.id === incoming.slotId &&
         ctx.id === `${incoming.dateStr}_${incoming.timeStr}`
       );
@@ -1282,3 +1300,75 @@ test('Saptien Wallet and refund-to-wallet rules block tampering, self-credits, n
     false
   );
 });
+
+test('menu photo URL rules and new slot capacity checks prevent unsafe photo schemes and capacity griefing', () => {
+  const validMenu = {
+    name: 'Masala Dosa',
+    price: 55,
+    category: 'Dosa & Idli',
+    photo: 'https://cdn.example.com/dosa.jpg',
+    isVeg: true,
+    description: 'Crispy dosa',
+    prepTimeMinutes: 8,
+    available: true,
+    inventoryCount: 10,
+  };
+
+  assert.equal(
+    evaluateFirestoreRuleBehavior('menu', 'create', {
+      auth: { uid: 'uid_admin', role: 'admin' },
+      id: 'item_safe',
+      incoming: validMenu,
+    }),
+    true
+  );
+  assert.equal(
+    evaluateFirestoreRuleBehavior('menu', 'create', {
+      auth: { uid: 'uid_admin', role: 'admin' },
+      id: 'item_js',
+      incoming: { ...validMenu, photo: 'javascript:alert(1)' },
+    }),
+    false
+  );
+  assert.equal(
+    evaluateFirestoreRuleBehavior('menu', 'create', {
+      auth: { uid: 'uid_admin', role: 'admin' },
+      id: 'item_svg_xss',
+      incoming: { ...validMenu, photo: 'data:image/svg+xml;utf8,%3Csvg%3E%3Cscript%3Ealert(1)%3C/script%3E%3C/svg%3E' },
+    }),
+    false
+  );
+
+  // Student creating a brand-new slot cannot shrink capacity below settings.ordersPerSlot (4)
+  assert.equal(
+    evaluateFirestoreRuleBehavior('slots', 'create', {
+      auth: { uid: 'uid_student', role: 'customer' },
+      id: '2026-12-22_12:10',
+      settingsDoc: { testMode: false, ordersPerSlot: 4 },
+      incoming: {
+        slotId: '2026-12-22_12:10',
+        dateStr: '2026-12-22',
+        timeStr: '12:10',
+        bookedCount: 1,
+        capacity: 1,
+      },
+    }),
+    false
+  );
+  assert.equal(
+    evaluateFirestoreRuleBehavior('slots', 'create', {
+      auth: { uid: 'uid_student', role: 'customer' },
+      id: '2026-12-22_12:10',
+      settingsDoc: { testMode: false, ordersPerSlot: 4 },
+      incoming: {
+        slotId: '2026-12-22_12:10',
+        dateStr: '2026-12-22',
+        timeStr: '12:10',
+        bookedCount: 1,
+        capacity: 4,
+      },
+    }),
+    true
+  );
+});
+

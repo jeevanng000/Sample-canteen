@@ -1673,4 +1673,173 @@ describe('Saptien server API security, authoritative pricing & durable state', (
     assert.equal(sessRes.status, 201);
     assert.equal(sessRes.json.session.amount, lockedAmount);
   });
+
+  it('blocks free wallet refund exploit on unpaid sessions, enforces item quote fail-closed, blocks wallet/test replay, ignores ledger query spoofing, and validates pending-sync totals', async () => {
+    // 1. PoC: Customer creates unpaid PENDING gateway session and calls ownerAutoRefund -> must be denied (404 / 409) with ₹0 balance
+    const unpaidSess = await invokeApi({
+      method: 'POST',
+      url: '/api/gateway/sessions',
+      caller: STUDENT_CALLER,
+      canteenSettings: LIVE_SETTINGS,
+      body: { orderId: 'ord_exploit_pending', amount: 500 },
+    });
+    assert.equal(unpaidSess.status, 201);
+
+    const noOrderExploit = await invokeApi({
+      method: 'POST',
+      url: '/api/wallet/refund',
+      caller: STUDENT_CALLER,
+      body: {
+        orderId: 'ord_exploit_pending',
+        ownerAutoRefund: true,
+        refundAmount: 5000,
+      },
+    });
+    assert.equal(noOrderExploit.status, 404);
+
+    // Even with a forged unverified placed order doc pointing to unpaid paymentId, self-refund must be rejected (409)
+    const uncapturedOrderExploit = await invokeApi({
+      method: 'POST',
+      url: '/api/wallet/refund',
+      caller: STUDENT_CALLER,
+      firestoreDocs: {
+        ...SAMPLE_DOCS,
+        'orders/ord_exploit_pending': {
+          userId: STUDENT_CALLER.uid,
+          status: 'placed',
+          refundStatus: 'none',
+          totalAmount: 500,
+          paymentMode: 'saptienpay',
+          paymentId: 'sp_pay_live_forged',
+          createdAtMs: Date.now(),
+        },
+      },
+      body: {
+        orderId: 'ord_exploit_pending',
+        ownerAutoRefund: true,
+        refundAmount: 500,
+      },
+    });
+    assert.equal(uncapturedOrderExploit.status, 409);
+
+    const walletAfterExploit = await invokeApi({
+      method: 'GET',
+      url: '/api/wallet/me',
+      caller: STUDENT_CALLER,
+    });
+    assert.equal(walletAfterExploit.json.wallet.balance, 0);
+
+    // 2. PoC: Price quote bypass when canteenSettings is null and items are submitted without quoteToken
+    const walletFailClosed = await invokeApi({
+      method: 'POST',
+      url: '/api/wallet/pay',
+      caller: STUDENT_CALLER,
+      canteenSettings: null,
+      body: {
+        orderId: 'ord_failclosed_1',
+        amount: 1,
+        items: [{ itemId: 'dosa', quantity: 2 }],
+      },
+    });
+    assert.equal(walletFailClosed.status, 503);
+
+    const gatewayFailClosed = await invokeApi({
+      method: 'POST',
+      url: '/api/gateway/sessions',
+      caller: STUDENT_CALLER,
+      canteenSettings: null,
+      body: {
+        orderId: 'ord_failclosed_2',
+        amount: 1,
+        items: [{ itemId: 'dosa', quantity: 2 }],
+      },
+    });
+    assert.equal(gatewayFailClosed.status, 503);
+
+    // 3. PoC: Replay guard on test and wallet paymentModes in POST /api/orders/verify-payment
+    const testFirst = await invokeApi({
+      method: 'POST',
+      url: '/api/orders/verify-payment',
+      caller: STUDENT_CALLER,
+      canteenSettings: TEST_SETTINGS,
+      body: {
+        orderId: 'ord_test_a',
+        paymentMode: 'test',
+        paymentId: 'test_ref_shared_1',
+        expectedAmount: 55,
+      },
+    });
+    assert.equal(testFirst.status, 200);
+
+    const testReplay = await invokeApi({
+      method: 'POST',
+      url: '/api/orders/verify-payment',
+      caller: STUDENT_CALLER,
+      canteenSettings: TEST_SETTINGS,
+      body: {
+        orderId: 'ord_test_b',
+        paymentMode: 'test',
+        paymentId: 'test_ref_shared_1',
+        expectedAmount: 55,
+      },
+    });
+    assert.equal(testReplay.status, 409);
+
+    // 4. PoC: GET /api/gateway/ledger ignores merchantName/merchantUpiId query params and uses authoritative settings
+    const ledgerSpoofAttempt = await invokeApi({
+      method: 'GET',
+      url: '/api/gateway/ledger?merchantName=Evil%20Scam&merchantUpiId=attacker@okicici',
+      caller: STUDENT_CALLER,
+      canteenSettings: LIVE_SETTINGS,
+    });
+    assert.equal(ledgerSpoofAttempt.status, 200);
+    assert.equal(ledgerSpoofAttempt.json.gateway.merchantName, LIVE_SETTINGS.merchantName);
+    assert.equal(ledgerSpoofAttempt.json.gateway.merchantUpiId, LIVE_SETTINGS.merchantUpiId);
+
+    // 5. PoC: POST /api/orders/pending-sync rejects mismatched paymentId and underpriced subtotal
+    const paidLiveSess = await invokeApi({
+      method: 'POST',
+      url: '/api/gateway/sessions',
+      caller: STUDENT_CALLER,
+      canteenSettings: LIVE_SETTINGS,
+      body: { orderId: 'ord_sync_sec_1', amount: 110 },
+    });
+    const secSid = paidLiveSess.json.session.sessionId as string;
+    const authSec = await invokeApi({
+      method: 'POST',
+      url: `/api/gateway/sessions/${secSid}/authorize`,
+      caller: STUDENT_CALLER,
+      canteenSettings: LIVE_SETTINGS,
+      body: { method: 'upi_qr', upiUtr: '498765432109' },
+    });
+    assert.equal(authSec.status, 200);
+    const secPayId = authSec.json.session.paymentId as string;
+
+    const badPidSync = await invokeApi({
+      method: 'POST',
+      url: '/api/orders/pending-sync',
+      caller: STUDENT_CALLER,
+      body: {
+        orderId: 'ord_sync_sec_1',
+        sessionId: secSid,
+        paymentId: 'sp_pay_live_different',
+        items: [{ itemId: 'dosa', name: 'Dosa', price: 55, quantity: 2, isVeg: true, prepTimeMinutes: 8 }],
+      },
+    });
+    assert.equal(badPidSync.status, 409);
+
+    const underpricedSync = await invokeApi({
+      method: 'POST',
+      url: '/api/orders/pending-sync',
+      caller: STUDENT_CALLER,
+      body: {
+        orderId: 'ord_sync_sec_1',
+        sessionId: secSid,
+        paymentId: secPayId,
+        items: [{ itemId: 'dosa', name: 'Dosa', price: 10, quantity: 1, isVeg: true, prepTimeMinutes: 8 }],
+      },
+    });
+    assert.equal(underpricedSync.status, 400);
+  });
 });
+

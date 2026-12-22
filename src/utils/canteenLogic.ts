@@ -1033,6 +1033,66 @@ export function buildPortalShareUrl(origin: string, portal: CanteenPortal): stri
 }
 
 /**
+ * Checks whether the separate All-in-One Prototype Website mode is active
+ * (`?prototype=1`, `?prototype=all`, `?portal=prototype`, `#prototype`, or `/prototype`).
+ * Strictly returns `false` whenever Classroom Student-Only mode (`?studentOnly=1`) is set
+ * so students cannot unlock Kitchen/Admin views by appending `&prototype=1`.
+ */
+export function isAllInOnePrototypeMode(
+  search: string = '',
+  hash: string = '',
+  pathname: string = ''
+): boolean {
+  if (isStudentOnlyMode(search, hash)) {
+    return false;
+  }
+  const params = new URLSearchParams(search || '');
+  const protoParam = params.get('prototype')?.toLowerCase();
+  const portalParam = params.get('portal')?.toLowerCase();
+  if (
+    protoParam === '1' ||
+    protoParam === 'true' ||
+    protoParam === 'all' ||
+    portalParam === 'prototype'
+  ) {
+    return true;
+  }
+
+  const cleanPath = (pathname || '').toLowerCase();
+  if (cleanPath.startsWith('/prototype')) {
+    return true;
+  }
+
+  const cleanHash = (hash || '').replace(/^#\/?/, '').split('?')[0].toLowerCase();
+  if (cleanHash === 'prototype') {
+    return true;
+  }
+
+  const hashQueryIdx = (hash || '').indexOf('?');
+  if (hashQueryIdx !== -1) {
+    const hashParams = new URLSearchParams(hash.slice(hashQueryIdx + 1));
+    const hProto = hashParams.get('prototype')?.toLowerCase();
+    const hPortal = hashParams.get('portal')?.toLowerCase();
+    if (hProto === '1' || hProto === 'true' || hProto === 'all' || hPortal === 'prototype') {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function buildPrototypeRelativeUrl(portal?: CanteenPortal): string {
+  if (!portal || portal === 'order') {
+    return '/?prototype=1';
+  }
+  return `/?prototype=1&portal=${encodeURIComponent(portal)}`;
+}
+
+export function buildPrototypeHubUrl(origin: string, portal?: CanteenPortal): string {
+  const cleanOrigin = (origin || '').trim().replace(/\/+$/, '');
+  return `${cleanOrigin}${buildPrototypeRelativeUrl(portal)}`;
+}
+
+/**
  * Enforces strict role isolation across the portals:
  * - Ordering website ('order'): accessible to customers (and staff)
  * - Kitchen website ('kitchen'): strictly restricted to 'kitchen' and 'admin' roles
@@ -2742,5 +2802,67 @@ export function getRecommendedMenuItemsForGender(
     source: 'featured',
     items: availableItems.slice(0, maxItems).map((item) => ({ item, orderCount: 0 })),
   };
+}
+
+const MAX_DISH_PHOTO_LENGTH = 15000;
+
+/**
+ * Validates dish photo URLs and data URIs, rejecting javascript:, HTTP, or SVG active-content payloads.
+ */
+export function isValidDishPhotoUrl(rawUrl: string): boolean {
+  if (typeof rawUrl !== 'string') return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > MAX_DISH_PHOTO_LENGTH) return false;
+
+  if (/^https:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      return parsed.protocol === 'https:' && parsed.hostname.length > 0 && !/[\u0000-\u001f\u007f]/.test(trimmed);
+    } catch {
+      return false;
+    }
+  }
+
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    return true;
+  }
+
+  if (/^data:image\/svg\+xml[;,]/i.test(trimmed)) {
+    const commaIdx = trimmed.indexOf(',');
+    if (commaIdx === -1) return false;
+    const header = trimmed.slice(0, commaIdx).toLowerCase();
+    const rawPayload = trimmed.slice(commaIdx + 1);
+    let decoded = rawPayload;
+    try {
+      if (header.includes(';base64')) {
+        decoded =
+          typeof atob === 'function'
+            ? atob(rawPayload)
+            : Buffer.from(rawPayload, 'base64').toString('utf8');
+      } else {
+        decoded = decodeURIComponent(rawPayload);
+      }
+    } catch {
+      return false;
+    }
+
+    const lowerCombined = `${rawPayload}\n${decoded}`.toLowerCase();
+    if (
+      /<\s*(script|foreignobject|iframe|object|embed)\b/.test(lowerCombined) ||
+      /javascript:/.test(lowerCombined) ||
+      /[\s"'`/]on[a-z]+\s*=/.test(lowerCombined)
+    ) {
+      return false;
+    }
+    return /<\s*svg\b/i.test(decoded);
+  }
+
+  return false;
+}
+
+export function sanitizeDishPhotoUrl(rawUrl: string, fallbackUrl: string = ''): string {
+  const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  if (isValidDishPhotoUrl(trimmed)) return trimmed;
+  return fallbackUrl;
 }
 
