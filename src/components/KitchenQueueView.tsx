@@ -36,7 +36,6 @@ type UrgencyFilter = 'all' | 'red' | 'amber' | 'green' | 'ready';
 export const KitchenQueueView: React.FC = () => {
   const {
     currentUser,
-    isPrototypeMode,
     navigateToPortal,
     orders,
     hasMoreOrders,
@@ -82,8 +81,8 @@ export const KitchenQueueView: React.FC = () => {
   const [topUpNote, setTopUpNote] = useState('Counter cash top-up');
   const [topUpSubmitting, setTopUpSubmitting] = useState(false);
 
-  // Restrict access to kitchen and admin roles unless exploring via All-in-One Prototype mode
-  if (!isPrototypeMode && (!currentUser || (currentUser.role !== 'kitchen' && currentUser.role !== 'admin'))) {
+  // Restrict access strictly to kitchen and admin roles
+  if (!currentUser || (currentUser.role !== 'kitchen' && currentUser.role !== 'admin')) {
     return (
       <div className="rounded-3xl border border-red-200 bg-red-50 p-10 text-center">
         <AlertCircle className="mx-auto h-10 w-10 text-red-600" />

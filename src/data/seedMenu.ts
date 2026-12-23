@@ -1,50 +1,111 @@
-import type { CanteenSettings, MenuItem } from '../utils/canteenLogic';
+import type { CanteenSettings, DietaryBadge, MenuCategory, MenuItem } from '../utils/canteenLogic';
 
-function makeSquareDishPhotoUri(
+function makeCategoryDishPhotoUri(
   bgStart: string,
   bgEnd: string,
-  accentColor: string,
-  plateRimColor: string,
-  illustrationSvg: string
+  accent: string,
+  shortLabel: string,
+  isVeg: boolean
 ): string {
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 320" width="320" height="320">
-    <defs>
-      <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-        <stop offset="0%" stop-color="${bgStart}" />
-        <stop offset="100%" stop-color="${bgEnd}" />
-      </linearGradient>
-      <radialGradient id="glow" cx="50%" cy="46%" r="54%">
-        <stop offset="0%" stop-color="${accentColor}" stop-opacity="0.34" />
-        <stop offset="100%" stop-color="#000000" stop-opacity="0" />
-      </radialGradient>
-      <linearGradient id="leaf" x1="0" y1="0" x2="1" y2="1">
-        <stop offset="0%" stop-color="#15803d" />
-        <stop offset="50%" stop-color="#166534" />
-        <stop offset="100%" stop-color="#14532d" />
-      </linearGradient>
-    </defs>
-    <rect width="320" height="320" rx="36" fill="url(#bg)" />
-    <rect width="320" height="320" rx="36" fill="url(#glow)" />
-    <!-- Subtle ambient table highlights -->
-    <circle cx="270" cy="48" r="56" fill="${accentColor}" opacity="0.1" />
-    <circle cx="46" cy="264" r="48" fill="#ffffff" opacity="0.06" />
-    <!-- Plate drop shadow -->
-    <circle cx="160" cy="162" r="118" fill="#000000" opacity="0.32" />
-    <!-- Ceramic/Steel Canteen Platter -->
-    <circle cx="160" cy="154" r="114" fill="${plateRimColor}" stroke="${accentColor}" stroke-width="2.5" stroke-opacity="0.5" />
-    <circle cx="160" cy="154" r="102" fill="#f8fafc" opacity="0.94" />
-    <!-- Fresh Banana Leaf Liner -->
-    <circle cx="160" cy="154" r="92" fill="url(#leaf)" />
-    <line x1="74" y1="154" x2="246" y2="154" stroke="#4ade80" stroke-width="1.4" opacity="0.32" />
-    <!-- Gentle Steam Wisps -->
-    <path d="M126 52 Q120 36 128 24" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" opacity="0.3" />
-    <path d="M160 46 Q154 30 162 18" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" opacity="0.36" />
-    <path d="M194 52 Q188 36 196 24" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" opacity="0.28" />
-    <!-- Dish Illustration -->
-    ${illustrationSvg}
-  </svg>`;
+  const safeLabel = shortLabel.replace(/[<>&'"]/g, '').slice(0, 14);
+  const dotColor = isVeg ? '#16a34a' : '#dc2626';
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 320" width="320" height="320"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${bgStart}"/><stop offset="100%" stop-color="${bgEnd}"/></linearGradient></defs><rect width="320" height="320" rx="36" fill="url(#g)"/><circle cx="160" cy="148" r="102" fill="#000" opacity=".28"/><circle cx="160" cy="140" r="96" fill="#f8fafc" stroke="${accent}" stroke-width="5"/><circle cx="160" cy="140" r="78" fill="${bgStart}" opacity=".14"/><circle cx="160" cy="140" r="56" fill="${accent}" opacity=".28"/><path d="M124 148Q160 100 196 148Q160 176 124 148Z" fill="${accent}"/><circle cx="160" cy="134" r="12" fill="#fffbeb" opacity=".88"/><rect x="242" y="28" width="46" height="46" rx="10" fill="#fff" stroke="${dotColor}" stroke-width="4"/><circle cx="265" cy="51" r="12" fill="${dotColor}"/><text x="160" y="276" text-anchor="middle" font-family="sans-serif" font-weight="800" font-size="28" fill="#f8fafc">${safeLabel}</text></svg>`;
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
+
+const CATEGORY_ART: Record<
+  MenuCategory,
+  { bgStart: string; bgEnd: string; accent: string; label: string }
+> = {
+  Breakfast: { bgStart: '#065f46', bgEnd: '#022c22', accent: '#34d399', label: 'BREAKFAST' },
+  Dosa: { bgStart: '#92400e', bgEnd: '#451a03', accent: '#fbbf24', label: 'DOSA' },
+  Chinese: { bgStart: '#991b1b', bgEnd: '#450a0a', accent: '#fb923c', label: 'CHINESE' },
+  Meals: { bgStart: '#1e40af', bgEnd: '#172554', accent: '#60a5fa', label: 'MEALS' },
+  Biryani: { bgStart: '#854d0e', bgEnd: '#422006', accent: '#facc15', label: 'BIRYANI' },
+  'Egg Items': { bgStart: '#b45309', bgEnd: '#451a03', accent: '#fde047', label: 'EGG' },
+  'South Indian': { bgStart: '#166534', bgEnd: '#052e16', accent: '#4ade80', label: 'CURRY' },
+  'Roti Items': { bgStart: '#7c2d12', bgEnd: '#431407', accent: '#fdba74', label: 'ROTI' },
+  'Paratha & Chapati': { bgStart: '#713f12', bgEnd: '#3b1d06', accent: '#fcd34d', label: 'PARATHA' },
+  'Sandwich & Rolls': { bgStart: '#3730a3', bgEnd: '#1e1b4b', accent: '#a5b4fc', label: 'ROLLS' },
+  Chats: { bgStart: '#be123c', bgEnd: '#4c0519', accent: '#fb7185', label: 'CHAATS' },
+  Bakery: { bgStart: '#6b21a8', bgEnd: '#2e1065', accent: '#d8b4fe', label: 'BAKERY' },
+  'Fresh Juice': { bgStart: '#0f766e', bgEnd: '#042f2e', accent: '#2dd4bf', label: 'JUICE' },
+  Beverages: { bgStart: '#451a03', bgEnd: '#1c0a00', accent: '#fbbf24', label: 'DRINKS' },
+  'Dosa & Idli': { bgStart: '#92400e', bgEnd: '#451a03', accent: '#fbbf24', label: 'DOSA' },
+  'Rice & Meals': { bgStart: '#1e40af', bgEnd: '#172554', accent: '#60a5fa', label: 'MEALS' },
+  'Snacks & Vada': { bgStart: '#9a3412', bgEnd: '#431407', accent: '#fb923c', label: 'SNACKS' },
+};
+
+const PHOTO_CACHE = new Map<string, string>();
+function getCategoryPhoto(category: MenuCategory, isVeg: boolean): string {
+  const key = `${category}_${isVeg ? 'v' : 'n'}`;
+  const cached = PHOTO_CACHE.get(key);
+  if (cached) return cached;
+  const art = CATEGORY_ART[category];
+  const uri = makeCategoryDishPhotoUri(art.bgStart, art.bgEnd, art.accent, art.label, isVeg);
+  PHOTO_CACHE.set(key, uri);
+  return uri;
+}
+
+type RawSeedDish = [
+  id: string,
+  name: string,
+  price: number,
+  category: MenuCategory,
+  isVeg: boolean,
+  prepTimeMinutes: number,
+  description: string,
+  dietaryBadge?: DietaryBadge,
+  inventoryCount?: number,
+];
+
+function makeDish(row: RawSeedDish): MenuItem {
+  const [id, name, price, category, isVeg, prepTimeMinutes, description, dietaryBadge, inventoryCount] = row;
+  return {
+    id,
+    name,
+    price,
+    category,
+    isVeg,
+    ...(dietaryBadge ? { dietaryBadge } : {}),
+    prepTimeMinutes,
+    available: true,
+    inventoryCount: inventoryCount ?? 30,
+    description,
+    photo: getCategoryPhoto(category, isVeg),
+  };
+}
+
+/**
+ * Known legacy placeholder menu IDs replaced by the sorted GD Palate menu board.
+ * Used when Admin clicks "Sync GD Palate Menu" so custom Admin dishes are preserved.
+ */
+export const LEGACY_SEED_MENU_IDS = [
+  'item_masala_dosa',
+  'item_idli_sambar',
+  'item_onion_uttapam',
+  'item_medu_vada',
+  'item_chow_chow_bath',
+  'item_veg_biryani',
+  'item_chicken_biryani',
+  'item_ven_pongal',
+  'item_curd_rice',
+  'item_mysore_bonda',
+  'item_filter_coffee',
+  'item_badam_milk',
+  'item_idli_chutney',
+  'item_steamed_rice_sambar',
+  'item_campus_veg_biryani',
+  'item_veg_fried_rice',
+  'item_veg_hakka_noodles',
+  'item_crispy_samosa',
+  'item_veg_cheese_sandwich',
+  'item_veggie_burger',
+  'item_packaged_snacks',
+  'item_masala_chai',
+  'item_watermelon_juice',
+  'item_bottled_soft_drink',
+] as const;
 
 export const INITIAL_CANTEEN_SETTINGS: CanteenSettings = {
   isOpen: true,
@@ -66,646 +127,180 @@ export const INITIAL_CANTEEN_SETTINGS: CanteenSettings = {
   requireUtrOnLiveUpi: true,
 };
 
-export const SEED_SOUTH_INDIAN_MENU: MenuItem[] = [
-  {
-    id: 'item_masala_dosa',
-    name: 'Benne Masala Dosa',
-    price: 55,
-    category: 'Dosa & Idli',
-    isVeg: true,
-    dietaryBadge: 'Spicy',
-    prepTimeMinutes: 8,
-    available: true,
-    inventoryCount: 18,
-    description:
-      'Crispy golden dosa roasted with fresh white butter, spicy red chutney, and seasoned potato filling, served with coconut chutney & sambar.',
-    photo: makeSquareDishPhotoUri(
-      '#78350f',
-      '#451a03',
-      '#fbbf24',
-      '#fef3c7',
-      `<!-- Chutney Dip Bowls -->
-       <circle cx="116" cy="106" r="22" fill="#ffffff" stroke="#cbd5e1" stroke-width="3"/>
-       <circle cx="116" cy="106" r="16" fill="#f1f5f9"/>
-       <circle cx="116" cy="106" r="3" fill="#15803d"/>
-       <circle cx="164" cy="96" r="24" fill="#ffffff" stroke="#cbd5e1" stroke-width="3"/>
-       <circle cx="164" cy="96" r="18" fill="#16a34a" opacity="0.28"/>
-       <circle cx="164" cy="96" r="14" fill="#dcfce7"/>
-       <circle cx="210" cy="110" r="21" fill="#ffffff" stroke="#cbd5e1" stroke-width="3"/>
-       <circle cx="210" cy="110" r="15" fill="#dc2626"/>
-       <!-- Crispy Golden Benne Masala Dosa Fold -->
-       <path d="M72 192 Q160 124 248 164 L236 208 Q158 176 82 216 Z" fill="#d97706" stroke="#fef08a" stroke-width="3"/>
-       <path d="M88 194 Q160 146 234 176" fill="none" stroke="#92400e" stroke-width="2.5" stroke-dasharray="6 4"/>
-       <!-- Melting White Benne (Butter) Dollop on Top -->
-       <ellipse cx="162" cy="168" rx="18" ry="11" fill="#fffbeb" opacity="0.95"/>
-       <circle cx="162" cy="166" r="7" fill="#ffffff"/>
-       <!-- Potato Palya Peek -->
-       <circle cx="240" cy="184" r="11" fill="#facc15"/>
-       <circle cx="242" cy="182" r="2.5" fill="#15803d"/>`
-    ),
-  },
-  {
-    id: 'item_idli_sambar',
-    name: 'Thatte Idli with Benne & Podi',
-    price: 35,
-    category: 'Dosa & Idli',
-    isVeg: true,
-    dietaryBadge: 'High Protein',
-    prepTimeMinutes: 5,
-    available: true,
-    inventoryCount: 24,
-    description:
-      'Soft plate-steamed local Thatte Idli topped with fresh white butter (benne) and roasted chutney podi, served piping hot with coconut chutney & sambar.',
-    photo: makeSquareDishPhotoUri(
-      '#065f46',
-      '#064e3b',
-      '#34d399',
-      '#ecfdf5',
-      `<!-- Sambar & Coconut Chutney Bowls -->
-       <circle cx="118" cy="98" r="22" fill="#ffffff" stroke="#cbd5e1" stroke-width="3"/>
-       <circle cx="118" cy="98" r="16" fill="#ea580c"/>
-       <circle cx="202" cy="98" r="22" fill="#ffffff" stroke="#cbd5e1" stroke-width="3"/>
-       <circle cx="202" cy="98" r="16" fill="#f8fafc"/>
-       <!-- Large Round Plate-Sized Thatte Idli -->
-       <circle cx="160" cy="174" r="56" fill="#ffffff" stroke="#e2e8f0" stroke-width="4"/>
-       <circle cx="160" cy="174" r="46" fill="#f8fafc"/>
-       <!-- Generous Chutney Podi & White Benne Cube -->
-       <circle cx="160" cy="174" r="32" fill="#ea580c" opacity="0.45"/>
-       <circle cx="144" cy="164" r="5" fill="#dc2626" opacity="0.7"/>
-       <circle cx="176" cy="182" r="5" fill="#dc2626" opacity="0.7"/>
-       <rect x="148" y="162" width="24" height="20" rx="6" fill="#fffbeb" stroke="#fde68a" stroke-width="2"/>`
-    ),
-  },
-  {
-    id: 'item_onion_uttapam',
-    name: 'Akki Rotti & Kempu Chutney',
-    price: 50,
-    category: 'Dosa & Idli',
-    isVeg: true,
-    dietaryBadge: 'Spicy',
-    prepTimeMinutes: 8,
-    available: true,
-    inventoryCount: 3,
-    description:
-      'Homestyle spiced rice-flour flatbread griddled crisp with fresh dill leaves, chopped onions, grated carrot, cumin & red garlic chutney.',
-    photo: makeSquareDishPhotoUri(
-      '#1e40af',
-      '#172554',
-      '#60a5fa',
-      '#eff6ff',
-      `<!-- Crisp Spiced Akki Rotti Disc -->
-       <circle cx="160" cy="162" r="66" fill="#fef3c7" stroke="#d97706" stroke-width="5"/>
-       <circle cx="160" cy="162" r="54" fill="#fde68a"/>
-       <!-- Center Rotti Dimple & Butter -->
-       <circle cx="160" cy="162" r="10" fill="#ffffff"/>
-       <!-- Dill Leaves (Sabsige), Carrot & Shallots -->
-       <circle cx="136" cy="142" r="5.5" fill="#15803d"/>
-       <circle cx="178" cy="138" r="5.5" fill="#ea580c"/>
-       <circle cx="138" cy="178" r="5.5" fill="#ea580c"/>
-       <circle cx="182" cy="174" r="5.5" fill="#15803d"/>
-       <circle cx="152" cy="136" r="4.5" fill="#db2777"/>
-       <circle cx="172" cy="184" r="4.5" fill="#db2777"/>
-       <!-- Red Kempu Chutney Bowl -->
-       <circle cx="214" cy="104" r="20" fill="#ffffff" stroke="#cbd5e1" stroke-width="3"/>
-       <circle cx="214" cy="104" r="14" fill="#dc2626"/>`
-    ),
-  },
-  {
-    id: 'item_medu_vada',
-    name: 'Crispy Maddur Vada (2 Pcs)',
-    price: 35,
-    category: 'Snacks & Vada',
-    isVeg: true,
-    dietaryBadge: 'Vegan',
-    prepTimeMinutes: 6,
-    available: true,
-    inventoryCount: 2,
-    description:
-      'Local favorite crispy onion, semolina, and rice-flour patties seasoned with curry leaves, crushed pepper & toasted sesame, served with fresh coconut chutney.',
-    photo: makeSquareDishPhotoUri(
-      '#9a3412',
-      '#7c2d12',
-      '#fb923c',
-      '#ffedd5',
-      `<!-- Fresh Coconut Chutney Katori -->
-       <circle cx="160" cy="100" r="24" fill="#ffffff" stroke="#cbd5e1" stroke-width="3"/>
-       <circle cx="160" cy="100" r="18" fill="#f8fafc"/>
-       <circle cx="160" cy="100" r="3.5" fill="#15803d"/>
-       <!-- Two Golden Crispy Flat Maddur Vada Discs -->
-       <circle cx="122" cy="176" r="38" fill="#b45309" stroke="#f59e0b" stroke-width="4"/>
-       <circle cx="122" cy="176" r="28" fill="#d97706"/>
-       <circle cx="198" cy="176" r="38" fill="#92400e" stroke="#f59e0b" stroke-width="4"/>
-       <circle cx="198" cy="176" r="28" fill="#b45309"/>
-       <!-- Onion, Sesame & Curry Leaf Flecks -->
-       <circle cx="112" cy="166" r="3.5" fill="#fef3c7"/>
-       <circle cx="132" cy="184" r="3.5" fill="#14532d"/>
-       <circle cx="188" cy="166" r="3.5" fill="#fef3c7"/>
-       <circle cx="206" cy="184" r="3.5" fill="#14532d"/>`
-    ),
-  },
-  {
-    id: 'item_chow_chow_bath',
-    name: 'Chow Chow Bath (Khara & Kesari)',
-    price: 50,
-    category: 'Snacks & Vada',
-    isVeg: true,
-    dietaryBadge: 'Spicy',
-    prepTimeMinutes: 6,
-    available: true,
-    inventoryCount: 14,
-    description:
-      'Classic campus canteen combo: savory spiced vegetable rava Khara Bath served side-by-side with sweet saffron Kesari Bath and coconut chutney.',
-    photo: makeSquareDishPhotoUri(
-      '#7c2d12',
-      '#431407',
-      '#fbbf24',
-      '#fef3c7',
-      `<!-- Coconut Chutney Top Scoop -->
-       <circle cx="160" cy="102" r="22" fill="#ffffff" stroke="#cbd5e1" stroke-width="3"/>
-       <circle cx="160" cy="102" r="16" fill="#f8fafc"/>
-       <!-- Left Scoop: Savory Khara Bath -->
-       <circle cx="118" cy="174" r="40" fill="#fde047" stroke="#eab308" stroke-width="3.5"/>
-       <circle cx="108" cy="166" r="5" fill="#16a34a"/>
-       <circle cx="126" cy="180" r="5" fill="#dc2626"/>
-       <!-- Right Scoop: Saffron Kesari Bath -->
-       <circle cx="202" cy="174" r="40" fill="#f97316" stroke="#ea580c" stroke-width="3.5"/>
-       <circle cx="196" cy="166" r="5" fill="#fef08a"/>
-       <circle cx="210" cy="180" r="5" fill="#fef08a"/>`
-    ),
-  },
-  {
-    id: 'item_veg_biryani',
-    name: 'Bisi Bele Bath & Kara Boondi',
-    price: 55,
-    category: 'Rice & Meals',
-    isVeg: true,
-    dietaryBadge: 'High Protein',
-    prepTimeMinutes: 8,
-    available: true,
-    inventoryCount: 16,
-    description:
-      'Hot Karnataka lentil-rice medley slow-simmered with tamarind, garden vegetables & roasted spice blend, topped with crunchy Kara Boondi and ghee.',
-    photo: makeSquareDishPhotoUri(
-      '#854d0e',
-      '#422006',
-      '#facc15',
-      '#fef9c3',
-      `<!-- Kara Boondi & Raita Side Bowl -->
-       <circle cx="216" cy="104" r="22" fill="#ffffff" stroke="#cbd5e1" stroke-width="3"/>
-       <circle cx="216" cy="104" r="16" fill="#facc15"/>
-       <!-- Rich Bisi Bele Bath Mound -->
-       <ellipse cx="152" cy="168" rx="68" ry="54" fill="#c2410c" stroke="#9a3412" stroke-width="4"/>
-       <ellipse cx="152" cy="162" rx="54" ry="40" fill="#ea580c"/>
-       <!-- Crunchy Golden Kara Boondi & Cashews on Top -->
-       <circle cx="134" cy="152" r="6.5" fill="#facc15"/>
-       <circle cx="152" cy="148" r="6.5" fill="#facc15"/>
-       <circle cx="168" cy="154" r="6.5" fill="#facc15"/>
-       <circle cx="144" cy="168" r="6.5" fill="#facc15"/>
-       <circle cx="162" cy="172" r="6.5" fill="#fef08a"/>
-       <circle cx="128" cy="170" r="5.5" fill="#16a34a"/>`
-    ),
-  },
-  {
-    id: 'item_chicken_biryani',
-    name: 'Donne Chicken Biryani',
-    price: 110,
-    category: 'Rice & Meals',
-    isVeg: false,
-    dietaryBadge: 'High Protein',
-    prepTimeMinutes: 12,
-    available: true,
-    inventoryCount: 4,
-    description:
-      'Fragrant short-grain Jeera Samba rice cooked in fresh mint, coriander & green-chilli masala with tender chicken & boiled egg.',
-    photo: makeSquareDishPhotoUri(
-      '#14532d',
-      '#052e16',
-      '#4ade80',
-      '#dcfce7',
-      `<!-- Eco Palm-Leaf Donne Bowl & Green Herb Jeera Samba Rice -->
-       <ellipse cx="156" cy="166" rx="72" ry="56" fill="#78350f" stroke="#451a03" stroke-width="5"/>
-       <ellipse cx="156" cy="160" rx="60" ry="44" fill="#15803d"/>
-       <ellipse cx="156" cy="158" rx="50" ry="36" fill="#16a34a"/>
-       <!-- Spiced Chicken Pieces -->
-       <circle cx="128" cy="154" r="15" fill="#9a3412" stroke="#fef08a" stroke-width="2"/>
-       <circle cx="160" cy="146" r="15" fill="#9a3412" stroke="#fef08a" stroke-width="2"/>
-       <circle cx="144" cy="176" r="14" fill="#9a3412" stroke="#fef08a" stroke-width="2"/>
-       <!-- Halved Boiled Egg -->
-       <ellipse cx="192" cy="168" rx="18" ry="14" fill="#ffffff" stroke="#e2e8f0" stroke-width="2"/>
-       <circle cx="192" cy="168" r="8" fill="#facc15"/>`
-    ),
-  },
-  {
-    id: 'item_ven_pongal',
-    name: 'Lemon Chitranna (Peanut Rice)',
-    price: 45,
-    category: 'Rice & Meals',
-    isVeg: true,
-    dietaryBadge: 'Vegan',
-    prepTimeMinutes: 6,
-    available: true,
-    inventoryCount: 15,
-    description:
-      'Tangy turmeric-tempered rice tossed with crunchy roasted groundnuts, chana dal, curry leaves, green chillies, fresh grated coconut & a squeeze of lime.',
-    photo: makeSquareDishPhotoUri(
-      '#3f6212',
-      '#1a2e05',
-      '#a3e635',
-      '#f7fee7',
-      `<!-- Coconut Chutney Side -->
-       <circle cx="212" cy="104" r="21" fill="#ffffff" stroke="#cbd5e1" stroke-width="3"/>
-       <circle cx="212" cy="104" r="15" fill="#f8fafc"/>
-       <!-- Bright Golden Chitranna Mound -->
-       <circle cx="152" cy="166" r="56" fill="#facc15" stroke="#eab308" stroke-width="4"/>
-       <circle cx="152" cy="162" r="44" fill="#fde047"/>
-       <!-- Roasted Peanuts, Curry Leaves & Grated Coconut -->
-       <ellipse cx="136" cy="148" rx="7" ry="4.5" fill="#9a3412"/>
-       <ellipse cx="168" cy="154" rx="7" ry="4.5" fill="#9a3412"/>
-       <ellipse cx="150" cy="176" rx="7" ry="4.5" fill="#9a3412"/>
-       <circle cx="142" cy="164" r="4" fill="#15803d"/>
-       <circle cx="164" cy="170" r="4" fill="#15803d"/>`
-    ),
-  },
-  {
-    id: 'item_curd_rice',
-    name: 'Mosaranna (Tempered Curd Rice)',
-    price: 40,
-    category: 'Rice & Meals',
-    isVeg: true,
-    dietaryBadge: 'High Protein',
-    prepTimeMinutes: 5,
-    available: true,
-    inventoryCount: 20,
-    description:
-      'Chilled creamy curd rice tempered with mustard seeds, ginger, curry leaves, fresh pomegranate pearls, coriander & spicy mango pickle.',
-    photo: makeSquareDishPhotoUri(
-      '#0f172a',
-      '#1e293b',
-      '#38bdf8',
-      '#f1f5f9',
-      `<!-- Mango Pickle Side -->
-       <circle cx="216" cy="112" r="18" fill="#dc2626" stroke="#ffffff" stroke-width="2.5"/>
-       <!-- Creamy White Mosaranna Mound -->
-       <circle cx="152" cy="164" r="58" fill="#ffffff" stroke="#cbd5e1" stroke-width="4"/>
-       <circle cx="152" cy="160" r="46" fill="#f8fafc"/>
-       <!-- Ruby Pomegranate Pearls & Curry Leaves -->
-       <circle cx="136" cy="148" r="5.5" fill="#e11d48"/>
-       <circle cx="164" cy="146" r="5.5" fill="#e11d48"/>
-       <circle cx="152" cy="164" r="5.5" fill="#e11d48"/>
-       <circle cx="138" cy="176" r="5.5" fill="#e11d48"/>
-       <circle cx="168" cy="172" r="5.5" fill="#e11d48"/>
-       <circle cx="152" cy="148" r="4" fill="#15803d"/>`
-    ),
-  },
-  {
-    id: 'item_mysore_bonda',
-    name: 'Mangalore Buns (2 Pcs)',
-    price: 40,
-    category: 'Snacks & Vada',
-    isVeg: true,
-    dietaryBadge: 'Vegan',
-    prepTimeMinutes: 8,
-    available: false,
-    inventoryCount: 0,
-    description:
-      'Fluffy, mildly sweet golden banana pooris served with spiced coconut chutney and sagu. (Currently Sold Out for this batch).',
-    photo: makeSquareDishPhotoUri(
-      '#334155',
-      '#0f172a',
-      '#94a3b8',
-      '#e2e8f0',
-      `<!-- Two Fluffy Golden Mangalore Buns -->
-       <ellipse cx="132" cy="162" rx="36" ry="30" fill="#d97706" stroke="#b45309" stroke-width="3"/>
-       <ellipse cx="188" cy="168" rx="36" ry="30" fill="#b45309" stroke="#92400e" stroke-width="3"/>`
-    ),
-  },
-  {
-    id: 'item_filter_coffee',
-    name: 'Filter Coffee',
-    price: 20,
-    category: 'Beverages',
-    isVeg: true,
-    dietaryBadge: 'High Protein',
-    prepTimeMinutes: 3,
-    available: true,
-    inventoryCount: 30,
-    description:
-      'Freshly brewed campus filter coffee frothed high with hot boiled milk and served piping hot.',
-    photo: makeSquareDishPhotoUri(
-      '#451a03',
-      '#271001',
-      '#fbbf24',
-      '#fef3c7',
-      `<!-- Brass Davara Saucer -->
-       <ellipse cx="160" cy="196" rx="64" ry="24" fill="#eab308" stroke="#a16207" stroke-width="4"/>
-       <ellipse cx="160" cy="192" rx="52" ry="16" fill="#ca8a04"/>
-       <!-- Brass Tumbler -->
-       <rect x="126" y="114" width="68" height="76" rx="10" fill="#facc15" stroke="#a16207" stroke-width="4"/>
-       <!-- Rich Coffee & Frothy White Foam Crown -->
-       <ellipse cx="160" cy="116" rx="34" ry="12" fill="#78350f" stroke="#a16207" stroke-width="2"/>
-       <ellipse cx="160" cy="114" rx="28" ry="9" fill="#ffffff"/>
-       <circle cx="150" cy="113" r="4" fill="#fef3c7"/>
-       <circle cx="168" cy="115" r="3.5" fill="#fef3c7"/>`
-    ),
-  },
-  {
-    id: 'item_badam_milk',
-    name: 'Hot Badam Milk',
-    price: 30,
-    category: 'Beverages',
-    isVeg: true,
-    dietaryBadge: 'High Protein',
-    prepTimeMinutes: 4,
-    available: true,
-    inventoryCount: 12,
-    description:
-      'Comforting warm milk slow-simmered with crushed almonds, green cardamom, and saffron strands.',
-    photo: makeSquareDishPhotoUri(
-      '#713f12',
-      '#3b1d06',
-      '#fde047',
-      '#fef9c3',
-      `<!-- Traditional Cup of Golden Saffron Badam Milk -->
-       <ellipse cx="160" cy="196" rx="58" ry="20" fill="#fde047" stroke="#ca8a04" stroke-width="3"/>
-       <rect x="124" y="110" width="72" height="82" rx="14" fill="#fef08a" stroke="#eab308" stroke-width="4"/>
-       <ellipse cx="160" cy="114" rx="34" ry="11" fill="#fde047" stroke="#ca8a04" stroke-width="2"/>
-       <!-- Saffron Strands & Sliced Almonds -->
-       <line x1="148" y1="112" x2="156" y2="116" stroke="#dc2626" stroke-width="2.5" stroke-linecap="round"/>
-       <line x1="164" y1="115" x2="172" y2="111" stroke="#dc2626" stroke-width="2.5" stroke-linecap="round"/>
-       <ellipse cx="146" cy="116" rx="5" ry="2.5" fill="#d97706"/>
-       <ellipse cx="168" cy="116" rx="5" ry="2.5" fill="#d97706"/>`
-    ),
-  },
-  {
-    id: 'item_idli_chutney',
-    name: 'Idli with Sambar & Coconut Chutney (3 Pcs)',
-    price: 35,
-    category: 'Dosa & Idli',
-    isVeg: true,
-    dietaryBadge: 'Vegan',
-    prepTimeMinutes: 5,
-    available: true,
-    inventoryCount: 25,
-    description:
-      'Three fluffy steamed rice-lentil idlis served piping hot with drumstick sambar and fresh ground coconut chutney.',
-    photo: makeSquareDishPhotoUri(
-      '#065f46',
-      '#022c22',
-      '#34d399',
-      '#ecfdf5',
-      `<circle cx="118" cy="100" r="22" fill="#ffffff" stroke="#cbd5e1" stroke-width="3"/>
-       <circle cx="118" cy="100" r="16" fill="#ea580c"/>
-       <circle cx="202" cy="100" r="22" fill="#ffffff" stroke="#cbd5e1" stroke-width="3"/>
-       <circle cx="202" cy="100" r="16" fill="#f8fafc"/>
-       <circle cx="128" cy="172" r="32" fill="#ffffff" stroke="#e2e8f0" stroke-width="3"/>
-       <circle cx="192" cy="172" r="32" fill="#ffffff" stroke="#e2e8f0" stroke-width="3"/>
-       <circle cx="160" cy="152" r="34" fill="#f8fafc" stroke="#cbd5e1" stroke-width="3"/>`
-    ),
-  },
-  {
-    id: 'item_steamed_rice_sambar',
-    name: 'Steamed Rice with Dal & Sambar',
-    price: 50,
-    category: 'Rice & Meals',
-    isVeg: true,
-    dietaryBadge: 'High Protein',
-    prepTimeMinutes: 6,
-    available: true,
-    inventoryCount: 22,
-    description:
-      'Wholesome campus lunch plate of fluffy steamed white rice served with tempered yellow toor dal, vegetable sambar, and papad.',
-    photo: makeSquareDishPhotoUri(
-      '#1e3a8a',
-      '#0f172a',
-      '#38bdf8',
-      '#f0f9ff',
-      `<circle cx="114" cy="102" r="22" fill="#ffffff" stroke="#cbd5e1" stroke-width="3"/>
-       <circle cx="114" cy="102" r="16" fill="#facc15"/>
-       <circle cx="206" cy="102" r="22" fill="#ffffff" stroke="#cbd5e1" stroke-width="3"/>
-       <circle cx="206" cy="102" r="16" fill="#ea580c"/>
-       <circle cx="160" cy="172" r="54" fill="#ffffff" stroke="#e2e8f0" stroke-width="4"/>
-       <circle cx="160" cy="172" r="22" fill="#f59e0b" opacity="0.75"/>`
-    ),
-  },
-  {
-    id: 'item_campus_veg_biryani',
-    name: 'Veg Biryani with Onion Raita',
-    price: 75,
-    category: 'Rice & Meals',
-    isVeg: true,
-    dietaryBadge: 'Spicy',
-    prepTimeMinutes: 8,
-    available: true,
-    inventoryCount: 20,
-    description:
-      'Fragrant basmati rice layered with spiced garden vegetables, mint, and caramelized onions, served with chilled cucumber-onion raita.',
-    photo: makeSquareDishPhotoUri(
-      '#7c2d12',
-      '#431407',
-      '#fb923c',
-      '#ffedd5',
-      `<circle cx="214" cy="102" r="22" fill="#ffffff" stroke="#cbd5e1" stroke-width="3"/>
-       <circle cx="214" cy="102" r="16" fill="#f8fafc"/>
-       <ellipse cx="152" cy="168" rx="66" ry="52" fill="#d97706" stroke="#9a3412" stroke-width="4"/>
-       <circle cx="136" cy="156" r="6" fill="#16a34a"/>
-       <circle cx="164" cy="152" r="6" fill="#dc2626"/>
-       <circle cx="150" cy="176" r="6" fill="#16a34a"/>`
-    ),
-  },
-  {
-    id: 'item_veg_fried_rice',
-    name: 'Vegetable Fried Rice',
-    price: 65,
-    category: 'Rice & Meals',
-    isVeg: true,
-    dietaryBadge: 'Vegan',
-    prepTimeMinutes: 7,
-    available: true,
-    inventoryCount: 18,
-    description:
-      'Wok-tossed Indo-Chinese rice with crunchy carrots, French beans, spring onions, capsicum, and white pepper.',
-    photo: makeSquareDishPhotoUri(
-      '#14532d',
-      '#052e16',
-      '#4ade80',
-      '#dcfce7',
-      `<circle cx="160" cy="164" r="58" fill="#fef9c3" stroke="#eab308" stroke-width="4"/>
-       <circle cx="140" cy="148" r="5" fill="#16a34a"/>
-       <circle cx="176" cy="152" r="5" fill="#ea580c"/>
-       <circle cx="152" cy="174" r="5" fill="#16a34a"/>
-       <circle cx="172" cy="176" r="5" fill="#dc2626"/>`
-    ),
-  },
-  {
-    id: 'item_veg_hakka_noodles',
-    name: 'Vegetable Hakka Noodles',
-    price: 70,
-    category: 'Rice & Meals',
-    isVeg: true,
-    dietaryBadge: 'Spicy',
-    prepTimeMinutes: 8,
-    available: true,
-    inventoryCount: 18,
-    description:
-      'Street-style wok-tossed Hakka noodles with julienned cabbage, bell peppers, carrots, soy-garlic glaze, and chilli vinegar.',
-    photo: makeSquareDishPhotoUri(
-      '#881337',
-      '#4c0519',
-      '#fb7185',
-      '#ffe4e6',
-      `<circle cx="160" cy="164" r="58" fill="#fde68a" stroke="#d97706" stroke-width="4"/>
-       <path d="M120 152 Q160 132 200 156" fill="none" stroke="#b45309" stroke-width="5" stroke-linecap="round"/>
-       <path d="M118 168 Q160 188 202 164" fill="none" stroke="#d97706" stroke-width="5" stroke-linecap="round"/>
-       <path d="M126 182 Q160 162 194 182" fill="none" stroke="#92400e" stroke-width="5" stroke-linecap="round"/>`
-    ),
-  },
-  {
-    id: 'item_crispy_samosa',
-    name: 'Crispy Punjabi Samosa (2 Pcs)',
-    price: 25,
-    category: 'Snacks & Vada',
-    isVeg: true,
-    dietaryBadge: 'Vegan',
-    prepTimeMinutes: 4,
-    available: true,
-    inventoryCount: 30,
-    description:
-      'Golden flaky pastry triangles stuffed with spiced mashed potatoes and green peas, served with mint & sweet tamarind chutneys.',
-    photo: makeSquareDishPhotoUri(
-      '#92400e',
-      '#451a03',
-      '#f59e0b',
-      '#fef3c7',
-      `<polygon points="124,116 88,194 162,194" fill="#d97706" stroke="#fef08a" stroke-width="3"/>
-       <polygon points="196,120 158,198 232,198" fill="#b45309" stroke="#fef08a" stroke-width="3"/>`
-    ),
-  },
-  {
-    id: 'item_veg_cheese_sandwich',
-    name: 'Toasted Veg & Cheese Sandwich',
-    price: 50,
-    category: 'Snacks & Vada',
-    isVeg: true,
-    dietaryBadge: 'High Protein',
-    prepTimeMinutes: 6,
-    available: true,
-    inventoryCount: 16,
-    description:
-      'Buttered bread toasted crisp on the panini grill with melted cheddar cheese, cucumber, tomato, potato slices, and green mint chutney.',
-    photo: makeSquareDishPhotoUri(
-      '#1e40af',
-      '#172554',
-      '#60a5fa',
-      '#eff6ff',
-      `<polygon points="104,126 206,126 104,204" fill="#f59e0b" stroke="#fef08a" stroke-width="3"/>
-       <polygon points="216,134 216,210 116,210" fill="#d97706" stroke="#fde047" stroke-width="3"/>`
-    ),
-  },
-  {
-    id: 'item_veggie_burger',
-    name: 'Campus Crispy Veggie Burger',
-    price: 65,
-    category: 'Snacks & Vada',
-    isVeg: true,
-    dietaryBadge: 'High Protein',
-    prepTimeMinutes: 7,
-    available: true,
-    inventoryCount: 14,
-    description:
-      'Toasted sesame bun layered with a crunchy vegetable & corn patty, cheese slice, fresh lettuce, onion rings, and tangy burger mayo.',
-    photo: makeSquareDishPhotoUri(
-      '#7f1d1d',
-      '#450a0a',
-      '#f87171',
-      '#fef2f2',
-      `<path d="M110 152 Q160 104 210 152 Z" fill="#d97706" stroke="#fef08a" stroke-width="3"/>
-       <rect x="108" y="154" width="104" height="12" rx="6" fill="#16a34a"/>
-       <rect x="110" y="166" width="100" height="16" rx="7" fill="#78350f"/>
-       <rect x="114" y="182" width="92" height="16" rx="8" fill="#b45309"/>`
-    ),
-  },
-  {
-    id: 'item_packaged_snacks',
-    name: 'Chips, Biscuits & Chocolates Combo Pack',
-    price: 30,
-    category: 'Snacks & Vada',
-    isVeg: true,
-    dietaryBadge: 'Vegan',
-    prepTimeMinutes: 2,
-    available: true,
-    inventoryCount: 40,
-    description:
-      'Quick grab-and-go campus counter snack pack with salted potato wafers, cream biscuits, and a milk chocolate bar.',
-    photo: makeSquareDishPhotoUri(
-      '#312e81',
-      '#1e1b4b',
-      '#818cf8',
-      '#eef2ff',
-      `<rect x="108" y="114" width="54" height="82" rx="10" fill="#ef4444" stroke="#fef08a" stroke-width="3"/>
-       <rect x="166" y="128" width="48" height="68" rx="8" fill="#78350f" stroke="#fde68a" stroke-width="3"/>`
-    ),
-  },
-  {
-    id: 'item_masala_chai',
-    name: 'Kadak Ginger Masala Chai',
-    price: 15,
-    category: 'Beverages',
-    isVeg: true,
-    dietaryBadge: 'High Protein',
-    prepTimeMinutes: 3,
-    available: true,
-    inventoryCount: 45,
-    description:
-      'Freshly boiled Assam tea infused with crushed ginger, green cardamom, and cloves, served piping hot.',
-    photo: makeSquareDishPhotoUri(
-      '#78350f',
-      '#451a03',
-      '#f59e0b',
-      '#fef3c7',
-      `<rect x="128" y="116" width="64" height="78" rx="12" fill="#d97706" stroke="#fef3c7" stroke-width="4"/>
-       <ellipse cx="160" cy="118" rx="30" ry="10" fill="#fde68a"/>`
-    ),
-  },
-  {
-    id: 'item_watermelon_juice',
-    name: 'Fresh Chilled Watermelon Juice',
-    price: 30,
-    category: 'Beverages',
-    isVeg: true,
-    dietaryBadge: 'Vegan',
-    prepTimeMinutes: 4,
-    available: true,
-    inventoryCount: 25,
-    description:
-      '100% fresh-pressed chilled watermelon juice with a hint of black salt and fresh mint leaves — no added preservatives.',
-    photo: makeSquareDishPhotoUri(
-      '#881337',
-      '#4c0519',
-      '#fb7185',
-      '#ffe4e6',
-      `<rect x="128" y="108" width="64" height="88" rx="12" fill="#e11d48" stroke="#ffffff" stroke-width="3.5"/>
-       <circle cx="176" cy="112" r="14" fill="#16a34a"/>`
-    ),
-  },
-  {
-    id: 'item_bottled_soft_drink',
-    name: 'Chilled Bottled Soft Drink (250ml)',
-    price: 25,
-    category: 'Beverages',
-    isVeg: true,
-    dietaryBadge: 'Vegan',
-    prepTimeMinutes: 1,
-    available: true,
-    inventoryCount: 35,
-    description:
-      'Ice-cold bottled fizzy campus soft drink & sparkling lime refresher straight from the counter cooler.',
-    photo: makeSquareDishPhotoUri(
-      '#0f172a',
-      '#020617',
-      '#38bdf8',
-      '#e0f2fe',
-      `<rect x="138" y="102" width="44" height="96" rx="14" fill="#0284c7" stroke="#bae6fd" stroke-width="3.5"/>
-       <rect x="148" y="88" width="24" height="16" rx="4" fill="#ef4444"/>`
-    ),
-  },
+/**
+ * Official GD Palate campus menu transcribed & sorted across 14 categories
+ * directly from the canteen menu board. Duplicate Chapati Sagu / Chapati Chicken
+ * listings were merged into Paratha & Chapati so search and cart stay clean.
+ */
+const GD_PALATE_RAW_ITEMS: RawSeedDish[] = [
+  // 1. BREAKFAST (15 items)
+  ['gd_bf_combo', 'Combo Breakfast (Dosa, Vada, Kara Bath, Kesari Bath, Rice)', 120, 'Breakfast', true, 10, 'Full morning platter with dosa, crisp vada, khara bath, sweet kesari bath, and rice.', 'High Protein', 20],
+  ['gd_bf_idli_2', 'Idli (2 Pcs)', 35, 'Breakfast', true, 5, 'Two soft steamed rice-lentil idlis served with hot sambar and coconut chutney.', 'Vegan', 40],
+  ['gd_bf_idli_3', 'Idli (3 Pcs)', 55, 'Breakfast', true, 5, 'Three soft steamed rice-lentil idlis served with hot sambar and coconut chutney.', 'Vegan', 35],
+  ['gd_bf_2idli_1vada', '2 Idli - 1 Vada', 65, 'Breakfast', true, 6, 'Two fluffy steamed idlis paired with one crispy medu vada, sambar, and chutney.', 'Vegan', 35],
+  ['gd_bf_1idli_1vada', '1 Idli - 1 Vada', 50, 'Breakfast', true, 5, 'One steamed idli paired with one golden medu vada, sambar, and chutney.', 'Vegan', 35],
+  ['gd_bf_1vada', '1 Vada', 30, 'Breakfast', true, 4, 'Single crispy golden medu vada served with fresh coconut chutney and sambar.', 'Vegan', 40],
+  ['gd_bf_shavige_bath', 'Shavige Bath', 55, 'Breakfast', true, 6, 'Tempered vermicelli upma tossed with mustard seeds, curry leaves, veggies, and lemon.', 'Vegan', 25],
+  ['gd_bf_puliyogare', 'Puliyogare', 55, 'Breakfast', true, 5, 'Tangy tamarind temple rice roasted with peanuts, sesame, and traditional spices.', 'Spicy', 25],
+  ['gd_bf_chapatti_plate', 'Chapatti Plate', 60, 'Breakfast', true, 7, 'Soft whole-wheat chapattis served with homestyle breakfast sagu and chutney.', 'Vegan', 25],
+  ['gd_bf_kara_bath', 'Kara Bath', 35, 'Breakfast', true, 5, 'Savory spiced rava upma cooked with fresh vegetables, ghee, and chutney.', 'Spicy', 30],
+  ['gd_bf_kesari_bath', 'Kesari Bath', 35, 'Breakfast', true, 4, 'Warm sweet saffron semolina pudding finished with ghee, cashews, and raisins.', 'High Protein', 30],
+  ['gd_bf_chow_chow_bath', 'Chow Chow Bath', 70, 'Breakfast', true, 6, 'Classic Bengaluru combo of savory kara bath served beside sweet kesari bath.', 'Spicy', 25],
+  ['gd_bf_veg_palav', 'Veg Palav', 55, 'Breakfast', true, 6, 'Fragrant green-masala vegetable rice served with cooling onion raita.', 'Vegan', 30],
+  ['gd_bf_poori', 'Poori', 65, 'Breakfast', true, 7, 'Fluffy golden deep-fried pooris served with spiced potato sagu and chutney.', 'Vegan', 30],
+  ['gd_bf_avalakki_bath', 'Avalakki Bath', 55, 'Breakfast', true, 5, 'Spiced flattened rice (poha) tempered with peanuts, onions, green chilli, and coconut.', 'Vegan', 25],
+
+  // 2. DOSA (11 items)
+  ['gd_dosa_masala', 'Masala Dosa', 65, 'Dosa', true, 8, 'Crispy golden dosa stuffed with spiced potato palya, served with sambar and chutney.', 'Spicy', 30],
+  ['gd_dosa_plain', 'Plain Dosa', 60, 'Dosa', true, 6, 'Crisp roasted South Indian crepe served piping hot with chutney and sambar.', 'Vegan', 30],
+  ['gd_dosa_set', 'Set Dosa', 65, 'Dosa', true, 7, 'Soft spongy stack of dosas served with vegetable sagu and coconut chutney.', 'Vegan', 30],
+  ['gd_dosa_onion', 'Onion Dosa', 75, 'Dosa', true, 8, 'Crisp dosa topped with finely chopped caramelized onions, green chilli, and coriander.', 'Spicy', 25],
+  ['gd_dosa_ghee_onion', 'Ghee Onion Dosa', 90, 'Dosa', true, 9, 'Rich pure-ghee roasted dosa finished with crunchy spiced onions and chutney.', 'High Protein', 25],
+  ['gd_dosa_ghee_masala', 'Ghee Masala Dosa', 85, 'Dosa', true, 9, 'Crispy dosa roasted in aromatic ghee with seasoned potato masala inside.', 'Spicy', 25],
+  ['gd_dosa_ghee_plain', 'Ghee Plain Dosa', 70, 'Dosa', true, 7, 'Thin golden dosa drizzled with pure melted ghee, served with chutney and sambar.', 'High Protein', 25],
+  ['gd_dosa_banana', 'Banana Dosa', 80, 'Dosa', true, 8, 'Mildly sweet griddled banana dosa — soft inside and golden on the edges.', 'High Protein', 20],
+  ['gd_dosa_tomato', 'Tomato Dosa', 80, 'Dosa', true, 8, 'Tangy spiced tomato-batter dosa topped with onions and herbs.', 'Spicy', 25],
+  ['gd_dosa_vegetable', 'Vegetable Dosa', 80, 'Dosa', true, 8, 'Savory dosa loaded with grated carrot, onion, capsicum, and fresh coriander.', 'Vegan', 25],
+  ['gd_dosa_open', 'Open Dosa', 80, 'Dosa', true, 8, 'Open-faced golden buttered dosa topped with potato palya and spicy chutney podi.', 'Spicy', 25],
+
+  // 3. CHINESE (33 items)
+  ['gd_chi_dry_gobi', 'Dry Gobi', 85, 'Chinese', true, 9, 'Crispy fried cauliflower florets tossed dry with garlic, ginger, and spice seasoning.', 'Spicy', 25],
+  ['gd_chi_gobi_manchurian', 'Gobi Manchurian', 105, 'Chinese', true, 10, 'Crunchy cauliflower tossed in classic savory soy-garlic Indo-Chinese Manchurian sauce.', 'Spicy', 25],
+  ['gd_chi_babycorn_manchurian', 'Babycorn Manchurian', 125, 'Chinese', true, 10, 'Crisp babycorn tossed in tangy garlic-soy Manchurian glaze with spring onions.', 'Spicy', 20],
+  ['gd_chi_mushroom_manchurian', 'Mushroom Manchurian', 125, 'Chinese', true, 10, 'Golden battered mushrooms coated in rich Indo-Chinese Manchurian sauce.', 'Spicy', 20],
+  ['gd_chi_paneer_manchurian', 'Paneer Manchurian', 135, 'Chinese', true, 11, 'Soft paneer cubes tossed with bell peppers in zesty garlic-soy Manchurian sauce.', 'High Protein', 20],
+  ['gd_chi_babycorn_pepper_dry', 'Babycorn Pepper Dry', 125, 'Chinese', true, 10, 'Crunchy babycorn stir-fried with crushed black pepper, curry leaves, and garlic.', 'Spicy', 20],
+  ['gd_chi_paneer_pepper_dry', 'Paneer Pepper Dry', 135, 'Chinese', true, 11, 'Paneer cubes seared with cracked black pepper, onions, and green chillies.', 'High Protein', 20],
+  ['gd_chi_mushroom_pepper_dry', 'Mushroom Pepper Dry', 135, 'Chinese', true, 10, 'Juicy button mushrooms tossed with bold crushed pepper and aromatic garlic.', 'Spicy', 20],
+  ['gd_chi_gobi_chilly', 'Gobi Chilly', 115, 'Chinese', true, 10, 'Crispy cauliflower tossed in spicy green-chilli, capsicum, and soy sauce.', 'Spicy', 25],
+  ['gd_chi_paneer_chilly', 'Paneer Chilly', 135, 'Chinese', true, 11, 'Canteen-favorite chilli paneer with crunchy peppers, onions, and spicy soy glaze.', 'Spicy', 20],
+  ['gd_chi_mushroom_chilly', 'Mushroom Chilly', 125, 'Chinese', true, 10, 'Wok-tossed mushrooms in fiery chilli-garlic sauce with bell peppers.', 'Spicy', 20],
+  ['gd_chi_babycorn_chilly', 'Babycorn Chilly', 125, 'Chinese', true, 10, 'Golden babycorn strips glazed in spicy Indo-Chinese chilli sauce.', 'Spicy', 20],
+  ['gd_chi_chilly_chicken', 'Chilly Chicken', 135, 'Chinese', false, 12, 'Tender crispy chicken pieces tossed with green chillies, garlic, and spicy soy sauce.', 'High Protein', 25],
+  ['gd_chi_veg_fried_rice', 'Veg Fried Rice', 105, 'Chinese', true, 8, 'Wok-tossed rice with crunchy veggies, spring onions, and subtle soy-pepper seasoning.', 'Vegan', 30],
+  ['gd_chi_chicken_fried_rice', 'Chicken Fried Rice', 135, 'Chinese', false, 10, 'Smoky wok-fried rice loaded with spiced chicken, veggies, and spring onions.', 'High Protein', 25],
+  ['gd_chi_egg_fried_rice', 'Egg Fried Rice', 110, 'Chinese', false, 9, 'Fluffy fried rice scrambled with farm eggs, crisp cabbage, carrots, and pepper.', 'High Protein', 25],
+  ['gd_chi_mushroom_fried_rice', 'Mushroom Fried Rice', 125, 'Chinese', true, 9, 'Savory fried rice tossed with fresh sliced mushrooms, garlic, and greens.', 'Vegan', 20],
+  ['gd_chi_paneer_fried_rice', 'Paneer Fried Rice', 125, 'Chinese', true, 10, 'Protein-rich fried rice with golden paneer cubes and crunchy mixed vegetables.', 'High Protein', 20],
+  ['gd_chi_garlic_fried_rice', 'Garlic Fried Rice', 115, 'Chinese', true, 8, 'Aromatic toasted-garlic fried rice with crisp vegetables and spring onions.', 'Vegan', 25],
+  ['gd_chi_schezwan_veg_fr', 'Schezwan Veg Fried Rice', 115, 'Chinese', true, 9, 'Spicy red Schezwan-tossed vegetable fried rice with bold chilli-garlic kick.', 'Spicy', 25],
+  ['gd_chi_schezwan_chicken_fr', 'Schezwan Chicken Fried Rice', 145, 'Chinese', false, 11, 'Fiery Schezwan fried rice loaded with tender chicken and crunchy peppers.', 'High Protein', 25],
+  ['gd_chi_schezwan_paneer_fr', 'Schezwan Paneer Fried Rice', 135, 'Chinese', true, 10, 'Bold Schezwan fried rice tossed with soft paneer cubes and crisp veggies.', 'Spicy', 20],
+  ['gd_chi_schezwan_egg_fr', 'Schezwan Egg Fried Rice', 120, 'Chinese', false, 9, 'Spicy Schezwan-glazed fried rice with scrambled eggs and spring onions.', 'High Protein', 25],
+  ['gd_chi_veg_noodles', 'Veg Noodles', 105, 'Chinese', true, 8, 'Street-style stir-fried noodles with julienned cabbage, carrots, and soy glaze.', 'Vegan', 30],
+  ['gd_chi_egg_noodles', 'Egg Noodles', 110, 'Chinese', false, 9, 'Wok-tossed noodles with scrambled egg, crunchy veggies, and cracked pepper.', 'High Protein', 25],
+  ['gd_chi_chicken_noodles', 'Chicken Noodles', 135, 'Chinese', false, 11, 'Loaded Indo-Chinese noodles tossed with spiced chicken and spring onions.', 'High Protein', 25],
+  ['gd_chi_mushroom_noodles', 'Mushroom Noodles', 125, 'Chinese', true, 9, 'Savory stir-fried noodles tossed with sautéed button mushrooms and garlic.', 'Vegan', 20],
+  ['gd_chi_paneer_noodles', 'Paneer Noodles', 125, 'Chinese', true, 10, 'Hearty Hakka noodles tossed with golden paneer cubes and crisp peppers.', 'High Protein', 20],
+  ['gd_chi_schezwan_veg_noodles', 'Schezwan Veg Noodles', 115, 'Chinese', true, 9, 'Fiery Schezwan vegetable noodles packed with bold garlic-chilli heat.', 'Spicy', 25],
+  ['gd_chi_schezwan_egg_noodles', 'Schezwan Egg Noodles', 120, 'Chinese', false, 9, 'Spicy Schezwan noodles tossed with scrambled eggs and spring onions.', 'High Protein', 25],
+  ['gd_chi_schezwan_chicken_noodles', 'Schezwan Chicken Noodles', 145, 'Chinese', false, 11, 'Bold Schezwan-sauced noodles loaded with tender chicken strips and veggies.', 'High Protein', 25],
+  ['gd_chi_schezwan_mushroom_noodles', 'Schezwan Mushroom Noodles', 135, 'Chinese', true, 10, 'Spicy red Schezwan noodles with juicy mushrooms and bell peppers.', 'Spicy', 20],
+  ['gd_chi_schezwan_paneer_noodles', 'Schezwan Paneer Noodles', 135, 'Chinese', true, 10, 'Spicy Schezwan noodles tossed with soft paneer cubes and crisp cabbage.', 'Spicy', 20],
+
+  // 4. MEALS (4 items)
+  ['gd_meal_south_indian', 'South Indian Meals', 95, 'Meals', true, 8, 'Wholesome full South Indian thali with rice, sambar, rasam, poriyal, curd, and papad.', 'High Protein', 25],
+  ['gd_meal_anna_sambar', 'Anna Sambar', 55, 'Meals', true, 5, 'Comforting hot steamed rice served generously with aromatic drumstick sambar.', 'Vegan', 30],
+  ['gd_meal_curd_rice', 'Curd Rice', 50, 'Meals', true, 4, 'Chilled creamy tempered curd rice with mustard seeds, curry leaves, and pickle.', 'High Protein', 30],
+  ['gd_meal_north_indian', 'North Indian Meal', 120, 'Meals', true, 10, 'Hearty North Indian combo with roti, rich veg curry, dal, jeera rice, and salad.', 'High Protein', 20],
+
+  // 5. BIRYANI (5 items)
+  ['gd_bir_chicken', 'Chicken Biryani', 110, 'Biryani', false, 10, 'Fragrant spiced biryani rice slow-cooked with tender chicken, served with raita.', 'High Protein', 25],
+  ['gd_bir_egg', 'Egg Biryani', 90, 'Biryani', false, 8, 'Aromatic masala biryani layered with boiled eggs, fried onions, and raita.', 'High Protein', 25],
+  ['gd_bir_mushroom', 'Mushroom Biryani', 110, 'Biryani', true, 9, 'Flavorful herb-spiced biryani packed with button mushrooms and cooling raita.', 'Spicy', 20],
+  ['gd_bir_veg', 'Veg Biryani', 80, 'Biryani', true, 8, 'Classic spiced vegetable biryani served piping hot with onion-cucumber raita.', 'Spicy', 25],
+  ['gd_bir_paneer_pulav', 'Paneer Pulav', 80, 'Biryani', true, 8, 'Mildly spiced fragrant pulao rice studded with golden paneer cubes and veggies.', 'High Protein', 20],
+
+  // 6. EGG ITEMS (4 items)
+  ['gd_egg_chilly', 'Egg Chilly', 100, 'Egg Items', false, 9, 'Fried egg bites tossed in spicy chilli-garlic sauce with onions and peppers.', 'High Protein', 25],
+  ['gd_egg_manchurian', 'Egg Manchurian', 120, 'Egg Items', false, 10, 'Crispy battered egg pieces glazed in savory soy-garlic Manchurian gravy.', 'High Protein', 20],
+  ['gd_egg_roast', 'Egg Roast', 105, 'Egg Items', false, 9, 'Boiled eggs simmered in thick caramelized onion-tomato South Indian roast masala.', 'High Protein', 25],
+  ['gd_egg_boiled', 'Boiled Egg', 20, 'Egg Items', false, 2, 'Freshly boiled whole egg lightly dusted with salt and cracked black pepper.', 'High Protein', 40],
+
+  // 7. SOUTH INDIAN (5 unique items; Chapati Sagu & Chapati Chicken deduplicated into Paratha & Chapati)
+  ['gd_si_chapati_egg_roast', 'Chapati Egg Roast', 70, 'South Indian', false, 8, 'Soft chapattis served with rich spiced caramelized-onion egg roast.', 'High Protein', 25],
+  ['gd_si_poori_veg_kurma', 'Poori Veg Kurma', 60, 'South Indian', true, 7, 'Fluffy golden pooris paired with creamy coconut vegetable kurma.', 'Vegan', 25],
+  ['gd_si_chicken_curry', 'Chicken Curry', 140, 'South Indian', false, 12, 'Rich homestyle spiced chicken curry simmered with roasted South Indian spices.', 'High Protein', 20],
+  ['gd_si_mushroom_curry', 'Mushroom Curry', 120, 'South Indian', true, 10, 'Savory button mushrooms simmered in aromatic onion-tomato spiced gravy.', 'Spicy', 20],
+  ['gd_si_paneer_curry', 'Paneer Curry', 130, 'South Indian', true, 11, 'Soft paneer cubes cooked in velvety mildly spiced tomato-cashew gravy.', 'High Protein', 20],
+
+  // 8. ROTI ITEMS (8 items)
+  ['gd_roti_plain', 'Roti', 25, 'Roti Items', true, 4, 'Freshly baked soft whole-wheat flatbread straight from the tawa.', 'Vegan', 40],
+  ['gd_roti_tandoori', 'Tandoori Roti', 30, 'Roti Items', true, 5, 'Crisp-edged smoky whole-wheat tandoori flatbread.', 'Vegan', 35],
+  ['gd_roti_butter', 'Butter Roti', 35, 'Roti Items', true, 5, 'Warm tandoori roti brushed generously with melted butter.', 'High Protein', 35],
+  ['gd_roti_butter_naan', 'Butter Naan', 50, 'Roti Items', true, 6, 'Fluffy hand-stretched naan brushed with rich melted butter.', 'High Protein', 30],
+  ['gd_roti_naan', 'Naan', 45, 'Roti Items', true, 5, 'Soft pillowy tandoor-baked flatbread ideal with curries and gravies.', 'High Protein', 30],
+  ['gd_roti_channa_masala', 'Roti Channa Masala', 80, 'Roti Items', true, 8, 'Warm rotis served with hearty spiced chickpea channa masala.', 'Vegan', 25],
+  ['gd_roti_dal_fry', 'Roti Dal Fry', 80, 'Roti Items', true, 8, 'Fresh rotis paired with tempered garlic-jeera yellow dal fry.', 'High Protein', 25],
+  ['gd_roti_chicken', 'Roti Chicken', 90, 'Roti Items', false, 10, 'Soft rotis served with rich homestyle spiced chicken gravy.', 'High Protein', 25],
+
+  // 9. PARATHA & CHAPATI (7 items)
+  ['gd_par_single', 'Paratha (1)', 20, 'Paratha & Chapati', true, 4, 'Single flaky golden layered paratha cooked fresh on the griddle.', 'Vegan', 40],
+  ['gd_par_chapati_single', 'Chapati (1)', 10, 'Paratha & Chapati', true, 3, 'Single soft whole-wheat chapati — great as an extra add-on.', 'Vegan', 50],
+  ['gd_par_veg_kurma', 'Paratha Veg Kurma', 60, 'Paratha & Chapati', true, 7, 'Flaky layered paratha served with fragrant vegetable kurma.', 'Vegan', 25],
+  ['gd_par_chicken', 'Paratha Chicken', 90, 'Paratha & Chapati', false, 9, 'Flaky paratha paired with bold spiced South Indian chicken curry.', 'High Protein', 25],
+  ['gd_par_chapati_sagu', 'Chapati (2) Sagu', 60, 'Paratha & Chapati', true, 7, 'Two soft chapattis served with mildly spiced mixed-vegetable sagu.', 'Vegan', 30],
+  ['gd_par_chapati_chicken', 'Chapati Chicken', 80, 'Paratha & Chapati', false, 9, 'Soft chapattis served with savory spiced chicken masala gravy.', 'High Protein', 25],
+  ['gd_par_chapati_mushroom', 'Chapati Mushroom Curry', 80, 'Paratha & Chapati', true, 8, 'Soft chapattis paired with rich aromatic mushroom curry.', 'Spicy', 20],
+
+  // 10. SANDWICH & ROLLS (11 items)
+  ['gd_sr_veg_roll', 'Veg Roll', 50, 'Sandwich & Rolls', true, 6, 'Warm paratha wrap stuffed with spiced crunchy veggies and mint chutney.', 'Vegan', 30],
+  ['gd_sr_egg_roll', 'Egg Roll', 60, 'Sandwich & Rolls', false, 7, 'Street-style egg-lined wrap filled with spiced onions, sauce, and herbs.', 'High Protein', 30],
+  ['gd_sr_paneer_roll', 'Paneer Roll', 70, 'Sandwich & Rolls', true, 7, 'Flaky roll packed with marinated paneer tikka cubes and tangy chutney.', 'High Protein', 25],
+  ['gd_sr_mushroom_roll', 'Mushroom Roll', 70, 'Sandwich & Rolls', true, 7, 'Warm wrap filled with pepper-tossed mushrooms, onions, and spicy sauce.', 'Spicy', 25],
+  ['gd_sr_chicken_roll', 'Chicken Roll', 80, 'Sandwich & Rolls', false, 8, 'Hearty wrap stuffed with juicy spiced chicken strips and crisp slaw.', 'High Protein', 25],
+  ['gd_sr_veg_sandwich', 'Veg Sandwich', 60, 'Sandwich & Rolls', true, 5, 'Grilled sandwich layered with cucumber, tomato, potato, and green chutney.', 'Vegan', 30],
+  ['gd_sr_paneer_sandwich', 'Paneer Sandwich', 70, 'Sandwich & Rolls', true, 6, 'Toasted sandwich stuffed with spiced paneer filling and crisp veggies.', 'High Protein', 25],
+  ['gd_sr_mushroom_sandwich', 'Mushroom Sandwich', 70, 'Sandwich & Rolls', true, 6, 'Crisp toasted sandwich with savory herb-garlic sautéed mushrooms.', 'Vegan', 25],
+  ['gd_sr_chicken_sandwich', 'Chicken Sandwich', 80, 'Sandwich & Rolls', false, 7, 'Filling toasted sandwich packed with seasoned shredded chicken and mayo.', 'High Protein', 25],
+  ['gd_sr_sweet_corn_sandwich', 'Sweet Corn Sandwich', 60, 'Sandwich & Rolls', true, 5, 'Crispy grilled sandwich with creamy spiced sweet corn and herbs.', 'High Protein', 25],
+  ['gd_sr_extra_cheese', 'Extra Cheese Add On', 10, 'Sandwich & Rolls', true, 1, 'Extra melted cheese slice add-on for any sandwich or roll.', 'High Protein', 50],
+
+  // 11. CHATS (11 items)
+  ['gd_chat_samosa', 'Samosa Chaat', 50, 'Chats', true, 5, 'Crushed crispy samosa topped with spiced channa, chutneys, onion, and sev.', 'Spicy', 30],
+  ['gd_chat_bhel_puri', 'Bhel Puri', 40, 'Chats', true, 4, 'Crunchy puffed rice tossed with tangy tamarind, mint chutney, onion, and sev.', 'Vegan', 35],
+  ['gd_chat_sweet_corn_salad', 'Sweet Corn Salad', 70, 'Chats', true, 4, 'Warm butter-steamed sweet corn tossed with lemon, pepper, and fresh herbs.', 'High Protein', 25],
+  ['gd_chat_sprouts_salad', 'Sprouts Salad', 70, 'Chats', true, 4, 'Protein-packed fresh moong sprouts salad with tomato, onion, and lime.', 'Vegan', 25],
+  ['gd_chat_channa', 'Channa Chaat', 70, 'Chats', true, 5, 'Tangy spiced chickpea salad tossed with onions, coriander, and chaat masala.', 'Vegan', 25],
+  ['gd_chat_peanut', 'Peanut Chaat', 70, 'Chats', true, 4, 'Crunchy roasted peanuts tossed with lemon, green chilli, onion, and spices.', 'Vegan', 25],
+  ['gd_chat_pani_puri', 'Pani Puri', 40, 'Chats', true, 4, 'Crisp puris served with chilled spicy mint water and sweet tamarind chutney.', 'Vegan', 35],
+  ['gd_chat_papdi', 'Papdi Chaat', 40, 'Chats', true, 4, 'Crisp flour wafers layered with spiced potato, curd, chutneys, and crunchy sev.', 'High Protein', 30],
+  ['gd_chat_kachori', 'Kachori Chaat', 60, 'Chats', true, 5, 'Flaky kachori crushed and topped with channa, curd, tangy chutneys, and sev.', 'Spicy', 25],
+  ['gd_chat_dahi_puri', 'Dahi Puri', 70, 'Chats', true, 5, 'Crisp puris stuffed with potato, chilled sweet curd, chutneys, and fine sev.', 'High Protein', 25],
+  ['gd_chat_boiled_peanut_salad', 'Boiled Peanut Salad', 70, 'Chats', true, 4, 'Wholesome boiled groundnuts tossed with cucumber, tomato, lime, and chaat masala.', 'Vegan', 25],
+
+  // 12. BAKERY (12 items)
+  ['gd_bak_veg_puff', 'Veg Puff', 25, 'Bakery', true, 2, 'Flaky golden puff pastry filled with spiced mixed-vegetable masala.', 'Vegan', 40],
+  ['gd_bak_egg_puff', 'Egg Puff', 30, 'Bakery', false, 2, 'Crisp layered bakery puff stuffed with seasoned masala boiled egg.', 'High Protein', 35],
+  ['gd_bak_chicken_puff', 'Chicken Puff', 35, 'Bakery', false, 2, 'Buttery baked puff pastry filled with savory spiced chicken masala.', 'High Protein', 35],
+  ['gd_bak_paneer_puff', 'Paneer Puff', 30, 'Bakery', true, 2, 'Flaky golden puff filled with rich spiced paneer crumble.', 'High Protein', 30],
+  ['gd_bak_banana_cake', 'Banana Cake', 20, 'Bakery', true, 2, 'Soft moist homestyle banana sponge cake slice.', 'High Protein', 30],
+  ['gd_bak_chocolate_cake', 'Chocolate Cake', 40, 'Bakery', true, 2, 'Rich cocoa sponge cake slice layered with smooth chocolate frosting.', 'High Protein', 25],
+  ['gd_bak_black_forest_cake', 'Black Forest Cake', 40, 'Bakery', true, 2, 'Classic chocolate sponge layered with whipped cream and cherry glaze.', 'High Protein', 25],
+  ['gd_bak_cream_bun', 'Cream Bun', 20, 'Bakery', true, 1, 'Soft sweet bakery bun generously filled with vanilla butter cream.', 'High Protein', 35],
+  ['gd_bak_jam_bun', 'Jam Bun', 20, 'Bakery', true, 1, 'Fresh pillowy bun filled with sweet mixed-fruit jam.', 'Vegan', 35],
+  ['gd_bak_aloo_bun', 'Aloo Bun', 20, 'Bakery', true, 2, 'Warm bakery bun stuffed with mildly spiced mashed potato masala.', 'Vegan', 35],
+  ['gd_bak_jamun', 'Jamun', 20, 'Bakery', true, 2, 'Soft syrup-soaked golden gulab jamun served warm or chilled.', 'High Protein', 35],
+  ['gd_bak_kachori', 'Kachori', 30, 'Bakery', true, 2, 'Crispy golden flaky kachori stuffed with spiced lentil masala.', 'Spicy', 30],
+
+  // 13. FRESH JUICE (7 items)
+  ['gd_jui_watermelon', 'Watermelon Juice', 45, 'Fresh Juice', true, 3, 'Fresh-pressed chilled watermelon juice with a hint of mint and salt.', 'Vegan', 30],
+  ['gd_jui_pineapple', 'Pineapple Juice', 45, 'Fresh Juice', true, 3, 'Refreshing tangy-sweet chilled pineapple juice blended fresh to order.', 'Vegan', 30],
+  ['gd_jui_muskmelon', 'Muskmelon Juice', 45, 'Fresh Juice', true, 3, 'Cool naturally sweet muskmelon cooler pressed fresh.', 'Vegan', 25],
+  ['gd_jui_musambi', 'Musambi Juice', 50, 'Fresh Juice', true, 3, 'Fresh sweet lime (musambi) juice packed with natural citrus vitamin C.', 'Vegan', 25],
+  ['gd_jui_apple_shake', 'Apple Milk Shake', 60, 'Fresh Juice', true, 4, 'Creamy chilled apple milkshake blended smooth with fresh milk.', 'High Protein', 25],
+  ['gd_jui_papaya_shake', 'Papaya Milk Shake', 50, 'Fresh Juice', true, 4, 'Thick smooth ripe papaya milkshake served chilled.', 'High Protein', 25],
+  ['gd_jui_lemon', 'Lemon Juice', 30, 'Fresh Juice', true, 2, 'Chilled fresh-squeezed limeade (sweet, salted, or mixed).', 'Vegan', 40],
+
+  // 14. BEVERAGES (8 items)
+  ['gd_bev_coffee', 'Coffee', 20, 'Beverages', true, 3, 'Freshly brewed hot campus filter coffee with frothy milk.', 'High Protein', 50],
+  ['gd_bev_tea', 'Tea', 20, 'Beverages', true, 3, 'Hot aromatic masala milk tea brewed fresh.', 'High Protein', 50],
+  ['gd_bev_boost', 'Boost', 25, 'Beverages', true, 3, 'Hot energy-packed chocolate malt Boost milk drink.', 'High Protein', 40],
+  ['gd_bev_badam_milk', 'Badam Milk', 25, 'Beverages', true, 3, 'Warm sweetened almond-flavored milk with cardamom and saffron.', 'High Protein', 40],
+  ['gd_bev_horlicks', 'Horlicks', 25, 'Beverages', true, 3, 'Comforting hot classic malted Horlicks milk drink.', 'High Protein', 40],
+  ['gd_bev_bournvita', 'Bournvita', 25, 'Beverages', true, 3, 'Warm chocolatey Bournvita milk served steaming hot.', 'High Protein', 40],
+  ['gd_bev_hot_chocolate', 'Hot Chocolate', 25, 'Beverages', true, 3, 'Rich creamy hot cocoa drink topped with velvety milk froth.', 'High Protein', 35],
+  ['gd_bev_milk', 'Milk', 20, 'Beverages', true, 2, 'Freshly boiled hot plain milk (sweetened on request).', 'High Protein', 40],
 ];
+
+export const SEED_SOUTH_INDIAN_MENU: MenuItem[] = GD_PALATE_RAW_ITEMS.map(makeDish);

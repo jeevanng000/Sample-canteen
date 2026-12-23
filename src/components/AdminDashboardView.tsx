@@ -30,11 +30,12 @@ import { SEED_SOUTH_INDIAN_MENU } from '../data/seedMenu';
 import {
   buildCustomerDirectoryDetails,
   buildPortalShareUrl,
-  buildPrototypeHubUrl,
   computeCategorySalesBreakdown,
   computeGenderOrderingInsights,
   formatTime12Hour,
   isValidDishPhotoUrl,
+  LEGACY_MENU_CATEGORIES,
+  MENU_CATEGORIES,
   reconcileOrdersWithGateway,
   resolveMenuItemInventoryCount,
   type MenuItem,
@@ -68,9 +69,7 @@ const PUBLIC_ORIGIN =
 export const AdminDashboardView: React.FC = () => {
   const {
     currentUser,
-    isPrototypeMode,
     isLiveFirebaseSyncActive,
-    enterPrototypeMode,
     navigateToPortal,
     menu,
     settings,
@@ -90,6 +89,7 @@ export const AdminDashboardView: React.FC = () => {
     toggleMenuItemAvailability,
     updateMenuItemInventory,
     adjustMenuItemInventory,
+    syncOfficialMenu,
     verifyOrderPaymentUtr,
     updateUserRoleByEmail,
     addStaffMember,
@@ -111,7 +111,7 @@ export const AdminDashboardView: React.FC = () => {
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [itemName, setItemName] = useState('');
   const [itemPrice, setItemPrice] = useState('50');
-  const [itemCategory, setItemCategory] = useState<MenuItem['category']>('Dosa & Idli');
+  const [itemCategory, setItemCategory] = useState<MenuItem['category']>('Breakfast');
   const [itemPhoto, setItemPhoto] = useState('');
   const [itemIsVeg, setItemIsVeg] = useState(true);
   const [itemPrepTime, setItemPrepTime] = useState('8');
@@ -119,6 +119,9 @@ export const AdminDashboardView: React.FC = () => {
   const [itemAvailable, setItemAvailable] = useState(true);
   const [itemDesc, setItemDesc] = useState('');
   const [menuBanner, setMenuBanner] = useState<string | null>(null);
+  const [menuCategoryFilter, setMenuCategoryFilter] = useState<'All' | MenuItem['category']>('All');
+  const [menuSearchQuery, setMenuSearchQuery] = useState('');
+  const [syncingOfficialMenu, setSyncingOfficialMenu] = useState(false);
   const [stockInputDrafts, setStockInputDrafts] = useState<Record<string, string>>({});
 
   // Role & Staff Manager State
@@ -180,8 +183,8 @@ export const AdminDashboardView: React.FC = () => {
   const [reconcileSearch, setReconcileSearch] = useState('');
   const [selectedDayIdx, setSelectedDayIdx] = useState<number>(6);
 
-  // Restrict to admin role unless exploring via All-in-One Prototype mode
-  if (!isPrototypeMode && (!currentUser || currentUser.role !== 'admin')) {
+  // Restrict strictly to admin role
+  if (!currentUser || currentUser.role !== 'admin') {
     return (
       <div className="rounded-3xl border border-red-200 bg-red-50 p-10 text-center">
         <ShieldAlert className="mx-auto h-10 w-10 text-red-600" />
@@ -215,7 +218,7 @@ export const AdminDashboardView: React.FC = () => {
   // Run server-side SaptienPay & Wallet reconciliation when tab opens or orders change
   useEffect(() => {
     let active = true;
-    const allowOfflineFallback = isPrototypeMode && !isLiveFirebaseSyncActive;
+    const allowOfflineFallback = !isLiveFirebaseSyncActive;
     const applyLocalReconcileFallback = () => {
       if (!active) return;
       const localLedger: PaymentLedgerRecord[] = orders
@@ -277,7 +280,7 @@ export const AdminDashboardView: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [orders, activeTab, isPrototypeMode, isLiveFirebaseSyncActive]);
+  }, [orders, activeTab, isLiveFirebaseSyncActive]);
 
   // Analytics Computations
   const analyticsData = useMemo(() => {
@@ -378,7 +381,7 @@ export const AdminDashboardView: React.FC = () => {
     setEditingItemId(null);
     setItemName('');
     setItemPrice('50');
-    setItemCategory('Dosa & Idli');
+    setItemCategory('Breakfast');
     setItemPhoto('');
     setItemIsVeg(true);
     setItemPrepTime('8');
@@ -386,6 +389,39 @@ export const AdminDashboardView: React.FC = () => {
     setItemAvailable(true);
     setItemDesc('');
   };
+
+  const handleSyncOfficialMenu = async () => {
+    if (syncingOfficialMenu) return;
+    setMenuBanner(null);
+    setSyncingOfficialMenu(true);
+    try {
+      const res = await syncOfficialMenu();
+      setMenuBanner(
+        `Synced GD Palate menu (${res.addedOrUpdated} sorted dishes across ${MENU_CATEGORIES.length} categories${
+          res.removedLegacy > 0 ? `, replaced ${res.removedLegacy} old items` : ''
+        }).`
+      );
+    } catch (err) {
+      setMenuBanner(
+        `Could not sync GD Palate menu: ${
+          err instanceof Error ? err.message : 'check your connection and admin access.'
+        }`
+      );
+    } finally {
+      setSyncingOfficialMenu(false);
+    }
+  };
+
+  const filteredAdminMenu = useMemo(() => {
+    const q = menuSearchQuery.trim().toLowerCase();
+    return menu.filter((item) => {
+      if (menuCategoryFilter !== 'All' && item.category !== menuCategoryFilter) return false;
+      if (q && !item.name.toLowerCase().includes(q) && !item.category.toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+  }, [menu, menuCategoryFilter, menuSearchQuery]);
 
   const handleSaveMenuForm = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1077,10 +1113,16 @@ export const AdminDashboardView: React.FC = () => {
                     onChange={(e) => setItemCategory(e.target.value as MenuItem['category'])}
                     className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-900"
                   >
-                    <option value="Dosa & Idli">Dosa &amp; Idli</option>
-                    <option value="Rice & Meals">Rice &amp; Meals</option>
-                    <option value="Snacks & Vada">Snacks &amp; Vada</option>
-                    <option value="Beverages">Beverages</option>
+                    {MENU_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                    {LEGACY_MENU_CATEGORIES.filter((c) => c !== 'Beverages').map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat} (Legacy)
+                      </option>
+                    ))}
                   </select>
                 </div>
 
@@ -1246,15 +1288,61 @@ export const AdminDashboardView: React.FC = () => {
 
           {/* Existing Menu List */}
           <section className="rounded-3xl border border-slate-200 bg-white p-6 lg:col-span-7">
-            <h2 className="font-display text-base font-bold text-slate-900">
-              Canteen Menu Items ({menu.length})
-            </h2>
-            <p className="text-xs text-slate-500">
-              Type a stock quantity directly, use −1 / +1 / +10 buttons, or toggle Available / Unavailable
-            </p>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="font-display text-base font-bold text-slate-900">
+                  Canteen Menu Items ({filteredAdminMenu.length}
+                  {filteredAdminMenu.length !== menu.length ? ` of ${menu.length}` : ''})
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Sorted across {MENU_CATEGORIES.length} categories · Type stock or use −1 / +1 / +10
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={syncingOfficialMenu}
+                onClick={() => void handleSyncOfficialMenu()}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2 text-xs font-bold text-slate-900 hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${syncingOfficialMenu ? 'animate-spin' : ''}`} />
+                <span>
+                  {syncingOfficialMenu
+                    ? 'Syncing GD Palate Menu…'
+                    : `Sync GD Palate Menu (${SEED_SOUTH_INDIAN_MENU.length})`}
+                </span>
+              </button>
+            </div>
+
+            <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+              <input
+                type="search"
+                value={menuSearchQuery}
+                onChange={(e) => setMenuSearchQuery(e.target.value)}
+                placeholder="Search dishes in menu…"
+                aria-label="Search admin menu items"
+                className="min-h-[40px] flex-1 rounded-xl border border-slate-300 px-3 py-1.5 text-xs text-slate-900"
+              />
+              <select
+                value={menuCategoryFilter}
+                onChange={(e) => setMenuCategoryFilter(e.target.value as 'All' | MenuItem['category'])}
+                aria-label="Filter admin menu by category"
+                className="min-h-[40px] rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-900"
+              >
+                <option value="All">All Categories ({menu.length})</option>
+                {MENU_CATEGORIES.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat} ({menu.filter((m) => m.category === cat).length})
+                  </option>
+                ))}
+              </select>
+            </div>
 
             <div className="mt-4 divide-y divide-slate-100">
-              {menu.map((item) => {
+              {filteredAdminMenu.length === 0 ? (
+                <p className="py-8 text-center text-xs text-slate-500">
+                  No dishes match this filter. Try switching to All Categories.
+                </p>
+              ) : filteredAdminMenu.map((item) => {
                 const currentStock = resolveMenuItemInventoryCount(item);
                 const draftValue = stockInputDrafts[item.id] ?? String(currentStock);
 
@@ -1722,21 +1810,21 @@ export const AdminDashboardView: React.FC = () => {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="font-display text-base font-bold text-slate-900">
-                  3 Separate Website Links &amp; Staff Access
+                  4 Working Website Links &amp; Staff Access
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Share each dedicated URL with the corresponding campus group. Kitchen and Admin portals sign in with the member's campus email + password (promote staff under the Roles tab).
+                  Share each dedicated URL with the corresponding campus group. Kitchen, Admin, and SaptienPay portals require authorized staff/admin sign-in.
                 </p>
               </div>
             </div>
 
-            <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-3">
+            <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
               {/* Website 1: Student Ordering */}
               <div className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-slate-50 p-4">
                 <div>
                   <div className="flex items-center justify-between">
                     <span className="font-mono text-xs font-bold uppercase text-amber-700">
-                      1. Student Ordering Website
+                      1. Ordering Website
                     </span>
                     <ExternalLink className="h-3.5 w-3.5 text-slate-400" />
                   </div>
@@ -1744,7 +1832,7 @@ export const AdminDashboardView: React.FC = () => {
                     {buildPortalShareUrl(PUBLIC_ORIGIN, 'order')}
                   </p>
                   <p className="mt-2 text-[11px] text-slate-600">
-                    Access: All SAPTHAGIRI NPS UNIVERSITY students &amp; faculty (<code className="font-mono">@snpsu.edu.in</code>)
+                    Access: All SAPTHAGIRI NPS UNIVERSITY students, faculty &amp; visitors
                   </p>
                 </div>
                 <button
@@ -1753,7 +1841,7 @@ export const AdminDashboardView: React.FC = () => {
                   className="mt-3 inline-flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-900 hover:bg-slate-100 cursor-pointer"
                 >
                   <ExternalLink className="h-3.5 w-3.5" />
-                  <span>Open Ordering Website</span>
+                  <span>Open Ordering</span>
                 </button>
               </div>
 
@@ -1782,16 +1870,16 @@ export const AdminDashboardView: React.FC = () => {
                   className="mt-3 inline-flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-900 hover:bg-slate-100 cursor-pointer"
                 >
                   <ExternalLink className="h-3.5 w-3.5" />
-                  <span>Open Kitchen Website</span>
+                  <span>Open Kitchen</span>
                 </button>
               </div>
 
-              {/* Website 3: Payment Checking & Admin */}
+              {/* Website 3: Admin Console */}
               <div className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-slate-50 p-4">
                 <div>
                   <div className="flex items-center justify-between">
                     <span className="font-mono text-xs font-bold uppercase text-sky-700">
-                      3. Payment &amp; Admin Website
+                      3. Admin Website
                     </span>
                     <KeyRound className="h-3.5 w-3.5 text-sky-600" />
                   </div>
@@ -1811,46 +1899,36 @@ export const AdminDashboardView: React.FC = () => {
                   className="mt-3 inline-flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-900 hover:bg-slate-100 cursor-pointer"
                 >
                   <ExternalLink className="h-3.5 w-3.5" />
-                  <span>Open Admin Website</span>
+                  <span>Open Admin</span>
                 </button>
               </div>
-            </div>
 
-            {/* Separate All-in-One Prototype Hub Link */}
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-300 bg-slate-950 p-4 text-white">
-              <div className="min-w-0">
-                <p className="font-mono text-[11px] font-bold uppercase tracking-[0.12em] text-amber-400">
-                  4. All-in-One Prototype Website (Every Page in One Link)
-                </p>
-                <p className="mt-1 break-all font-mono text-xs font-semibold text-white">
-                  {buildPrototypeHubUrl(PUBLIC_ORIGIN)}
-                </p>
-                <p className="mt-1 text-[11px] text-slate-300">
-                  Test Student Menu, My Orders, Profile &amp; Wallet, Kitchen Queue, Admin Reports, and SaptienPay Gateway together in one place.
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {/* Website 4: SaptienPay Payment Gateway */}
+              <div className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-slate-50 p-4">
+                <div>
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono text-xs font-bold uppercase text-violet-700">
+                      4. Payment (SaptienPay)
+                    </span>
+                    <KeyRound className="h-3.5 w-3.5 text-violet-600" />
+                  </div>
+                  <p className="mt-1.5 break-all font-mono text-xs font-semibold text-slate-900">
+                    {buildPortalShareUrl(PUBLIC_ORIGIN, 'gateway')}
+                  </p>
+                  <div className="mt-2 space-y-0.5 text-[11px] text-slate-700">
+                    <p>
+                      Sign in with <strong className="font-mono">admin email + password</strong>
+                    </p>
+                    <p className="text-slate-500">Direct UPI sessions &amp; payment ledger</p>
+                  </div>
+                </div>
                 <button
                   type="button"
-                  onClick={() => {
-                    try {
-                      void navigator.clipboard?.writeText(buildPrototypeHubUrl(PUBLIC_ORIGIN));
-                      setRoleMessage('Copied All-in-One Prototype URL to clipboard.');
-                    } catch {
-                      // ignore clipboard restrictions
-                    }
-                  }}
-                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/25 bg-white/10 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-white/20 cursor-pointer"
-                >
-                  <span>Copy Link</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => enterPrototypeMode('order')}
-                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-amber-400 px-3.5 py-1.5 text-xs font-bold text-slate-950 hover:bg-amber-300 cursor-pointer"
+                  onClick={() => navigateToPortal('gateway')}
+                  className="mt-3 inline-flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-900 hover:bg-slate-100 cursor-pointer"
                 >
                   <ExternalLink className="h-3.5 w-3.5" />
-                  <span>Open Prototype</span>
+                  <span>Open Payment</span>
                 </button>
               </div>
             </div>

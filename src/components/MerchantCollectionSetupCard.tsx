@@ -359,7 +359,7 @@ export const MerchantCollectionSetupCard: React.FC = () => {
           merchantGstin: gstCheck.normalized,
           merchantFssai: fssaiCheck.normalized,
           liveUpiEnabled: liveMode,
-          requireUtrOnLiveUpi: liveMode ? true : requireUtr,
+          requireUtrOnLiveUpi: requireUtr,
           testMode: !liveMode,
         },
         payoutAccount: payoutToSave,
@@ -368,7 +368,7 @@ export const MerchantCollectionSetupCard: React.FC = () => {
       setConfirmAccountNumber('');
       setSavedMsg(
         liveMode
-          ? `Live IRL payment collection active! Student UPI QR & app links now credit ${vpaCheck.normalized} directly (mandatory 12-digit UTR check enabled).`
+          ? `Live IRL payment collection active! Student UPI QR payments go to ${vpaCheck.normalized} directly (${requireUtr ? 'mandatory 12-digit UTR check enabled' : 'optional UTR — Kitchen confirms credit manually'}).`
           : `Merchant profile saved in Test Sandbox mode (${vpaCheck.normalized}). Switch to Live IRL UPI Collection when ready to accept real money.`
       );
     } catch (err) {
@@ -482,14 +482,14 @@ export const MerchantCollectionSetupCard: React.FC = () => {
             <label className="mt-3 flex min-h-[36px] cursor-pointer items-center gap-2.5 text-xs font-semibold text-slate-800 dark:text-slate-200">
               <input
                 type="checkbox"
-                checked={liveMode ? true : requireUtr}
-                disabled={liveMode}
+                checked={requireUtr}
                 onChange={(e) => setRequireUtr(e.target.checked)}
+                data-testid="require-utr-checkbox"
                 className="h-4 w-4 rounded accent-amber-500"
               />
               <span>
                 {liveMode
-                  ? 'Mandatory 12-digit UPI UTR + duplicate UTR replay protection is always enforced in Live mode'
+                  ? 'Require 12-digit UPI UTR before placing Live orders (recommended; turn off if Kitchen checks bank alerts manually)'
                   : 'Require 12-digit UPI UTR / Transaction Reference when students pay via UPI'}
               </span>
             </label>
@@ -939,17 +939,20 @@ export const MerchantCollectionSetupCard: React.FC = () => {
                 <a
                   href={previewUri}
                   data-testid="merchant-preview-upi-link"
-                  className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-extrabold text-white shadow-xs hover:bg-emerald-500"
+                  className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-800 hover:bg-slate-100 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
                 >
-                  <ExternalLink className="h-3.5 w-3.5" />
-                  <span>Test ₹10 in UPI App</span>
+                  <ExternalLink className="h-3.5 w-3.5 text-emerald-600" />
+                  <span>Open in UPI App (Business UPI Only)</span>
                 </a>
               ) : (
-                <span className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-slate-200 px-3 py-2 text-xs font-bold text-slate-500 dark:bg-slate-700 dark:text-slate-400">
+                <span className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-slate-200 px-3 py-2 text-xs font-bold text-slate-500 dark:bg-slate-700 dark:text-slate-400">
                   <ExternalLink className="h-3.5 w-3.5" />
                   <span>Enter Real UPI ID to Test</span>
                 </span>
               )}
+              <p className="text-[10px] leading-snug text-slate-500 dark:text-slate-400">
+                Personal UPI IDs work best by scanning the static QR above or copying the UPI ID directly inside PhonePe/GPay/Paytm.
+              </p>
             </div>
           </div>
         </div>

@@ -8,20 +8,15 @@ import {
   AlertTriangle,
   BellRing,
   BookOpen,
-  ChefHat,
   ClipboardList,
-  CreditCard,
   Eye,
   EyeOff,
   Laptop,
-  Layers,
   LogOut,
   Monitor,
   Moon,
   QrCode,
   RefreshCw,
-  ShieldCheck,
-  ShoppingBag,
   Smartphone,
   Sun,
   User,
@@ -34,8 +29,6 @@ import {
   buildOrderReadyPushPayload,
   canUserAccessPortal,
   isStudentOnlyMode,
-  PROTOTYPE_PORTALS,
-  PROTOTYPE_UNIFIED_MODE,
   type CanteenPortal,
   type LayoutRatioMode,
   type ThemePreference,
@@ -66,154 +59,6 @@ const SaptienPayGatewayView = lazy(() =>
 );
 
 type CustomerTab = 'menu' | 'orders' | 'profile';
-
-/**
- * 3-Websites-in-1 Prototype Switcher Bar:
- * Gives instant 1-tap switching across:
- *   1. Student Ordering (/)
- *   2. Kitchen KDS & Bill Printer (/?portal=kitchen)
- *   3. Payment & Admin Console (/?portal=admin)
- * Hidden automatically when opened via the Classroom Student-Only QR Code (`/?studentOnly=1`).
- */
-const PrototypeUnifiedSwitcherBar: React.FC<{
-  hiddenInStudentOnlyMode: boolean;
-  onOpenClassQr: () => void;
-}> = ({ hiddenInStudentOnlyMode, onOpenClassQr }) => {
-  const {
-    activePortal,
-    currentUser,
-    isPrototypeMode,
-    exitPrototypeMode,
-    navigateToPortal,
-    orders,
-    orderRateLimit,
-  } = useCanteen();
-
-  if (
-    !PROTOTYPE_UNIFIED_MODE ||
-    hiddenInStudentOnlyMode ||
-    (currentUser?.role !== 'admin' && !isPrototypeMode)
-  ) {
-    return null;
-  }
-
-  const canShareClassQr = currentUser?.role === 'admin' || isPrototypeMode;
-  const placedCount = orders.filter((o) => o.status === 'placed').length;
-  const activeKitchenCount = orders.filter(
-    (o) => o.status === 'placed' || o.status === 'preparing' || o.status === 'ready'
-  ).length;
-
-  const handlePortalSwitch = (portalId: CanteenPortal) => {
-    navigateToPortal(portalId);
-  };
-
-  return (
-    <div
-      role="navigation"
-      aria-label="3-in-1 Prototype Website Switcher"
-      className="mac-dock-bar px-2.5 py-1.5 text-slate-800 sm:px-6 sm:py-2 lg:px-8"
-    >
-      <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 overflow-x-auto">
-        <div className="hidden items-center gap-2.5 text-xs md:flex shrink-0">
-          <span className="mac-pill-inactive inline-flex items-center gap-1.5 rounded-lg px-2.5 py-0.5 font-mono text-[10px] font-semibold tracking-wider text-slate-700 uppercase">
-            <Layers className="h-3 w-3 text-amber-600" />
-            3-in-1 Prototype
-          </span>
-          <span className="hidden text-slate-600 lg:inline">
-            Limit:{' '}
-            <strong className="font-mono text-slate-900 tabular-nums">
-              {orderRateLimit.ordersInWindow}/{orderRateLimit.maxOrders} per {orderRateLimit.shortWindowLabel}
-            </strong>
-          </span>
-          {canShareClassQr && (
-            <button
-              type="button"
-              onClick={onOpenClassQr}
-              className="mac-pill-inactive inline-flex min-h-[28px] items-center gap-1.5 rounded-lg px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 cursor-pointer whitespace-nowrap"
-            >
-              <QrCode className="h-3 w-3 text-emerald-600" />
-              <span>Class QR (Student-Only)</span>
-            </button>
-          )}
-          {isPrototypeMode && (
-            <button
-              type="button"
-              onClick={exitPrototypeMode}
-              title="Exit All-in-One Prototype URL"
-              className="mac-pill-inactive inline-flex min-h-[28px] items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-semibold text-slate-600 hover:text-slate-900 cursor-pointer whitespace-nowrap"
-            >
-              <X className="h-3 w-3" />
-              <span>Exit</span>
-            </button>
-          )}
-        </div>
-
-        <div className="grid w-full grid-cols-4 gap-1 sm:flex sm:w-auto sm:items-center sm:gap-1.5">
-          {PROTOTYPE_PORTALS.map((portal) => {
-            const active = activePortal === portal.id;
-            const Icon =
-              portal.id === 'order'
-                ? ShoppingBag
-                : portal.id === 'kitchen'
-                  ? ChefHat
-                  : ShieldCheck;
-
-            const shortMobileLabel =
-              portal.id === 'order'
-                ? '1. Order'
-                : portal.id === 'kitchen'
-                  ? '2. Kitchen'
-                  : '3. Admin';
-
-            return (
-              <button
-                key={portal.id}
-                type="button"
-                aria-current={active ? 'page' : undefined}
-                onClick={() => handlePortalSwitch(portal.id)}
-                className={`inline-flex min-h-[34px] items-center justify-center gap-1 rounded-xl px-2 py-1 text-[11px] font-semibold cursor-pointer whitespace-nowrap sm:gap-1.5 sm:px-3 sm:text-xs ${
-                  active ? 'mac-pill-active' : 'mac-pill-inactive'
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5 shrink-0" />
-                <span className="sm:hidden">{shortMobileLabel}</span>
-                <span className="hidden sm:inline">
-                  {portal.stepNumber}. {portal.label}
-                </span>
-                {portal.id === 'kitchen' && activeKitchenCount > 0 && (
-                  <span
-                    className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums ${
-                      active
-                        ? 'bg-amber-500/20 text-amber-900 dark:text-amber-200'
-                        : placedCount > 0
-                          ? 'bg-amber-100 text-amber-900'
-                          : 'bg-slate-200/70 text-slate-700 dark:bg-slate-700 dark:text-slate-200'
-                    }`}
-                  >
-                    {activeKitchenCount}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-
-          <button
-            type="button"
-            aria-current={activePortal === 'gateway' ? 'page' : undefined}
-            onClick={() => handlePortalSwitch('gateway')}
-            className={`inline-flex min-h-[34px] items-center justify-center gap-1 rounded-xl px-2 py-1 text-[11px] font-semibold cursor-pointer whitespace-nowrap sm:gap-1.5 sm:px-3 sm:text-xs ${
-              activePortal === 'gateway' ? 'mac-pill-active' : 'mac-pill-inactive'
-            }`}
-          >
-            <CreditCard className="h-3.5 w-3.5 shrink-0" />
-            <span className="sm:hidden">4. Pay</span>
-            <span className="hidden sm:inline">4. SaptienPay</span>
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-};
 
 /**
  * Standalone Light / Dark / System Theme Switcher (Default: System)
@@ -1028,7 +873,6 @@ const AdminAndPaymentWebsite: React.FC<{
 const MainShell: React.FC = () => {
   const {
     activePortal,
-    isPrototypeMode,
     currentUser,
     logout,
     navigateToPortal,
@@ -1069,28 +913,25 @@ const MainShell: React.FC = () => {
   }, [activePortal, navigateToPortal]);
 
   const isAdminUser = currentUser?.role === 'admin';
-  const showAllInOnePrototype =
-    isPrototypeMode && !isUrlStudentOnly && !isStudentOnlyPreview;
-  const canAccessPrototypeTools = isAdminUser || showAllInOnePrototype;
   const studentOnlyLocked =
     isUrlStudentOnly ||
     isStudentOnlyPreview ||
-    (!showAllInOnePrototype && currentUser?.role === 'customer');
+    currentUser?.role === 'customer';
   const effectivePortal: CanteenPortal = studentOnlyLocked ? 'order' : activePortal;
 
   // Signed-in students (customers) are always kept strictly on the ordering website,
   // even if they manually type /kitchen, /admin, or /gateway into the address bar.
   useEffect(() => {
-    if (!showAllInOnePrototype && currentUser?.role === 'customer' && activePortal !== 'order') {
+    if (currentUser?.role === 'customer' && activePortal !== 'order') {
       navigateToPortal('order');
     }
-  }, [showAllInOnePrototype, currentUser?.role, activePortal, navigateToPortal]);
+  }, [currentUser?.role, activePortal, navigateToPortal]);
 
   useEffect(() => {
-    if (!canAccessPrototypeTools && isClassQrOpen) {
+    if (!isAdminUser && isClassQrOpen) {
       setIsClassQrOpen(false);
     }
-  }, [canAccessPrototypeTools, isClassQrOpen]);
+  }, [isAdminUser, isClassQrOpen]);
 
   // Browser tab title follows the active portal (modern multi-portal UX).
   useEffect(() => {
@@ -1105,8 +946,7 @@ const MainShell: React.FC = () => {
   }, [effectivePortal]);
 
   const isAuthorizedForCurrentWebsite =
-    showAllInOnePrototype ||
-    (currentUser !== null && canUserAccessPortal(effectivePortal, currentUser.role));
+    currentUser !== null && canUserAccessPortal(effectivePortal, currentUser.role);
 
   const handleToggleStudentOnlyPreview = (nextVal: boolean) => {
     setIsStudentOnlyPreview(nextVal);
@@ -1116,7 +956,7 @@ const MainShell: React.FC = () => {
   };
 
   const handleOpenClassQr = () => {
-    if (canAccessPrototypeTools) {
+    if (isAdminUser) {
       setIsClassQrOpen(true);
     }
   };
@@ -1125,10 +965,6 @@ const MainShell: React.FC = () => {
 
   return (
     <div>
-      <PrototypeUnifiedSwitcherBar
-        hiddenInStudentOnlyMode={studentOnlyLocked}
-        onOpenClassQr={handleOpenClassQr}
-      />
       <SyncErrorBanner />
       <PendingPaidOrderBanner />
       <div
@@ -1228,14 +1064,14 @@ const MainShell: React.FC = () => {
       </div>
 
       <ClassroomQrModal
-        isOpen={canAccessPrototypeTools && isClassQrOpen}
+        isOpen={isAdminUser && isClassQrOpen}
         onClose={() => setIsClassQrOpen(false)}
         isStudentOnlyPreview={isStudentOnlyPreview}
         onToggleStudentOnlyPreview={handleToggleStudentOnlyPreview}
       />
 
       <FirebaseGuideModal
-        isOpen={(canAccessPrototypeTools || activePortal === 'admin') && isGuideOpen}
+        isOpen={(isAdminUser || activePortal === 'admin') && isGuideOpen}
         onClose={() => setIsGuideOpen(false)}
       />
 

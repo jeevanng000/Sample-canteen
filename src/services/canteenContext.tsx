@@ -28,25 +28,28 @@ import {
   type QueryDocumentSnapshot,
 } from 'firebase/firestore';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../firebase';
-import { authorizedFetch } from '../utils/apiClient';
+import { authorizedFetch, isFetchAbortError } from '../utils/apiClient';
 import {
   validateUpiId,
   type MerchantPayoutAccount,
   type SaptienPaySessionPublic,
 } from '../utils/saptienPayLogic';
-import { INITIAL_CANTEEN_SETTINGS, SEED_SOUTH_INDIAN_MENU } from '../data/seedMenu';
+import {
+  INITIAL_CANTEEN_SETTINGS,
+  LEGACY_SEED_MENU_IDS,
+  SEED_SOUTH_INDIAN_MENU,
+} from '../data/seedMenu';
 import {
   buildPortalRelativeUrl,
-  buildPrototypeRelativeUrl,
   calculateRushMeter,
   canUserAccessPortal,
   chunkArray,
+  MENU_CATEGORIES,
   computeAuthoritativeOrderSnapshot,
   CUSTOMERS_PAGE_SIZE,
   DEFAULT_ADMIN_CREDENTIALS,
   DEFAULT_KITCHEN_CREDENTIALS,
   describeFirebaseAuthError,
-  isAllInOnePrototypeMode,
   isStudentOnlyMode,
   validateOrderFeedbackInput,
   buildPresenceId,
@@ -130,13 +133,10 @@ interface CanteenContextValue {
   effectiveLayout: 'phone' | 'laptop';
   setLayoutMode: (mode: LayoutRatioMode) => void;
 
-  // Portal Routing (3 Separate Websites) & Classic 4-in-1 Prototype Mode
+  // Portal Routing (4 Separate Working Websites)
   activePortal: CanteenPortal;
   navigateToPortal: (portal: CanteenPortal) => void;
-  isPrototypeMode: boolean;
   isLiveFirebaseSyncActive: boolean;
-  enterPrototypeMode: (portal?: CanteenPortal) => void;
-  exitPrototypeMode: () => void;
 
   // Auth & Profile (Real Firebase session shared across portals)
   currentUser: UserProfile | null;
@@ -209,6 +209,7 @@ interface CanteenContextValue {
   toggleMenuItemAvailability: (id: string, available: boolean) => Promise<void>;
   updateMenuItemInventory: (id: string, nextQuantity: number) => Promise<void>;
   adjustMenuItemInventory: (id: string, delta: number) => Promise<void>;
+  syncOfficialMenu: () => Promise<{ addedOrUpdated: number; removedLegacy: number }>;
 
   // Slots, Rush Meter & Per-Hour / Per-30-Min Order Rate Limit
   slots: SlotInfo[];
@@ -523,23 +524,8 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     );
   });
 
-  const [prototypeMode, setPrototypeMode] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    return isAllInOnePrototypeMode(
-      window.location.search,
-      window.location.hash,
-      window.location.pathname
-    );
-  });
-
   useEffect(() => {
     const syncPortalFromLocation = () => {
-      const nextProto = isAllInOnePrototypeMode(
-        window.location.search,
-        window.location.hash,
-        window.location.pathname
-      );
-      setPrototypeMode(nextProto);
       const resolved = resolvePortalFromPath(
         window.location.pathname,
         window.location.search,
@@ -556,42 +542,8 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
   }, []);
 
-  const enterPrototypeMode = (portal: CanteenPortal = 'order') => {
-    if (
-      typeof window !== 'undefined' &&
-      isStudentOnlyMode(window.location.search, window.location.hash)
-    ) {
-      return;
-    }
-    const targetUrl = buildPrototypeRelativeUrl(portal);
-    if (typeof window !== 'undefined') {
-      const currentFull = `${window.location.pathname}${window.location.search}`;
-      if (currentFull !== targetUrl) {
-        window.history.pushState({}, '', targetUrl);
-      }
-    }
-    setPrototypeMode(true);
-    setAuthError(null);
-    setActivePortal(portal);
-  };
-
-  const exitPrototypeMode = () => {
-    setPrototypeMode(false);
-    setPreviewPalette(null);
-    if (typeof window !== 'undefined') {
-      const targetUrl = buildPortalRelativeUrl('order');
-      window.history.pushState({}, '', targetUrl);
-    }
-    setAuthError(null);
-    setActivePortal('order');
-  };
-
   const navigateToPortal = (portal: CanteenPortal) => {
-    const isUrlStudent =
-      typeof window !== 'undefined' &&
-      isStudentOnlyMode(window.location.search, window.location.hash);
-    const keepPrototype = prototypeMode && !isUrlStudent;
-    const targetUrl = keepPrototype ? buildPrototypeRelativeUrl(portal) : buildPortalRelativeUrl(portal);
+    const targetUrl = buildPortalRelativeUrl(portal);
     if (typeof window !== 'undefined') {
       const currentFull = `${window.location.pathname}${window.location.search}`;
       if (currentFull !== targetUrl) {
@@ -616,29 +568,8 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [firebaseProfile, setFirebaseProfile] = useState<UserProfile | null>(null);
   const [isFirebaseConnectedUser, setIsFirebaseConnectedUser] = useState<boolean>(false);
 
-  // Never disconnect live Firebase Auth / Firestore listeners or overwrite current settings in prototype mode.
   const isLiveFirebaseSyncActive = isFirebaseConnectedUser;
-  const isPrototypeUnlocked =
-    prototypeMode &&
-    !(
-      typeof window !== 'undefined' &&
-      isStudentOnlyMode(window.location.search, window.location.hash)
-    );
-
-  // When signed out on ?prototype=1, provide a lightweight preview user without touching current settings/data.
-  const prototypePreviewUser: UserProfile | null =
-    isPrototypeUnlocked && !firebaseProfile && !portalUsers[activePortal]
-      ? {
-          uid: sample.initialUsers[0]?.uid || 'demo_user_1',
-          email: sample.initialUsers[0]?.email || 'ananya.r@snpsu.edu.in',
-          fullName: sample.initialUsers[0]?.fullName || 'Ananya Krishnan',
-          studentStaffId: sample.initialUsers[0]?.studentStaffId || 'CS21B012',
-          role: 'admin',
-          gender: previewPalette === 'rose' ? 'female' : 'male',
-        }
-      : null;
-
-  const currentUser = firebaseProfile ?? portalUsers[activePortal] ?? prototypePreviewUser;
+  const currentUser = firebaseProfile ?? portalUsers[activePortal];
 
   const themePalette: ThemePalette = useMemo(() => {
     if (previewPalette) return previewPalette;
@@ -720,14 +651,17 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const [menu, setMenu] = useState<MenuItem[]>(() => {
+    const legacySet = new Set<string>(LEGACY_SEED_MENU_IDS);
     try {
       const saved = localStorage.getItem(STORAGE_KEYS.MENU);
       if (saved) {
         const parsed = JSON.parse(saved) as MenuItem[];
         if (Array.isArray(parsed) && parsed.length > 0) {
-          const existingIds = new Set(parsed.map((m) => m.id));
-          const missingSeeds = SEED_SOUTH_INDIAN_MENU.filter((s) => !existingIds.has(s.id));
-          return [...parsed, ...missingSeeds];
+          const hasGdPalate = parsed.some((m) => m.id.startsWith('gd_'));
+          const cleaned = hasGdPalate ? parsed.filter((m) => !legacySet.has(m.id)) : parsed;
+          if (hasGdPalate && cleaned.length > 0) {
+            return cleaned;
+          }
         }
       }
     } catch {
@@ -1100,6 +1034,53 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const firestoreMenuIdsRef = useRef<Set<string>>(new Set());
   const menuSeededRef = useRef<boolean>(false);
+  const activeFirestoreUnsubsRef = useRef<Array<() => void>>([]);
+  const activeListenersUidRef = useRef<string | null>(null);
+  const authChangeSeqRef = useRef<number>(0);
+
+  const teardownFirestoreListeners = () => {
+    const unsubs = activeFirestoreUnsubsRef.current;
+    activeFirestoreUnsubsRef.current = [];
+    activeListenersUidRef.current = null;
+    for (const unsub of unsubs) {
+      try {
+        unsub();
+      } catch {
+        // ignore unsubscribe errors during auth transitions
+      }
+    }
+  };
+
+  const resetUserScopedSessionState = () => {
+    liveOrdersPageRef.current = [];
+    olderOrdersPageRef.current = [];
+    ordersCursorRef.current = null;
+    ordersIndexFallbackRef.current = false;
+    staffUsersRef.current = [];
+    liveUsersPageRef.current = [];
+    olderUsersPageRef.current = [];
+    customersCursorRef.current = null;
+    menuSeededRef.current = false;
+    setHasMoreOrders(false);
+    setHasMoreCustomers(false);
+    setOrders([]);
+    setWallet(null);
+    setWalletTxns([]);
+    setWalletLoading(false);
+    setWalletError(null);
+    setMerchantPayout(null);
+    setPresenceRecords([]);
+    setSyncError(null);
+    setReadyBannerOrder(null);
+    setPendingGatewaySession(null);
+    const danglingResolver = gatewayCheckoutResolverRef.current;
+    gatewayCheckoutResolverRef.current = null;
+    danglingResolver?.reject(
+      new Error('Payment session closed because your account changed.')
+    );
+    previousStatusMapRef.current = {};
+    notifiedReadyOrderIdsRef.current.clear();
+  };
 
   const buildFirestoreMenuDoc = (item: MenuItem): Record<string, unknown> => {
     const defaultSeed = SEED_SOUTH_INDIAN_MENU.find((m) => m.id === item.id);
@@ -1116,7 +1097,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const docPayload: Record<string, unknown> = {
       name: (item.name || defaultSeed?.name || 'Campus Dish').trim().slice(0, 120) || 'Campus Dish',
       price: Math.min(5000, Math.max(1, Math.round(Number(item.price) || 20))),
-      category: item.category || defaultSeed?.category || 'Dosa & Idli',
+      category: item.category || defaultSeed?.category || 'Breakfast',
       photo: sanitizeDishPhotoUrl(
         item.photo || '',
         defaultSeed?.photo || SEED_SOUTH_INDIAN_MENU[0].photo
@@ -1207,17 +1188,17 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
             : {}),
         };
         if (
-          raw.role !== normalized.role ||
-          !raw.uid ||
-          !raw.email ||
-          !raw.fullName
+          auth.currentUser?.uid === fbUser.uid &&
+          (raw.role !== normalized.role || !raw.uid || !raw.email || !raw.fullName)
         ) {
           void setDoc(userDocRef, normalized).catch(() => {});
         }
         return normalized;
       }
       const newProfile = fallbackProfile();
-      await setDoc(userDocRef, newProfile);
+      if (auth.currentUser?.uid === fbUser.uid) {
+        await setDoc(userDocRef, newProfile);
+      }
       return newProfile;
     } catch (err) {
       console.error('Could not load user profile from Firestore:', err);
@@ -1228,21 +1209,41 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   // Listen to real Firebase Auth state — the ONLY source of sessions.
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
+      const seq = ++authChangeSeqRef.current;
+      const previousUid = activeListenersUidRef.current || firebaseProfileRef.current?.uid || null;
+
       if (!fbUser) {
+        teardownFirestoreListeners();
         setIsFirebaseConnectedUser(false);
         setFirebaseProfile(null);
         setFirebaseEmailVerified(null);
-        setMerchantPayout(null);
+        resetUserScopedSessionState();
         setOrdersLoading(false);
         return;
       }
+
+      // Immediately detach listeners and clear user-scoped data if switching accounts
+      // so the previous user's listeners never re-run under the new auth token.
+      if (previousUid && previousUid !== fbUser.uid) {
+        teardownFirestoreListeners();
+        setIsFirebaseConnectedUser(false);
+        setFirebaseProfile(null);
+        resetUserScopedSessionState();
+      }
+
       setFirebaseEmailVerified(Boolean(fbUser.emailVerified));
       const profile = await loadOrCreateFirebaseProfile(fbUser);
+      if (seq !== authChangeSeqRef.current || auth.currentUser?.uid !== fbUser.uid) {
+        return;
+      }
       setFirebaseProfile(profile);
       setPortalUsers({ order: null, kitchen: null, admin: null, gateway: null });
       setIsFirebaseConnectedUser(true);
     });
-    return () => unsub();
+    return () => {
+      teardownFirestoreListeners();
+      unsub();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -1264,89 +1265,156 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   useEffect(() => {
-    if (!isLiveFirebaseSyncActive || !auth.currentUser) return;
-    const uid = auth.currentUser.uid;
-    const userEmail = (auth.currentUser.email || '').toLowerCase();
+    if (
+      !isLiveFirebaseSyncActive ||
+      !auth.currentUser ||
+      !firebaseProfile?.uid ||
+      auth.currentUser.uid !== firebaseProfile.uid
+    ) {
+      return;
+    }
+    teardownFirestoreListeners();
 
-    const menuUnsub = onSnapshot(
-      query(collection(db, 'menu'), limit(100)),
-      (snap) => {
-        const items: MenuItem[] = [];
-        const docIds = new Set<string>();
-        snap.forEach((docSnap) => {
-          docIds.add(docSnap.id);
-          items.push({ id: docSnap.id, ...(docSnap.data() as Omit<MenuItem, 'id'>) });
-        });
-        firestoreMenuIdsRef.current = docIds;
+    const uid = firebaseProfile.uid;
+    let cancelled = false;
+    const isStale = () => cancelled || !auth.currentUser || auth.currentUser.uid !== uid;
+    activeListenersUidRef.current = uid;
 
-        // Only admins can create menu documents under firestore.rules.
-        // Batch missing seed items into a single atomic WriteBatch instead of 24 writes.
-        const isAdminForSeed = firebaseProfile?.role === 'admin';
-        const missingSeeds = SEED_SOUTH_INDIAN_MENU.filter((s) => !docIds.has(s.id));
-        if (missingSeeds.length > 0 && !menuSeededRef.current && auth.currentUser && isAdminForSeed) {
-          menuSeededRef.current = true;
-          void (async () => {
-            for (const chunk of chunkArray(missingSeeds)) {
-              const batch = writeBatch(db);
-              for (const seedItem of chunk) {
-                batch.set(doc(db, 'menu', seedItem.id), buildFirestoreMenuDoc(seedItem));
+    const registerUnsub = (fn: () => void) => {
+      activeFirestoreUnsubsRef.current.push(fn);
+      return fn;
+    };
+
+    const legacyIdSet = new Set<string>(LEGACY_SEED_MENU_IDS);
+    const categoryOrder = new Map<string, number>(
+      MENU_CATEGORIES.map((cat, index) => [cat, index])
+    );
+    const seedOrder = new Map<string, number>(
+      SEED_SOUTH_INDIAN_MENU.map((seed, index) => [seed.id, index])
+    );
+    const sortMenuItems = (list: MenuItem[]): MenuItem[] =>
+      [...list].sort((a, b) => {
+        const catDiff = (categoryOrder.get(a.category) ?? 99) - (categoryOrder.get(b.category) ?? 99);
+        if (catDiff !== 0) return catDiff;
+        const seedDiff = (seedOrder.get(a.id) ?? 9999) - (seedOrder.get(b.id) ?? 9999);
+        if (seedDiff !== 0) return seedDiff;
+        return a.name.localeCompare(b.name);
+      });
+
+    registerUnsub(
+      onSnapshot(
+        query(collection(db, 'menu'), limit(250)),
+        (snap) => {
+          if (isStale()) return;
+          const items: MenuItem[] = [];
+          const docIds = new Set<string>();
+          snap.forEach((docSnap) => {
+            docIds.add(docSnap.id);
+            items.push({ id: docSnap.id, ...(docSnap.data() as Omit<MenuItem, 'id'>) });
+          });
+          firestoreMenuIdsRef.current = docIds;
+
+          // Only admins can create/delete menu documents under firestore.rules.
+          // Auto-sync the official GD Palate menu once when an Admin signs in and gd_* docs are absent.
+          const isAdminForSeed = firebaseProfile?.role === 'admin';
+          const hasGdDocs = items.some((i) => i.id.startsWith('gd_'));
+          const missingSeeds = SEED_SOUTH_INDIAN_MENU.filter((s) => !docIds.has(s.id));
+          const obsoleteLegacyIds = items
+            .map((i) => i.id)
+            .filter((id) => legacyIdSet.has(id));
+          if (
+            !hasGdDocs &&
+            missingSeeds.length > 0 &&
+            !menuSeededRef.current &&
+            !isStale() &&
+            isAdminForSeed
+          ) {
+            menuSeededRef.current = true;
+            void (async () => {
+              for (const chunk of chunkArray(missingSeeds, 40)) {
+                if (isStale()) return;
+                const batch = writeBatch(db);
+                for (const seedItem of chunk) {
+                  batch.set(doc(db, 'menu', seedItem.id), buildFirestoreMenuDoc(seedItem));
+                }
+                await batch.commit().catch((err) => {
+                  if (!isStale()) logFirestoreFailure(err, OperationType.WRITE, 'menu');
+                });
               }
-              await batch.commit().catch((err) => {
-                logFirestoreFailure(err, OperationType.WRITE, 'menu');
-              });
-            }
-          })();
-        }
+              if (obsoleteLegacyIds.length > 0) {
+                for (const idChunk of chunkArray(obsoleteLegacyIds, 40)) {
+                  if (isStale()) return;
+                  const delBatch = writeBatch(db);
+                  for (const oldId of idChunk) {
+                    delBatch.delete(doc(db, 'menu', oldId));
+                  }
+                  await delBatch.commit().catch((err) => {
+                    if (!isStale()) logFirestoreFailure(err, OperationType.DELETE, 'menu');
+                  });
+                }
+              }
+            })();
+          }
 
-        const mergedMenu =
-          items.length > 0
-            ? [...items, ...SEED_SOUTH_INDIAN_MENU.filter((s) => !docIds.has(s.id))]
-            : SEED_SOUTH_INDIAN_MENU;
-        setMenu(mergedMenu);
-        setSyncError(null);
-      },
-      (error) => {
-        logFirestoreFailure(error, OperationType.LIST, 'menu');
-        setSyncError(describeSyncError(error));
-      }
+          const mergedMenu =
+            items.length > 0
+              ? sortMenuItems(hasGdDocs ? items.filter((i) => !legacyIdSet.has(i.id)) : items)
+              : SEED_SOUTH_INDIAN_MENU;
+          setMenu(mergedMenu);
+          setSyncError(null);
+        },
+        (error) => {
+          if (isStale()) return;
+          logFirestoreFailure(error, OperationType.LIST, 'menu');
+          setSyncError(describeSyncError(error));
+        }
+      )
     );
 
-    const settingsUnsub = onSnapshot(
-      doc(db, 'settings', 'global'),
-      (docSnap) => {
-        if (docSnap.exists()) {
-          setSettings(docSnap.data() as CanteenSettings);
+    registerUnsub(
+      onSnapshot(
+        doc(db, 'settings', 'global'),
+        (docSnap) => {
+          if (isStale()) return;
+          if (docSnap.exists()) {
+            setSettings(docSnap.data() as CanteenSettings);
+          }
+          setSyncError(null);
+        },
+        (error) => {
+          if (isStale()) return;
+          logFirestoreFailure(error, OperationType.GET, 'settings/global');
+          setSyncError(describeSyncError(error));
         }
-        setSyncError(null);
-      },
-      (error) => {
-        logFirestoreFailure(error, OperationType.GET, 'settings/global');
-        setSyncError(describeSyncError(error));
-      }
+      )
     );
 
     const todayStr = getTodayDateStr();
-    const slotsUnsub = onSnapshot(
-      query(collection(db, 'slots'), where('dateStr', '==', todayStr), limit(100)),
-      (snap) => {
-        // Replace (not merge): slot counts must come ONLY from today's shared
-        // Firestore docs — stale localStorage ghosts would fake capacity.
-        const nextMap: Record<string, number> = {};
-        snap.forEach((d) => {
-          const data = d.data();
-          nextMap[d.id] = Number(data.bookedCount || 0);
-        });
-        setSlotBookings(nextMap);
-        setSyncError(null);
-      },
-      (error) => {
-        logFirestoreFailure(error, OperationType.LIST, 'slots');
-        setSyncError(describeSyncError(error));
-      }
+    registerUnsub(
+      onSnapshot(
+        query(collection(db, 'slots'), where('dateStr', '==', todayStr), limit(100)),
+        (snap) => {
+          if (isStale()) return;
+          // Replace (not merge): slot counts must come ONLY from today's shared
+          // Firestore docs — stale localStorage ghosts would fake capacity.
+          const nextMap: Record<string, number> = {};
+          snap.forEach((d) => {
+            const data = d.data();
+            nextMap[d.id] = Number(data.bookedCount || 0);
+          });
+          setSlotBookings(nextMap);
+          setSyncError(null);
+        },
+        (error) => {
+          if (isStale()) return;
+          logFirestoreFailure(error, OperationType.LIST, 'slots');
+          setSyncError(describeSyncError(error));
+        }
+      )
     );
 
-    const isFirebaseAdmin = firebaseProfile?.role === 'admin';
-    const isFirebaseStaff = isFirebaseAdmin || firebaseProfile?.role === 'kitchen';
+    const isFirebaseAdmin = firebaseProfile.role === 'admin';
+    const isFirebaseStaff = isFirebaseAdmin || firebaseProfile.role === 'kitchen';
     const orderPageSize = isFirebaseStaff ? STAFF_ORDER_PAGE_SIZE : ORDER_PAGE_SIZE;
 
     liveOrdersPageRef.current = [];
@@ -1357,7 +1425,12 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setOrdersLoading(true);
 
     let activeOrdersUnsub: (() => void) | null = null;
+    registerUnsub(() => {
+      activeOrdersUnsub?.();
+      activeOrdersUnsub = null;
+    });
     const subscribeOrders = (useFallbackWithoutOrderBy: boolean) => {
+      if (isStale()) return;
       activeOrdersUnsub?.();
       const ordersQuery = isFirebaseStaff
         ? query(collection(db, 'orders'), orderBy('createdAtMs', 'desc'), limit(orderPageSize))
@@ -1373,6 +1446,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       activeOrdersUnsub = onSnapshot(
         ordersQuery,
         (snap) => {
+          if (isStale()) return;
           setOrdersLoading(false);
           const list: CanteenOrder[] = [];
           snap.forEach((d) => {
@@ -1392,6 +1466,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
           setSyncError(null);
         },
         (error) => {
+          if (isStale()) return;
           const code = (error as { code?: string })?.code || '';
           if (!useFallbackWithoutOrderBy && !isFirebaseStaff && code === 'failed-precondition') {
             ordersIndexFallbackRef.current = true;
@@ -1408,36 +1483,36 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     // Live profile listener: picks up role promotions/demotions made by the
     // admin WITHOUT requiring the user to reload or sign in again.
-    const profileUnsub = onSnapshot(
-      doc(db, 'users', uid),
-      (docSnap) => {
-        if (docSnap.exists()) {
-          const data = docSnap.data() as Partial<UserProfile>;
-          setFirebaseProfile((prev) => {
-            if (!prev) return prev;
-            return {
-              ...prev,
-              ...data,
-              uid: docSnap.id,
-              email: (data.email || prev.email || 'guest@example.com').toLowerCase().trim(),
-              fullName: (data.fullName || prev.fullName || 'Campus Student').trim() || 'Campus Student',
-              studentStaffId:
-                (data.studentStaffId || prev.studentStaffId || 'VISITOR').trim() || 'VISITOR',
-              role: prev.role === 'admin' ? 'admin' : data.role || prev.role,
-            };
-          });
+    registerUnsub(
+      onSnapshot(
+        doc(db, 'users', uid),
+        (docSnap) => {
+          if (isStale()) return;
+          if (docSnap.exists()) {
+            const data = docSnap.data() as Partial<UserProfile>;
+            setFirebaseProfile((prev) => {
+              if (!prev || prev.uid !== docSnap.id) return prev;
+              return {
+                ...prev,
+                ...data,
+                uid: docSnap.id,
+                email: (data.email || prev.email || 'guest@example.com').toLowerCase().trim(),
+                fullName: (data.fullName || prev.fullName || 'Campus Student').trim() || 'Campus Student',
+                studentStaffId:
+                  (data.studentStaffId || prev.studentStaffId || 'VISITOR').trim() || 'VISITOR',
+                role: prev.role === 'admin' ? 'admin' : data.role || prev.role,
+              };
+            });
+          }
+        },
+        (error) => {
+          if (isStale()) return;
+          logFirestoreFailure(error, OperationType.GET, `users/${uid}`);
         }
-      },
-      (error) => {
-        logFirestoreFailure(error, OperationType.GET, `users/${uid}`);
-      }
+      )
     );
 
     // Admins load the staff roster, paginated directory page 1, and Admin-only bank payout registration.
-    let staffUsersUnsub: (() => void) | null = null;
-    let directoryUsersUnsub: (() => void) | null = null;
-    let payoutUnsub: (() => void) | null = null;
-
     if (isFirebaseAdmin) {
       staffUsersRef.current = [];
       liveUsersPageRef.current = [];
@@ -1445,114 +1520,126 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       customersCursorRef.current = null;
       setHasMoreCustomers(false);
 
-      staffUsersUnsub = onSnapshot(
-        query(collection(db, 'users'), where('role', 'in', ['kitchen', 'admin']), limit(50)),
-        (snap) => {
-          const list: UserProfile[] = [];
-          snap.forEach((d) => {
-            list.push({ ...(d.data() as Omit<UserProfile, 'uid'>), uid: d.id });
-          });
-          staffUsersRef.current = list;
-          setRegisteredUsers(
-            mergePaginatedUsers(list, liveUsersPageRef.current, olderUsersPageRef.current)
-          );
-        },
-        (error) => {
-          logFirestoreFailure(error, OperationType.LIST, 'users(staff)');
-        }
+      registerUnsub(
+        onSnapshot(
+          query(collection(db, 'users'), where('role', 'in', ['kitchen', 'admin']), limit(50)),
+          (snap) => {
+            if (isStale()) return;
+            const list: UserProfile[] = [];
+            snap.forEach((d) => {
+              list.push({ ...(d.data() as Omit<UserProfile, 'uid'>), uid: d.id });
+            });
+            staffUsersRef.current = list;
+            setRegisteredUsers(
+              mergePaginatedUsers(list, liveUsersPageRef.current, olderUsersPageRef.current)
+            );
+          },
+          (error) => {
+            if (isStale()) return;
+            logFirestoreFailure(error, OperationType.LIST, 'users(staff)');
+          }
+        )
       );
 
-      directoryUsersUnsub = onSnapshot(
-        query(collection(db, 'users'), orderBy('email', 'asc'), limit(CUSTOMERS_PAGE_SIZE)),
-        (snap) => {
-          const list: UserProfile[] = [];
-          snap.forEach((d) => {
-            list.push({ ...(d.data() as Omit<UserProfile, 'uid'>), uid: d.id });
-          });
-          liveUsersPageRef.current = list;
-          if (olderUsersPageRef.current.length === 0) {
-            customersCursorRef.current =
-              snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
-            setHasMoreCustomers(snap.docs.length >= CUSTOMERS_PAGE_SIZE);
+      registerUnsub(
+        onSnapshot(
+          query(collection(db, 'users'), orderBy('email', 'asc'), limit(CUSTOMERS_PAGE_SIZE)),
+          (snap) => {
+            if (isStale()) return;
+            const list: UserProfile[] = [];
+            snap.forEach((d) => {
+              list.push({ ...(d.data() as Omit<UserProfile, 'uid'>), uid: d.id });
+            });
+            liveUsersPageRef.current = list;
+            if (olderUsersPageRef.current.length === 0) {
+              customersCursorRef.current =
+                snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
+              setHasMoreCustomers(snap.docs.length >= CUSTOMERS_PAGE_SIZE);
+            }
+            setRegisteredUsers(
+              mergePaginatedUsers(staffUsersRef.current, list, olderUsersPageRef.current)
+            );
+          },
+          (error) => {
+            if (isStale()) return;
+            logFirestoreFailure(error, OperationType.LIST, 'users');
           }
-          setRegisteredUsers(
-            mergePaginatedUsers(staffUsersRef.current, list, olderUsersPageRef.current)
-          );
-        },
-        (error) => {
-          logFirestoreFailure(error, OperationType.LIST, 'users');
-        }
+        )
       );
 
-      payoutUnsub = onSnapshot(
-        doc(db, 'merchant_payout', 'primary'),
-        (snap) => {
-          if (snap.exists()) {
-            setMerchantPayout(snap.data() as MerchantPayoutAccount);
-          } else {
-            setMerchantPayout(null);
+      registerUnsub(
+        onSnapshot(
+          doc(db, 'merchant_payout', 'primary'),
+          (snap) => {
+            if (isStale()) return;
+            if (snap.exists()) {
+              setMerchantPayout(snap.data() as MerchantPayoutAccount);
+            } else {
+              setMerchantPayout(null);
+            }
+          },
+          (error) => {
+            if (isStale()) return;
+            logFirestoreFailure(error, OperationType.GET, 'merchant_payout/primary');
           }
-        },
-        (error) => {
-          logFirestoreFailure(error, OperationType.GET, 'merchant_payout/primary');
-        }
+        )
       );
     }
 
     // Saptien Wallet listeners (owner balance + bounded history)
     setWalletLoading(true);
     setWalletError(null);
-    const walletUnsub = onSnapshot(
-      doc(db, 'wallets', uid),
-      (snap) => {
-        if (snap.exists()) {
-          const data = snap.data() as WalletAccount;
-          setWallet({
-            uid: snap.id,
-            balance: Math.max(0, Math.round(Number(data.balance || 0))),
-            currency: 'INR',
-            updatedAtMs: Number(data.updatedAtMs || Date.now()),
-            ...(data.lastTxnId ? { lastTxnId: String(data.lastTxnId) } : {}),
-          });
-        } else {
-          setWallet({ uid, balance: 0, currency: 'INR', updatedAtMs: Date.now() });
+    registerUnsub(
+      onSnapshot(
+        doc(db, 'wallets', uid),
+        (snap) => {
+          if (isStale()) return;
+          if (snap.exists()) {
+            const data = snap.data() as WalletAccount;
+            setWallet({
+              uid: snap.id,
+              balance: Math.max(0, Math.round(Number(data.balance || 0))),
+              currency: 'INR',
+              updatedAtMs: Number(data.updatedAtMs || Date.now()),
+              ...(data.lastTxnId ? { lastTxnId: String(data.lastTxnId) } : {}),
+            });
+          } else {
+            setWallet({ uid, balance: 0, currency: 'INR', updatedAtMs: Date.now() });
+          }
+          setWalletLoading(false);
+          setWalletError(null);
+        },
+        (error) => {
+          if (isStale()) return;
+          logFirestoreFailure(error, OperationType.GET, `wallets/${uid}`);
+          setWalletLoading(false);
+          setWalletError('Could not load your Saptien Wallet balance right now.');
         }
-        setWalletLoading(false);
-        setWalletError(null);
-      },
-      (error) => {
-        logFirestoreFailure(error, OperationType.GET, `wallets/${uid}`);
-        setWalletLoading(false);
-        setWalletError('Could not load your Saptien Wallet balance right now.');
-      }
+      )
     );
 
-    const walletTxnsUnsub = onSnapshot(
-      query(collection(db, 'wallet_txns'), where('uid', '==', uid), limit(50)),
-      (snap) => {
-        const list: WalletTxn[] = [];
-        snap.forEach((d) => {
-          list.push({ ...(d.data() as WalletTxn), id: d.id });
-        });
-        list.sort((a, b) => Number(b.createdAtMs || 0) - Number(a.createdAtMs || 0));
-        setWalletTxns(list);
-      },
-      (error) => {
-        logFirestoreFailure(error, OperationType.LIST, 'wallet_txns');
-      }
+    registerUnsub(
+      onSnapshot(
+        query(collection(db, 'wallet_txns'), where('uid', '==', uid), limit(50)),
+        (snap) => {
+          if (isStale()) return;
+          const list: WalletTxn[] = [];
+          snap.forEach((d) => {
+            list.push({ ...(d.data() as WalletTxn), id: d.id });
+          });
+          list.sort((a, b) => Number(b.createdAtMs || 0) - Number(a.createdAtMs || 0));
+          setWalletTxns(list);
+        },
+        (error) => {
+          if (isStale()) return;
+          logFirestoreFailure(error, OperationType.LIST, 'wallet_txns');
+        }
+      )
     );
 
     return () => {
-      menuUnsub();
-      settingsUnsub();
-      slotsUnsub();
-      activeOrdersUnsub?.();
-      profileUnsub();
-      staffUsersUnsub?.();
-      directoryUsersUnsub?.();
-      payoutUnsub?.();
-      walletUnsub();
-      walletTxnsUnsub();
+      cancelled = true;
+      teardownFirestoreListeners();
     };
   }, [isLiveFirebaseSyncActive, firebaseProfile?.uid, firebaseProfile?.role]);
 
@@ -1563,12 +1650,19 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   // rows so staff sessions are never exposed to non-staff clients.
   // ---------------------------------------------------------------------
   useEffect(() => {
-    if (!isLiveFirebaseSyncActive || !firebaseProfile?.uid || !auth.currentUser) {
+    if (
+      !isLiveFirebaseSyncActive ||
+      !firebaseProfile?.uid ||
+      !auth.currentUser ||
+      auth.currentUser.uid !== firebaseProfile.uid
+    ) {
       setPresenceRecords([]);
       return;
     }
     const uid = firebaseProfile.uid;
     const role = firebaseProfile.role;
+    let cancelled = false;
+    const isStale = () => cancelled || !auth.currentUser || auth.currentUser.uid !== uid;
 
     // Stable per-tab identity (survives reloads, two tabs = two viewers).
     let tabId = '';
@@ -1589,6 +1683,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const portal = activePortalRef.current;
 
     const beat = () => {
+      if (isStale()) return;
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
         return; // a backgrounded tab is not ordering right now
       }
@@ -1597,7 +1692,9 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         { userId: uid, portal, role, lastSeenMs: Date.now() },
         { merge: true }
       ).catch((err) => {
-        console.warn('Presence heartbeat failed (counter disabled for this tab):', err);
+        if (!isStale()) {
+          console.warn('Presence heartbeat failed (counter disabled for this tab):', err);
+        }
       });
     };
 
@@ -1615,6 +1712,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     let activePresenceUnsub: (() => void) | null = null;
 
     const subscribePresence = (useFallbackWithoutRange: boolean) => {
+      if (isStale()) return;
       activePresenceUnsub?.();
       const presenceQuery = isStaffViewer
         ? query(collection(db, 'presence'), where('lastSeenMs', '>=', staleWindowStart), limit(100))
@@ -1630,6 +1728,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       activePresenceUnsub = onSnapshot(
         presenceQuery,
         (snap) => {
+          if (isStale()) return;
           const list: PresenceRecord[] = [];
           snap.forEach((d) => {
             const data = d.data() as Omit<PresenceRecord, 'id'>;
@@ -1644,6 +1743,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
           setPresenceTick(Date.now());
         },
         (error) => {
+          if (isStale()) return;
           const code = (error as { code?: string })?.code || '';
           if (!useFallbackWithoutRange && !isStaffViewer && code === 'failed-precondition') {
             subscribePresence(true);
@@ -1657,11 +1757,14 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     subscribePresence(false);
 
     return () => {
+      cancelled = true;
       window.clearInterval(heartbeat);
       document.removeEventListener('visibilitychange', handleVisibility);
       activePresenceUnsub?.();
-      // Announce the tab closed so the counter drops immediately.
-      void deleteDoc(presenceRef).catch(() => {});
+      // Announce the tab closed only if the same user is still authenticated.
+      if (auth.currentUser?.uid === uid) {
+        void deleteDoc(presenceRef).catch(() => {});
+      }
     };
   }, [isLiveFirebaseSyncActive, firebaseProfile?.uid, firebaseProfile?.role, activePortal]);
 
@@ -1900,8 +2003,11 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   // portal (e.g. a customer opening /kitchen). End the session so stale
   // credentials stop blocking the sign-in form, and explain what to do next.
   const denyPortalAccess = (profile: UserProfile): void => {
-    void auth.signOut().catch(() => {});
+    teardownFirestoreListeners();
+    setIsFirebaseConnectedUser(false);
     setFirebaseProfile(null);
+    resetUserScopedSessionState();
+    void auth.signOut().catch(() => {});
     setAuthError(
       activePortalRef.current === 'kitchen'
         ? `Access denied: ${profile.email} (${profile.role.toUpperCase()}) is not Kitchen Staff. Only Kitchen Staff or Admin accounts can open the Saptien Kitchen website.`
@@ -1939,6 +2045,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const cred = await signInWithEmailAndPassword(auth, lowerInput, password);
       const profile = await loadOrCreateFirebaseProfile(cred.user);
       if (!canUserAccessPortal(activePortalRef.current, profile.role)) {
+        teardownFirestoreListeners();
         await signOut(auth);
         denyPortalAccess(profile);
         return;
@@ -1961,12 +2068,14 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const cred = await signInWithPopup(auth, googleProvider);
       const email = (cred.user.email || '').toLowerCase();
       if (!isValidEmail(email)) {
+        teardownFirestoreListeners();
         await signOut(auth);
         setAuthError('Could not read a valid email address from your Google account.');
         return;
       }
       const profile = await loadOrCreateFirebaseProfile(cred.user);
       if (!canUserAccessPortal(activePortalRef.current, profile.role)) {
+        teardownFirestoreListeners();
         await signOut(auth);
         denyPortalAccess(profile);
         return;
@@ -2008,41 +2117,22 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const logout = async () => {
+    // Detach all Firestore listeners BEFORE revoking the auth token so active
+    // listeners never emit permission-denied errors on sign-out.
+    teardownFirestoreListeners();
+    setFirebaseProfile(null);
+    setPreviewPalette(null);
+    setIsFirebaseConnectedUser(false);
+    setPortalUsers({ order: null, kitchen: null, admin: null, gateway: null });
+    resetUserScopedSessionState();
+    setRegisteredUsers(sample.initialUsers);
+    setSlotBookings({});
+    setCart({});
     try {
       await signOut(auth);
     } catch {
       // ignore
     }
-    setFirebaseProfile(null);
-    setPreviewPalette(null);
-    setIsFirebaseConnectedUser(false);
-    setSyncError(null);
-    if (prototypeMode) {
-      setPrototypeMode(false);
-      if (typeof window !== 'undefined') {
-        window.history.pushState({}, '', buildPortalRelativeUrl('order'));
-      }
-      setActivePortal('order');
-    }
-    // Clear every demo session and the local data mirrors so a shared device
-    // never leaks the previous user's orders/slots to the next person.
-    setPortalUsers({ order: null, kitchen: null, admin: null, gateway: null });
-    liveOrdersPageRef.current = [];
-    olderOrdersPageRef.current = [];
-    ordersCursorRef.current = null;
-    staffUsersRef.current = [];
-    liveUsersPageRef.current = [];
-    olderUsersPageRef.current = [];
-    customersCursorRef.current = null;
-    setHasMoreOrders(false);
-    setHasMoreCustomers(false);
-    setOrders([]);
-    setRegisteredUsers(sample.initialUsers);
-    setSlotBookings({});
-    setCart({});
-    setReadyBannerOrder(null);
-    previousStatusMapRef.current = {};
-    notifiedReadyOrderIdsRef.current.clear();
     try {
       localStorage.removeItem(STORAGE_KEYS.ORDERS);
       localStorage.removeItem(STORAGE_KEYS.USERS_LIST);
@@ -2132,7 +2222,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const updateSettings = async (partial: Partial<CanteenSettings>) => {
-    if (currentUser?.role !== 'admin' && currentUser?.role !== 'kitchen' && !isPrototypeUnlocked) {
+    if (currentUser?.role !== 'admin' && currentUser?.role !== 'kitchen') {
       return;
     }
     const nextSettings: CanteenSettings = {
@@ -2160,7 +2250,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     settingsPatch: Partial<CanteenSettings>;
     payoutAccount?: MerchantPayoutAccount | null;
   }) => {
-    if (currentUser?.role !== 'admin' && !isPrototypeUnlocked) {
+    if (currentUser?.role !== 'admin') {
       throw new Error('Only the Canteen Admin can register or change the payment collection account.');
     }
     const nextSettings: CanteenSettings = {
@@ -2226,7 +2316,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const saveMenuItem = async (item: Omit<MenuItem, 'id'> & { id?: string }) => {
-    if (currentUser?.role !== 'admin' && !isPrototypeUnlocked) return;
+    if (currentUser?.role !== 'admin') return;
     const itemId = item.id || `item_${Date.now()}`;
     const existingItem = menu.find((m) => m.id === itemId);
     const resolvedInventory =
@@ -2264,7 +2354,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const updateMenuItemPhoto = async (itemId: string, photoUrl: string) => {
     // Firestore rules only allow admins to change menu photos — align the
     // client so other roles never produce a local-only divergence.
-    if (currentUser?.role !== 'admin' && !isPrototypeUnlocked) return;
+    if (currentUser?.role !== 'admin') return;
     const trimmed = photoUrl.trim();
     if (trimmed && !isValidDishPhotoUrl(trimmed)) {
       throw new Error('Invalid dish photo URL. Use an https:// image URL or supported image upload.');
@@ -2286,12 +2376,58 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const deleteMenuItem = async (id: string) => {
-    if (currentUser?.role !== 'admin' && !isPrototypeUnlocked) return;
+    if (currentUser?.role !== 'admin') return;
     if (isLiveFirebaseSyncActive && auth.currentUser) {
       await deleteDoc(doc(db, 'menu', id));
       firestoreMenuIdsRef.current.delete(id);
     }
     setMenu((prev) => prev.filter((m) => m.id !== id));
+  };
+
+  const syncOfficialMenu = async (): Promise<{
+    addedOrUpdated: number;
+    removedLegacy: number;
+  }> => {
+    if (currentUser?.role !== 'admin') {
+      throw new Error('Only Administrators can sync the official menu.');
+    }
+    const legacyIdSet = new Set<string>(LEGACY_SEED_MENU_IDS);
+    const seedIdSet = new Set(SEED_SOUTH_INDIAN_MENU.map((m) => m.id));
+    const legacyToRemove = menu
+      .map((m) => m.id)
+      .filter((id) => legacyIdSet.has(id) && !seedIdSet.has(id));
+
+    if (isLiveFirebaseSyncActive && auth.currentUser) {
+      for (const chunk of chunkArray(SEED_SOUTH_INDIAN_MENU, 40)) {
+        const batch = writeBatch(db);
+        for (const seedItem of chunk) {
+          batch.set(doc(db, 'menu', seedItem.id), buildFirestoreMenuDoc(seedItem));
+        }
+        await batch.commit();
+      }
+      if (legacyToRemove.length > 0) {
+        for (const idChunk of chunkArray(legacyToRemove, 40)) {
+          const delBatch = writeBatch(db);
+          for (const oldId of idChunk) {
+            delBatch.delete(doc(db, 'menu', oldId));
+          }
+          await delBatch.commit();
+        }
+      }
+      SEED_SOUTH_INDIAN_MENU.forEach((m) => firestoreMenuIdsRef.current.add(m.id));
+      legacyToRemove.forEach((id) => firestoreMenuIdsRef.current.delete(id));
+    }
+
+    setMenu((prev) => {
+      const customItems = prev.filter(
+        (m) => !legacyIdSet.has(m.id) && !seedIdSet.has(m.id)
+      );
+      return [...SEED_SOUTH_INDIAN_MENU, ...customItems];
+    });
+    return {
+      addedOrUpdated: SEED_SOUTH_INDIAN_MENU.length,
+      removedLegacy: legacyToRemove.length,
+    };
   };
 
   const persistMenuItemStockChange = async (
@@ -2301,7 +2437,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       | { type: 'adjust_quantity'; delta: number }
       | { type: 'set_availability'; available: boolean }
   ) => {
-    if (currentUser?.role !== 'admin' && currentUser?.role !== 'kitchen' && !isPrototypeUnlocked) {
+    if (currentUser?.role !== 'admin' && currentUser?.role !== 'kitchen') {
       return;
     }
     const targetItem =
@@ -2448,6 +2584,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     try {
       res = await authorizedFetch('/api/wallet/pay', {
         method: 'POST',
+        timeoutMs: 12_000,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           orderId: params.orderId,
@@ -2457,7 +2594,12 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
           ...(params.quoteToken ? { quoteToken: params.quoteToken } : {}),
         }),
       });
-    } catch {
+    } catch (err) {
+      if (isFetchAbortError(err)) {
+        throw new Error(
+          'Wallet payment timed out — please check your internet connection and try again.'
+        );
+      }
       throw new Error(
         'Payment server is unreachable. Could not verify Saptien Wallet balance — please try again.'
       );
@@ -2504,11 +2646,11 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     merchantUpiId?: string;
     isTestMode?: boolean;
   }> => {
-    const allowOfflineProtoFallback = !isLiveFirebaseSyncActive && isPrototypeUnlocked;
     let sessionObj: SaptienPaySessionPublic | null = null;
     try {
       const createRes = await authorizedFetch('/api/gateway/sessions', {
         method: 'POST',
+        timeoutMs: 12_000,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           orderId: params.orderId,
@@ -2525,7 +2667,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const created = await createRes.json().catch(() => ({}));
       if (createRes.ok && created.session) {
         sessionObj = created.session as SaptienPaySessionPublic;
-      } else if (!allowOfflineProtoFallback) {
+      } else {
         throw new Error(
           typeof created.error === 'string' && created.error
             ? created.error
@@ -2533,34 +2675,16 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         );
       }
     } catch (err) {
-      if (!allowOfflineProtoFallback) {
-        throw err;
+      if (isFetchAbortError(err)) {
+        throw new Error(
+          'Payment gateway took too long to open — please check your internet connection and tap Pay again.'
+        );
       }
+      throw err;
     }
 
     if (!sessionObj) {
-      if (!allowOfflineProtoFallback) {
-        throw new Error('Could not initialize SaptienPay Gateway session.');
-      }
-      const now = Date.now();
-      const nowIso = new Date(now).toISOString();
-      sessionObj = {
-        sessionId: `sp_sandbox_local_${now.toString(36)}`,
-        gatewayOrderId: `gw_sandbox_${now.toString(36)}`,
-        orderId: params.orderId,
-        amount: Math.max(1, Math.round(params.amount)),
-        currency: 'INR',
-        merchantName: settings.merchantName || 'Saptien - Sapthagiri NPS University',
-        merchantUpiId: settings.merchantUpiId || 'saptien.canteen@okaxis',
-        customerName: params.customerName || 'Ananya Krishnan',
-        customerEmail: params.customerEmail || 'ananya.r@snpsu.edu.in',
-        isTestMode: settings.testMode !== false,
-        status: 'PENDING',
-        signature: `proto_sig_${now.toString(36)}`,
-        createdAtIso: nowIso,
-        updatedAtIso: nowIso,
-        expiresAtMs: now + 15 * 60 * 1000,
-      };
+      throw new Error('Could not initialize SaptienPay Gateway session.');
     }
 
     const resolvedSession = sessionObj;
@@ -2578,33 +2702,36 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     }
 
+    const previousResolver = gatewayCheckoutResolverRef.current;
+    gatewayCheckoutResolverRef.current = null;
+    previousResolver?.reject(new Error('Previous payment session replaced.'));
+
     const paidSession = await new Promise<SaptienPaySessionPublic>((resolve, reject) => {
       gatewayCheckoutResolverRef.current = { resolve, reject };
       setPendingGatewaySession(resolvedSession);
     });
 
-    if (allowOfflineProtoFallback && paidSession.sessionId.startsWith('sp_sandbox_local_')) {
-      return {
-        paymentId: paidSession.paymentId || `sp_pay_proto_${Date.now().toString(36)}`,
-        sessionId: paidSession.sessionId,
-        gatewayMode: 'saptienpay',
-        upiUtr: paidSession.upiUtr,
-        paymentChannelLabel: paidSession.instrumentLabel || 'SaptienPay Preview',
-        merchantUpiId: paidSession.merchantUpiId || settings.merchantUpiId || 'saptien.canteen@okaxis',
-        isTestMode: paidSession.isTestMode ?? settings.testMode !== false,
-      };
-    }
-
     // Never trust client callback alone: verify HMAC signature + PAID status + exact amount with gateway server
-    const verifyRes = await authorizedFetch('/api/gateway/verify', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        sessionId: paidSession.sessionId,
-        orderId: params.orderId,
-        expectedAmount: params.amount,
-      }),
-    });
+    let verifyRes: Response;
+    try {
+      verifyRes = await authorizedFetch('/api/gateway/verify', {
+        method: 'POST',
+        timeoutMs: 12_000,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sessionId: paidSession.sessionId,
+          orderId: params.orderId,
+          expectedAmount: params.amount,
+        }),
+      });
+    } catch (err) {
+      if (isFetchAbortError(err)) {
+        throw new Error(
+          'Payment confirmation timed out — please check your connection and tap "Retry Sending Order" if already paid.'
+        );
+      }
+      throw err;
+    }
     const verified = await verifyRes.json().catch(() => ({}));
     if (!verifyRes.ok || !verified.verified || !verified.paymentId) {
       throw new Error(
@@ -2703,13 +2830,19 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       try {
         quoteRes = await authorizedFetch('/api/orders/quote', {
           method: 'POST',
+          timeoutMs: 12_000,
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             items: cartLineInputs,
             slotId: resolvedSlotId,
           }),
         });
-      } catch {
+      } catch (err) {
+        if (isFetchAbortError(err)) {
+          throw new Error(
+            'Pricing server timed out — please check your internet connection and tap Pay again.'
+          );
+        }
         throw new Error(
           'Could not reach the pricing server to verify your order total. Please check your connection and try again.'
         );
@@ -2866,6 +2999,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       try {
         verifyOrderRes = await authorizedFetch('/api/orders/verify-payment', {
           method: 'POST',
+          timeoutMs: 12_000,
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             paymentMode: settledPaymentMode,
@@ -2935,7 +3069,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     }
 
-    // In Demo / Prototype Sandbox Mode with SaptienPay or Saptien Wallet, keep order & wallet local
+    // In Demo Sandbox Mode with SaptienPay or Saptien Wallet, keep order & wallet local
     if (isDemoSession) {
       const demoToken =
         Math.max(100, ...orders.map((o) => Math.floor(Number(o.tokenNumber || 100)))) + 1;
@@ -3073,7 +3207,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     // 3. Atomic transaction with idempotency check + automatic retry for transient errors.
     const attemptCommit = async (slotCandidate: SlotInfo): Promise<boolean> => {
-      const result = await runTransaction(db, async (tx) => {
+      const txPromise = runTransaction(db, async (tx) => {
         const orderRef = doc(db, 'orders', orderId);
         const existingOrderSnap = await tx.get(orderRef);
         if (existingOrderSnap.exists()) {
@@ -3282,6 +3416,22 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         };
       });
 
+      let txTimer: ReturnType<typeof setTimeout> | null = null;
+      const result = await Promise.race([
+        txPromise,
+        new Promise<never>((_, reject) => {
+          txTimer = setTimeout(() => {
+            const timeoutErr = new Error('Saving order timed out — please retry.') as Error & {
+              code?: string;
+            };
+            timeoutErr.code = 'deadline-exceeded';
+            reject(timeoutErr);
+          }, 15_000);
+        }),
+      ]).finally(() => {
+        if (txTimer !== null) clearTimeout(txTimer);
+      });
+
       assignedToken = result.tokenNumber;
       committedSlotId = result.slotId;
       committedSlotTime = result.slotTime;
@@ -3291,7 +3441,8 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     try {
       let committed = false;
       let lastTxErr: unknown = null;
-      const maxRounds = paymentWasCaptured ? 3 : 1;
+      let refreshedTokenOnce = false;
+      const maxRounds = paymentWasCaptured ? 3 : 2;
 
       for (let round = 0; round < maxRounds && !committed; round++) {
         for (const slotCandidate of candidateSlots) {
@@ -3307,6 +3458,15 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
               continue;
             }
             const code = (innerErr as { code?: string })?.code || '';
+            if (code === 'permission-denied' && !refreshedTokenOnce && auth.currentUser) {
+              refreshedTokenOnce = true;
+              try {
+                await auth.currentUser.getIdToken(true);
+                break; // retry once with refreshed Firebase Auth ID token
+              } catch {
+                // fall through and throw original permission error
+              }
+            }
             const isTransient =
               code === 'aborted' ||
               code === 'unavailable' ||
@@ -3382,6 +3542,11 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
       const code = (err as { code?: string })?.code || '';
       if (code === 'permission-denied') {
+        if (settledPaymentMode === 'wallet') {
+          throw new Error(
+            'Could not complete the wallet order (permission denied by database rules — check that the item is in stock, your wallet balance matches, and sign in again). No order was placed.'
+          );
+        }
         throw new Error(
           'The canteen server rejected this order (permission denied). Re-open the app or sign in again, then retry.'
         );
@@ -3537,7 +3702,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     amount: number,
     note = 'Counter cash top-up'
   ): Promise<{ ok: boolean; balance: number; txnId: string; message: string }> => {
-    if (currentUser?.role !== 'kitchen' && currentUser?.role !== 'admin' && !isPrototypeUnlocked) {
+    if (currentUser?.role !== 'kitchen' && currentUser?.role !== 'admin') {
       throw new Error('Only Kitchen or Admin staff can add counter top-ups.');
     }
     const cleanUid = targetUid.trim();
@@ -3566,7 +3731,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         amount: added,
         reason: 'topup',
         createdAtMs: nowMs,
-        createdBy: currentUser?.uid || 'prototype_staff',
+        createdBy: currentUser.uid,
         note: cleanNote,
       };
       setDemoWallets((prev) => ({
@@ -3654,7 +3819,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     balance?: number;
     message: string;
   }> => {
-    if (currentUser?.role !== 'kitchen' && currentUser?.role !== 'admin' && !isPrototypeUnlocked) {
+    if (currentUser?.role !== 'kitchen' && currentUser?.role !== 'admin') {
       throw new Error('Only Kitchen or Admin staff can issue refunds to Saptien Wallet.');
     }
     const target = orders.find((o) => o.id === orderId);
@@ -3705,7 +3870,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         orderId,
         tokenNumber: target.tokenNumber,
         createdAtMs: nowMs,
-        createdBy: currentUser?.uid || 'prototype_staff',
+        createdBy: currentUser.uid,
         note: `Refund · Order #T-${target.tokenNumber}`,
       };
       setDemoWallets((prev) => ({
@@ -3877,7 +4042,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const refundId = `wal_ref_${orderId}`;
     const refundReason = 'Cancelled before Preparing — refund to Saptien Wallet requested';
 
-    // Demo / Prototype Sandbox sessions credit the local sandbox wallet right away.
+    // Demo Sandbox sessions credit the local sandbox wallet right away.
     if (!isLiveFirebaseSyncActive || !auth.currentUser) {
       const prevBal = demoWallets[target.userId]?.balance || 0;
       const refundAmount = Math.max(1, Math.round(Number(target.totalAmount || 0)));
@@ -4009,7 +4174,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const advanceKitchenOrderStatus = async (orderId: string, nextStatus: OrderStatus) => {
-    if (currentUser?.role !== 'kitchen' && currentUser?.role !== 'admin' && !isPrototypeUnlocked) {
+    if (currentUser?.role !== 'kitchen' && currentUser?.role !== 'admin') {
       return;
     }
     const target = orders.find((o) => o.id === orderId);
@@ -4066,7 +4231,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     orderId: string,
     verificationStatus: 'verified' | 'pending_utr' = 'verified'
   ) => {
-    if (currentUser?.role !== 'kitchen' && currentUser?.role !== 'admin' && !isPrototypeUnlocked) {
+    if (currentUser?.role !== 'kitchen' && currentUser?.role !== 'admin') {
       return;
     }
     const nowMs = Date.now();
@@ -4086,7 +4251,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const rejectKitchenOrderWithRefund = async (orderId: string, reason: string) => {
-    if (currentUser?.role !== 'kitchen' && currentUser?.role !== 'admin' && !isPrototypeUnlocked) {
+    if (currentUser?.role !== 'kitchen' && currentUser?.role !== 'admin') {
       return;
     }
     const target = orders.find((o) => o.id === orderId);
@@ -4126,7 +4291,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
             orderId,
             tokenNumber: target.tokenNumber,
             createdAtMs: nowMs,
-            createdBy: currentUser?.uid || 'prototype_staff',
+            createdBy: currentUser.uid,
             note: `Refund · Order #T-${target.tokenNumber}`,
           },
           ...prev,
@@ -4263,7 +4428,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const simulateOrderAgedReadyForNoShow = async (orderId: string) => {
-    if (currentUser?.role !== 'kitchen' && currentUser?.role !== 'admin' && !isPrototypeUnlocked) {
+    if (currentUser?.role !== 'kitchen' && currentUser?.role !== 'admin') {
       return;
     }
     const nowMs = Date.now();
@@ -4307,7 +4472,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     email: string,
     newRole: UserRole
   ): Promise<{ ok: boolean; message: string }> => {
-    if (currentUser?.role !== 'admin' && !isPrototypeUnlocked) {
+    if (currentUser?.role !== 'admin') {
       return { ok: false, message: 'Only admins can modify user roles.' };
     }
     const cleanEmail = email.trim().toLowerCase();
@@ -4374,7 +4539,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     staffId: string;
     role: 'kitchen' | 'admin';
   }): Promise<{ ok: boolean; message: string }> => {
-    if (currentUser?.role !== 'admin' && !isPrototypeUnlocked) {
+    if (currentUser?.role !== 'admin') {
       return { ok: false, message: 'Only admins can add Kitchen or Admin staff.' };
     }
     const cleanName = params.fullName.trim();
@@ -4467,7 +4632,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const removeStaffMember = async (
     uid: string
   ): Promise<{ ok: boolean; message: string }> => {
-    if (currentUser?.role !== 'admin' && !isPrototypeUnlocked) {
+    if (currentUser?.role !== 'admin') {
       return { ok: false, message: 'Only admins can remove Kitchen or Admin staff.' };
     }
     const target = registeredUsers.find((u) => u.uid === uid);
@@ -4553,7 +4718,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (isLiveFirebaseSyncActive && auth.currentUser) {
       // Shared doc first: a rejected write must not look like a saved review.
       await updateDoc(doc(db, 'orders', orderId), feedback);
-    } else if (!isPrototypeUnlocked) {
+    } else {
       throw new Error('Ratings need a signed-in account so they are saved for the canteen.');
     }
 
@@ -4568,10 +4733,16 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
    */
   const syncOrdersNow = async (options?: { showSkeleton?: boolean }) => {
     if (options?.showSkeleton) setOrdersSyncing(true);
+    const uid = auth.currentUser?.uid || null;
     try {
-      if (isLiveFirebaseSyncActive && auth.currentUser) {
+      if (
+        isLiveFirebaseSyncActive &&
+        uid &&
+        firebaseProfile?.uid &&
+        uid === firebaseProfile.uid
+      ) {
         const isStaff =
-          firebaseProfile?.role === 'admin' || firebaseProfile?.role === 'kitchen';
+          firebaseProfile.role === 'admin' || firebaseProfile.role === 'kitchen';
         const pageSize = isStaff ? STAFF_ORDER_PAGE_SIZE : ORDER_PAGE_SIZE;
         let fresh;
         try {
@@ -4579,24 +4750,26 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
             isStaff
               ? query(collection(db, 'orders'), orderBy('createdAtMs', 'desc'), limit(pageSize))
               : ordersIndexFallbackRef.current
-                ? query(collection(db, 'orders'), where('userId', '==', auth.currentUser.uid), limit(pageSize))
+                ? query(collection(db, 'orders'), where('userId', '==', uid), limit(pageSize))
                 : query(
                     collection(db, 'orders'),
-                    where('userId', '==', auth.currentUser.uid),
+                    where('userId', '==', uid),
                     orderBy('createdAtMs', 'desc'),
                     limit(pageSize)
                   )
           );
         } catch (err) {
+          if (auth.currentUser?.uid !== uid) return;
           if (!isStaff && (err as { code?: string })?.code === 'failed-precondition') {
             ordersIndexFallbackRef.current = true;
             fresh = await getDocs(
-              query(collection(db, 'orders'), where('userId', '==', auth.currentUser.uid), limit(pageSize))
+              query(collection(db, 'orders'), where('userId', '==', uid), limit(pageSize))
             );
           } else {
             throw err;
           }
         }
+        if (auth.currentUser?.uid !== uid) return;
         const list: CanteenOrder[] = [];
         fresh.forEach((d) => list.push({ id: d.id, ...(d.data() as Omit<CanteenOrder, 'id'>) }));
         if (ordersIndexFallbackRef.current && !isStaff) {
@@ -4612,6 +4785,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setSyncError(null);
       }
     } catch (err) {
+      if (uid && auth.currentUser?.uid !== uid) return;
       logFirestoreFailure(err, OperationType.LIST, 'orders');
       setSyncError(describeSyncError(err));
     } finally {
@@ -4623,9 +4797,12 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const loadMoreOrders = async () => {
+    const uid = auth.currentUser?.uid || null;
     if (
       !isLiveFirebaseSyncActive ||
-      !auth.currentUser ||
+      !uid ||
+      !firebaseProfile?.uid ||
+      uid !== firebaseProfile.uid ||
       !ordersCursorRef.current ||
       loadingMoreOrders ||
       !hasMoreOrders
@@ -4635,7 +4812,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setLoadingMoreOrders(true);
     try {
       const isStaff =
-        firebaseProfile?.role === 'admin' || firebaseProfile?.role === 'kitchen';
+        firebaseProfile.role === 'admin' || firebaseProfile.role === 'kitchen';
       const pageSize = isStaff ? STAFF_ORDER_PAGE_SIZE : ORDER_PAGE_SIZE;
       const q = isStaff
         ? query(
@@ -4647,18 +4824,19 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         : ordersIndexFallbackRef.current
           ? query(
               collection(db, 'orders'),
-              where('userId', '==', auth.currentUser.uid),
+              where('userId', '==', uid),
               startAfter(ordersCursorRef.current),
               limit(pageSize)
             )
           : query(
               collection(db, 'orders'),
-              where('userId', '==', auth.currentUser.uid),
+              where('userId', '==', uid),
               orderBy('createdAtMs', 'desc'),
               startAfter(ordersCursorRef.current),
               limit(pageSize)
             );
       const snap = await getDocs(q);
+      if (auth.currentUser?.uid !== uid) return;
       const nextPage: CanteenOrder[] = [];
       snap.forEach((d) => nextPage.push({ id: d.id, ...(d.data() as Omit<CanteenOrder, 'id'>) }));
       if (ordersIndexFallbackRef.current && !isStaff) {
@@ -4670,6 +4848,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       setHasMoreOrders(snap.docs.length >= pageSize);
       setOrders(mergePaginatedRecords(liveOrdersPageRef.current, olderOrdersPageRef.current));
     } catch (err) {
+      if (auth.currentUser?.uid !== uid) return;
       logFirestoreFailure(err, OperationType.LIST, 'orders(loadMore)');
     } finally {
       setLoadingMoreOrders(false);
@@ -4677,9 +4856,13 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const loadMoreCustomers = async () => {
+    const uid = auth.currentUser?.uid || null;
     if (
       !isLiveFirebaseSyncActive ||
-      !auth.currentUser ||
+      !uid ||
+      !firebaseProfile?.uid ||
+      uid !== firebaseProfile.uid ||
+      firebaseProfile.role !== 'admin' ||
       !customersCursorRef.current ||
       loadingMoreCustomers ||
       !hasMoreCustomers
@@ -4696,6 +4879,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
           limit(CUSTOMERS_PAGE_SIZE)
         )
       );
+      if (auth.currentUser?.uid !== uid) return;
       const nextPage: UserProfile[] = [];
       snap.forEach((d) => {
         nextPage.push({ ...(d.data() as Omit<UserProfile, 'uid'>), uid: d.id });
@@ -4724,7 +4908,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const clearAllOrders = async (): Promise<{ ok: boolean; message: string }> => {
     if (isLiveFirebaseSyncActive && auth.currentUser) {
-      if (currentUser?.role !== 'admin' && !isPrototypeUnlocked) {
+      if (currentUser?.role !== 'admin') {
         return {
           ok: false,
           message: 'Only admins can reset the shared queue on every device.',
@@ -4845,7 +5029,13 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   useEffect(() => {
-    if (!isLiveFirebaseSyncActive || !firebaseProfile?.uid) return;
+    if (
+      !isLiveFirebaseSyncActive ||
+      !firebaseProfile?.uid ||
+      auth.currentUser?.uid !== firebaseProfile.uid
+    ) {
+      return;
+    }
     void refreshPendingPaidOrders();
     const draft = readActiveGatewayDraft();
     if (!draft || draft.userId !== firebaseProfile.uid || pendingGatewaySession) return;
@@ -5064,10 +5254,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setLayoutMode,
         activePortal,
         navigateToPortal,
-        isPrototypeMode: isPrototypeUnlocked,
         isLiveFirebaseSyncActive,
-        enterPrototypeMode,
-        exitPrototypeMode,
         currentUser,
         firebaseProfile,
         syncStatus,
@@ -5105,6 +5292,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
         toggleMenuItemAvailability,
         updateMenuItemInventory,
         adjustMenuItemInventory,
+        syncOfficialMenu,
         slots,
         rushMeter,
         slotBookings,

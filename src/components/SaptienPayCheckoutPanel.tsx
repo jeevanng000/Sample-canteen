@@ -114,6 +114,10 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
   }, []);
 
   useEffect(() => {
+    setUseBusinessAutoFillQr(false);
+  }, [session.sessionId]);
+
+  useEffect(() => {
     if (isLiveMode && method !== 'upi_qr' && method !== 'upi_id') {
       setMethod('upi_qr');
     }
@@ -180,9 +184,10 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
     return segments.join('');
   }, [qrMatrix]);
 
-  // Live mode always requires a unique 12-digit UTR (enforced by server for fraud/replay protection).
+  // Respect Admin's requireUtrOnLiveUpi setting (server also enforces the same rule).
   const needsUtr =
-    (isLiveMode || Boolean(requireUtrOnLiveUpi && isLiveMode)) &&
+    isLiveMode &&
+    Boolean(requireUtrOnLiveUpi) &&
     (method === 'upi_qr' || method === 'upi_id');
 
   const handleCopyVpa = async () => {
@@ -282,7 +287,7 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
                   ? `NetBanking (${bankCode})`
                   : method === 'wallet'
                     ? `Wallet (${walletCode})`
-                    : 'UPI QR (Prototype Sandbox)',
+                    : 'UPI QR (Sandbox)',
           ...(upiUtr.trim() ? { upiUtr: upiUtr.trim() } : {}),
           receiptSignature: `proto_hmac_${Date.now().toString(36)}`,
           updatedAtIso: new Date().toISOString(),
@@ -558,41 +563,49 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
                 <p className="mt-2 text-[11px] font-bold text-slate-800 dark:text-slate-100">
                   {useBusinessAutoFillQr
                     ? `Business UPI mode · Auto-fills ₹${session.amount}`
-                    : `Scan & enter ₹${session.amount} manually in your UPI app`}
+                    : `Scan & pay ₹${session.amount} inside PhonePe, GPay, Paytm, or BHIM`}
                 </p>
 
-                <div className="mt-2.5 grid w-full grid-cols-1 gap-2 sm:grid-cols-2">
-                  <button
-                    type="button"
-                    data-testid="checkout-save-qr-btn"
-                    onClick={handleSaveQrPng}
-                    className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-slate-900 bg-slate-900 px-3 py-2 text-xs font-extrabold text-white shadow-xs transition hover:bg-slate-800 dark:border-white dark:bg-white dark:text-slate-950 dark:hover:bg-slate-200 cursor-pointer"
-                  >
-                    {savedQr ? (
-                      <Check className="h-4 w-4 text-emerald-500" />
-                    ) : (
-                      <Download className="h-4 w-4" />
-                    )}
-                    <span>{savedQr ? 'QR Saved to Photos' : 'Save QR for Paytm / GPay'}</span>
-                  </button>
+                <button
+                  type="button"
+                  data-testid="checkout-save-qr-btn"
+                  onClick={handleSaveQrPng}
+                  className="mt-2.5 flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl border border-slate-900 bg-slate-900 px-3 py-2 text-xs font-extrabold text-white shadow-xs transition hover:bg-slate-800 dark:border-white dark:bg-white dark:text-slate-950 dark:hover:bg-slate-200 cursor-pointer"
+                >
+                  {savedQr ? (
+                    <Check className="h-4 w-4 text-emerald-500" />
+                  ) : (
+                    <Download className="h-4 w-4" />
+                  )}
+                  <span>{savedQr ? 'Safe QR Saved to Photos' : 'Save Safe QR for Paytm / GPay / PhonePe'}</span>
+                </button>
 
-                  <a
-                    href={upiUri}
-                    data-testid="checkout-upi-app-link"
-                    className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-extrabold text-slate-900 shadow-xs transition hover:bg-slate-100 dark:border-white/25 dark:bg-slate-900 dark:text-white dark:hover:bg-slate-800"
-                  >
-                    <Smartphone className="h-4 w-4" />
-                    <span>
-                      {useBusinessAutoFillQr
-                        ? `Open UPI App · ₹${session.amount}`
-                        : 'Open UPI App'}
-                    </span>
-                  </a>
+                <div className="mt-2.5 w-full rounded-xl border border-slate-200 bg-white/80 p-2.5 text-left dark:border-white/10 dark:bg-slate-900/60">
+                  <label className="flex cursor-pointer items-center gap-2 text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                    <input
+                      type="checkbox"
+                      checked={useBusinessAutoFillQr}
+                      onChange={(e) => setUseBusinessAutoFillQr(e.target.checked)}
+                      data-testid="toggle-business-upi-autofill"
+                      className="h-3.5 w-3.5 rounded accent-amber-500"
+                    />
+                    <span>Merchant / Business UPI ID? Enable 1-tap auto-fill ₹{session.amount}</span>
+                  </label>
+                  {useBusinessAutoFillQr ? (
+                    <a
+                      href={businessUpiUri}
+                      data-testid="checkout-upi-app-link"
+                      className="mt-2 flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-emerald-600 bg-emerald-600 px-3 py-2 text-xs font-extrabold text-white shadow-xs transition hover:bg-emerald-500"
+                    >
+                      <Smartphone className="h-4 w-4" />
+                      <span>Open Business UPI App · ₹{session.amount}</span>
+                    </a>
+                  ) : (
+                    <p className="mt-1.5 text-[10px] leading-relaxed text-slate-500 dark:text-slate-400">
+                      PhonePe blocks direct browser links and pre-filled QRs on personal UPI IDs (&ldquo;declined for security reasons&rdquo;). Use <strong>Copy UPI ID</strong> or <strong>Save Safe QR</strong> above to pay smoothly in any UPI app.
+                    </p>
+                  )}
                 </div>
-
-                <p className="mt-2 rounded-xl border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[10px] font-semibold leading-relaxed text-amber-950 dark:border-amber-500/35 dark:bg-amber-950/45 dark:text-amber-200">
-                  <strong>Getting &ldquo;declined for security reasons&rdquo; on PhonePe?</strong> Personal UPI IDs block direct browser links and pre-filled amount QRs. Tap <strong>Copy UPI ID</strong> above and pay <strong>₹{session.amount}</strong> inside PhonePe/GPay/Paytm directly, or save this <strong>Safe QR</strong> and scan from Gallery. (Admins can switch to a free GPay/PhonePe/Paytm Business UPI ID for 1-tap auto-fill.)
-                </p>
               </>
             ) : (
               <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-500/40 dark:bg-amber-950/50 dark:text-amber-200">
@@ -616,7 +629,9 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
               >
                 {needsUtr
                   ? 'Step 2 · Paste 12-Digit UPI UTR / Ref No. *'
-                  : '12-Digit UPI UTR / Reference ID (Optional in Test Sandbox)'}
+                  : isLiveMode
+                    ? 'Step 2 · 12-Digit UPI UTR / Ref No. (Optional — Kitchen verifies credit)'
+                    : '12-Digit UPI UTR / Reference ID (Optional in Test Sandbox)'}
               </label>
               <input
                 id="sp-upi-utr"
@@ -635,7 +650,9 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
               <p className="mt-1 text-[10px] leading-snug text-slate-500 dark:text-slate-400">
                 {needsUtr
                   ? 'Find "UPI Transaction ID" (GPay), "UTR" (PhonePe), or "UPI Ref No." (Paytm) on your payment receipt and paste it above. Spaces and "UTR:" prefixes are stripped automatically.'
-                  : 'Leave blank to test instantly in Sandbox mode, or enter a 12-digit UTR to test receipt tracking.'}
+                  : isLiveMode
+                    ? 'Paste your 12-digit UTR for instant matching, or leave blank and Kitchen will confirm your incoming credit manually.'
+                    : 'Leave blank to test instantly in Sandbox mode, or enter a 12-digit UTR to test receipt tracking.'}
               </p>
             </div>
           </div>
@@ -682,7 +699,9 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
               >
                 {needsUtr
                   ? '12-Digit UPI UTR / Transaction ID *'
-                  : '12-Digit UPI UTR / Reference (Optional)'}
+                  : isLiveMode
+                    ? '12-Digit UPI UTR / Ref No. (Optional — Kitchen verifies credit)'
+                    : '12-Digit UPI UTR / Reference (Optional)'}
               </label>
               <input
                 id="sp-upi-id-utr"
@@ -854,7 +873,9 @@ export const SaptienPayCheckoutPanel: React.FC<SaptienPayCheckoutPanelProps> = (
                 ? 'Verifying with SaptienPay...'
                 : needsUtr
                   ? `I Have Paid · Verify UTR & Order (₹${session.amount})`
-                  : `Authorize & Pay ₹${session.amount}`}
+                  : isLiveMode
+                    ? `I Have Paid · Place Order (₹${session.amount})`
+                    : `Authorize & Pay ₹${session.amount}`}
             </span>
           </button>
 

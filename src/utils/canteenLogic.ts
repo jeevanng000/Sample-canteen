@@ -15,11 +15,43 @@ export type OrderType = 'takeaway' | 'dine_in';
 
 export type DietaryBadge = 'Vegan' | 'High Protein' | 'Spicy';
 
+export const MENU_CATEGORIES = [
+  'Breakfast',
+  'Dosa',
+  'Chinese',
+  'Meals',
+  'Biryani',
+  'Egg Items',
+  'South Indian',
+  'Roti Items',
+  'Paratha & Chapati',
+  'Sandwich & Rolls',
+  'Chats',
+  'Bakery',
+  'Fresh Juice',
+  'Beverages',
+] as const;
+
+export const LEGACY_MENU_CATEGORIES = [
+  'Dosa & Idli',
+  'Rice & Meals',
+  'Snacks & Vada',
+  'Beverages',
+] as const;
+
+export const ALL_ALLOWED_MENU_CATEGORIES = Array.from(
+  new Set<string>([...MENU_CATEGORIES, ...LEGACY_MENU_CATEGORIES])
+);
+
+export type MenuCategory =
+  | (typeof MENU_CATEGORIES)[number]
+  | (typeof LEGACY_MENU_CATEGORIES)[number];
+
 export interface MenuItem {
   id: string;
   name: string;
   price: number;
-  category: 'Dosa & Idli' | 'Rice & Meals' | 'Snacks & Vada' | 'Beverages';
+  category: MenuCategory;
   photo: string;
   isVeg: boolean;
   dietaryBadge?: DietaryBadge;
@@ -910,7 +942,7 @@ export type CanteenPortal = 'order' | 'kitchen' | 'admin' | 'gateway';
 /**
  * Checks whether the current URL is in "Student Website Only" classroom mode
  * (`?studentOnly=1`, `?studentOnly=true`, or `?mode=student`).
- * When active, the 3-in-1 Prototype switcher bar and Kitchen/Admin portals are hidden
+ * When active, Kitchen/Admin/Gateway portals are blocked
  * so students scanning the classroom QR code can ONLY access the Student Ordering Website.
  */
 export function isStudentOnlyMode(search: string = '', hash: string = ''): boolean {
@@ -1030,66 +1062,6 @@ export function buildPortalRelativeUrl(portal: CanteenPortal): string {
 export function buildPortalShareUrl(origin: string, portal: CanteenPortal): string {
   const cleanOrigin = (origin || '').replace(/\/+$/, '');
   return `${cleanOrigin}${buildPortalRelativeUrl(portal)}`;
-}
-
-/**
- * Checks whether the separate All-in-One Prototype Website mode is active
- * (`?prototype=1`, `?prototype=all`, `?portal=prototype`, `#prototype`, or `/prototype`).
- * Strictly returns `false` whenever Classroom Student-Only mode (`?studentOnly=1`) is set
- * so students cannot unlock Kitchen/Admin views by appending `&prototype=1`.
- */
-export function isAllInOnePrototypeMode(
-  search: string = '',
-  hash: string = '',
-  pathname: string = ''
-): boolean {
-  if (isStudentOnlyMode(search, hash)) {
-    return false;
-  }
-  const params = new URLSearchParams(search || '');
-  const protoParam = params.get('prototype')?.toLowerCase();
-  const portalParam = params.get('portal')?.toLowerCase();
-  if (
-    protoParam === '1' ||
-    protoParam === 'true' ||
-    protoParam === 'all' ||
-    portalParam === 'prototype'
-  ) {
-    return true;
-  }
-
-  const cleanPath = (pathname || '').toLowerCase();
-  if (cleanPath.startsWith('/prototype')) {
-    return true;
-  }
-
-  const cleanHash = (hash || '').replace(/^#\/?/, '').split('?')[0].toLowerCase();
-  if (cleanHash === 'prototype') {
-    return true;
-  }
-
-  const hashQueryIdx = (hash || '').indexOf('?');
-  if (hashQueryIdx !== -1) {
-    const hashParams = new URLSearchParams(hash.slice(hashQueryIdx + 1));
-    const hProto = hashParams.get('prototype')?.toLowerCase();
-    const hPortal = hashParams.get('portal')?.toLowerCase();
-    if (hProto === '1' || hProto === 'true' || hProto === 'all' || hPortal === 'prototype') {
-      return true;
-    }
-  }
-  return false;
-}
-
-export function buildPrototypeRelativeUrl(portal?: CanteenPortal): string {
-  if (!portal || portal === 'order') {
-    return '/?prototype=1';
-  }
-  return `/?prototype=1&portal=${encodeURIComponent(portal)}`;
-}
-
-export function buildPrototypeHubUrl(origin: string, portal?: CanteenPortal): string {
-  const cleanOrigin = (origin || '').trim().replace(/\/+$/, '');
-  return `${cleanOrigin}${buildPrototypeRelativeUrl(portal)}`;
 }
 
 /**
@@ -1317,12 +1289,12 @@ export function resolveMenuItemDietaryBadge(
     return 'High Protein';
   }
   if (
-    /kempu|spicy|khara|masala dosa/i.test(text) &&
+    /kempu|spicy|khara|masala dosa|chilly|chilli|schezwan|pepper|manchurian|roast|curry/i.test(text) &&
     !/chitranna/i.test(item.name)
   ) {
     return 'Spicy';
   }
-  if (!/butter|benne|ghee|milk|curd|mosaranna|kaapi/i.test(text)) {
+  if (!/butter|benne|ghee|milk|curd|cheese|cream|mosaranna|kaapi|cake|jamun|dahi|paneer|boost|horlicks|bournvita|chocolate|shake|coffee|tea/i.test(text)) {
     return 'Vegan';
   }
   return 'High Protein';
@@ -1397,14 +1369,17 @@ export function computeCategorySalesBreakdown(
   orders: CanteenOrder[],
   menu: MenuItem[]
 ): CategorySalesMetric[] {
-  const categories: MenuItem['category'][] = [
-    'Dosa & Idli',
-    'Rice & Meals',
-    'Snacks & Vada',
-    'Beverages',
-  ];
+  const categories: MenuItem['category'][] = [...MENU_CATEGORIES];
+  const seenCategories = new Set<string>(categories);
 
   const menuById = new Map(menu.map((m) => [m.id, m]));
+  for (const item of menu) {
+    if (!seenCategories.has(item.category)) {
+      categories.push(item.category);
+      seenCategories.add(item.category);
+    }
+  }
+
   const stats = new Map<
     MenuItem['category'],
     { portionsSold: number; revenue: number; itemCount: number; availableCount: number }
@@ -1431,7 +1406,11 @@ export function computeCategorySalesBreakdown(
   for (const ord of validOrders) {
     for (const snap of ord.items) {
       const menuItem = menuById.get(snap.itemId);
-      const cat: MenuItem['category'] = menuItem?.category || 'Dosa & Idli';
+      const cat: MenuItem['category'] = menuItem?.category || 'Breakfast';
+      if (!stats.has(cat)) {
+        categories.push(cat);
+        stats.set(cat, { portionsSold: 0, revenue: 0, itemCount: 0, availableCount: 0 });
+      }
       const entry = stats.get(cat);
       if (entry) {
         const lineRev = snap.price * snap.quantity;
@@ -1565,53 +1544,6 @@ export function buildCustomerDirectoryDetails(
 
   return Array.from(byKey.values()).sort((a, b) => b.totalOrdersCount - a.totalOrdersCount);
 }
-
-/**
- * 3-IN-1 PROTOTYPE CONFIGURATION:
- * Keeping `PROTOTYPE_UNIFIED_MODE = true` surfaces the unified 3-Website Prototype Dock
- * so evaluators can switch between Student Ordering (/), Kitchen KDS (/?portal=kitchen),
- * and Admin & Payment Console (/?portal=admin) inside one shell.
- * Set `PROTOTYPE_UNIFIED_MODE = false` in production to deploy the 3 websites as
- * strictly isolated standalone applications (the dock disappears; each portal is
- * reached through its own URL only).
- */
-export const PROTOTYPE_UNIFIED_MODE = true;
-
-export interface PrototypePortalMeta {
-  id: CanteenPortal;
-  stepNumber: number;
-  label: string;
-  subtitle: string;
-  defaultRole: UserRole;
-  routeHint: string;
-}
-
-export const PROTOTYPE_PORTALS: PrototypePortalMeta[] = [
-  {
-    id: 'order',
-    stepNumber: 1,
-    label: 'Student Ordering',
-    subtitle: 'Pre-Order & Token Bill',
-    defaultRole: 'customer',
-    routeHint: '/',
-  },
-  {
-    id: 'kitchen',
-    stepNumber: 2,
-    label: 'Kitchen KDS & Printer',
-    subtitle: 'Accept Order & Print GST Bill',
-    defaultRole: 'kitchen',
-    routeHint: '/?portal=kitchen',
-  },
-  {
-    id: 'admin',
-    stepNumber: 3,
-    label: 'Payment & Admin',
-    subtitle: 'SaptienPay, Wallet & Menu',
-    defaultRole: 'admin',
-    routeHint: '/?portal=admin',
-  },
-];
 
 export interface GstBillLineItem {
   index: number;

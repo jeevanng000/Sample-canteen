@@ -198,7 +198,7 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
                 </h2>
                 <p className="mt-1 text-xs text-slate-600">
                   Please show Token{' '}
-                  <span className="font-mono font-bold text-amber-700">
+                  <span className="token-ready-inline-pulse font-mono font-bold text-emerald-800 dark:text-emerald-300">
                     #{(readyBannerOrder || anyReadyOrders[0]).tokenNumber}
                   </span>{' '}
                   at the Saptien pickup counter within 20 minutes to avoid automatic no-show expiry.
@@ -478,6 +478,7 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
                   order.status === 'rejected' ||
                   order.status === 'no_show';
             const isPreparing = order.status === 'preparing';
+            const isReady = order.status === 'ready';
             const isReceiptOpen = expandedReceiptId === order.id;
 
             const statusBadgeConfig =
@@ -492,7 +493,7 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
                   ? {
                       label: 'Ready for Collection',
                       badgeClass: 'border-emerald-300 bg-emerald-100 text-emerald-900',
-                      dotClass: 'bg-emerald-500',
+                      dotClass: 'status-ready-dot-pulse bg-emerald-500',
                     }
                   : order.status === 'placed'
                     ? {
@@ -520,7 +521,13 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({ onNaviga
                 {/* Header Row: Token Number + Status Indicator + Metadata */}
                 <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/60 pb-4">
                   <div className="flex items-center gap-3">
-                    <div className="mac-pill-active flex h-12 w-16 items-center justify-center rounded-2xl font-mono text-lg font-bold tabular-nums">
+                    <div
+                      data-testid={`order-token-badge-${order.id}`}
+                      data-token-ready={isReady ? 'true' : 'false'}
+                      className={`mac-pill-active flex h-12 w-16 items-center justify-center rounded-2xl font-mono text-lg font-bold tabular-nums ${
+                        isReady ? 'token-ready-pulse' : ''
+                      }`}
+                    >
                       #{order.tokenNumber}
                     </div>
                     <div>

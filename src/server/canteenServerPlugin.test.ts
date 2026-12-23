@@ -489,6 +489,56 @@ describe('Saptien server API security, authoritative pricing & durable state', (
       409
     );
 
+    // When Admin turns off requireUtrOnLiveUpi in Live mode, empty UTR is allowed with pending kitchen check,
+    // while malformed or duplicate UTRs are still rejected.
+    const liveNoUtrSettings: ServerCanteenSettings = { ...LIVE_SETTINGS, requireUtrOnLiveUpi: false };
+    const noUtrLiveSession = await invokeApi({
+      method: 'POST',
+      url: '/api/gateway/sessions',
+      caller: STUDENT_CALLER,
+      canteenSettings: liveNoUtrSettings,
+      body: { orderId: 'ord_live_no_utr_1', amount: 55 },
+    });
+    assert.equal(noUtrLiveSession.status, 201);
+    const noUtrSid = String(noUtrLiveSession.json.session.sessionId);
+
+    assert.equal(
+      (
+        await invokeApi({
+          method: 'POST',
+          url: `/api/gateway/sessions/${noUtrSid}/authorize`,
+          caller: STUDENT_CALLER,
+          canteenSettings: liveNoUtrSettings,
+          body: { method: 'upi_qr', upiUtr: '123' },
+        })
+      ).status,
+      400
+    );
+
+    assert.equal(
+      (
+        await invokeApi({
+          method: 'POST',
+          url: `/api/gateway/sessions/${noUtrSid}/authorize`,
+          caller: STUDENT_CALLER,
+          canteenSettings: liveNoUtrSettings,
+          body: { method: 'upi_qr', upiUtr: '412345678901' },
+        })
+      ).status,
+      409
+    );
+
+    const noUtrAuthorized = await invokeApi({
+      method: 'POST',
+      url: `/api/gateway/sessions/${noUtrSid}/authorize`,
+      caller: STUDENT_CALLER,
+      canteenSettings: liveNoUtrSettings,
+      body: { method: 'upi_qr' },
+    });
+    assert.equal(noUtrAuthorized.status, 200);
+    assert.match(String(noUtrAuthorized.json.session.paymentId), /^sp_pay_live_/);
+    assert.match(String(noUtrAuthorized.json.session.instrumentLabel), /Pending Kitchen Check/i);
+
     // Sandbox session created when testMode=true issues sp_pay_test_* and is REJECTED once canteen goes Live
     const sandboxCreated = await invokeApi({
       method: 'POST',

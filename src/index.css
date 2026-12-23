@@ -547,6 +547,71 @@ html.dark .mac-slot-active {
   animation: statusPreparingDotPulse 1.6s ease-in-out infinite;
 }
 
+@keyframes readyTokenRingPulse {
+  0% {
+    opacity: 0.75;
+    transform: scale(1);
+  }
+  70% {
+    opacity: 0;
+    transform: scale(1.22);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.22);
+  }
+}
+
+@keyframes readyTokenBreath {
+  0%, 100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.035);
+  }
+}
+
+@keyframes readyTokenInlinePulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.72;
+  }
+}
+
+.token-ready-pulse {
+  position: relative;
+  animation: readyTokenBreath 2s ease-in-out infinite;
+  border-color: rgba(16, 185, 129, 0.9) !important;
+}
+
+.token-ready-pulse::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  border: 2px solid rgba(16, 185, 129, 0.8);
+  pointer-events: none;
+  animation: readyTokenRingPulse 2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+html.dark .token-ready-pulse {
+  border-color: rgba(52, 211, 153, 0.9) !important;
+}
+
+html.dark .token-ready-pulse::after {
+  border-color: rgba(52, 211, 153, 0.85);
+}
+
+.status-ready-dot-pulse {
+  animation: statusPreparingDotPulse 1.5s ease-in-out infinite;
+}
+
+.token-ready-inline-pulse {
+  animation: readyTokenInlinePulse 2s ease-in-out infinite;
+}
+
 .animate-view-enter {
   animation: macViewEnter 190ms var(--ease-smooth) backwards;
 }
@@ -995,6 +1060,14 @@ html.dark[data-theme-palette="rose"] .mac-pill-active * {
 html.dark[data-theme-palette="rose"] .mac-pill-active:hover:not(:disabled) {
   background: #f39bb9 !important;
   border-color: #f39bb9 !important;
+}
+
+html[data-theme-palette="rose"] .mac-pill-active.token-ready-pulse {
+  border-color: rgba(16, 185, 129, 0.9) !important;
+}
+
+html.dark[data-theme-palette="rose"] .mac-pill-active.token-ready-pulse {
+  border-color: rgba(52, 211, 153, 0.9) !important;
 }
 
 /* Neutral hairline buttons with subtle rose border on hover */

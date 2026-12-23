@@ -21,8 +21,8 @@ export const SaptienPayCheckoutModal: React.FC = () => {
       aria-modal="true"
       aria-label="SaptienPay Payment Gateway Checkout"
     >
-      <div className="flex min-h-full items-start justify-center py-2 sm:items-center">
-        <div className="relative my-auto w-full max-w-md rounded-3xl">
+      <div className="flex min-h-full items-start justify-center pt-2 pb-24 sm:items-center sm:py-6">
+        <div className="relative w-full max-w-md rounded-3xl sm:my-auto">
           <button
             type="button"
             onClick={() => cancelPendingGatewaySession()}

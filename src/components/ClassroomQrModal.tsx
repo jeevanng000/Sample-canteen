@@ -227,7 +227,7 @@ export const ClassroomQrModal: React.FC<ClassroomQrModalProps> = ({
           >
             <Eye className="h-3.5 w-3.5" />
             <span>
-              {isStudentOnlyPreview ? 'Show 3-in-1 Bar' : 'Preview Student-Only'}
+              {isStudentOnlyPreview ? 'Exit Student-Only Preview' : 'Preview Student-Only'}
             </span>
           </button>
 

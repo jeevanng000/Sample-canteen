@@ -131,7 +131,12 @@ service cloud.firestore {
         (!('inventoryCount' in data) || (data.inventoryCount is int && data.inventoryCount >= 0 && data.inventoryCount <= 999)) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
         data.price is int && data.price >= 1 && data.price <= 5000 &&
-        data.category in ['Dosa & Idli', 'Rice & Meals', 'Snacks & Vada', 'Beverages'] &&
+        data.category in [
+          'Breakfast', 'Dosa', 'Chinese', 'Meals', 'Biryani', 'Egg Items',
+          'South Indian', 'Roti Items', 'Paratha & Chapati', 'Sandwich & Rolls',
+          'Chats', 'Bakery', 'Fresh Juice', 'Beverages',
+          'Dosa & Idli', 'Rice & Meals', 'Snacks & Vada'
+        ] &&
         isValidMenuPhoto(data.photo) &&
         data.isVeg is bool &&
         data.description is string && data.description.size() <= 400 &&

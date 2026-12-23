@@ -64,7 +64,25 @@
         },
         "category": {
           "type": "string",
-          "enum": ["Dosa & Idli", "Rice & Meals", "Snacks & Vada", "Beverages"]
+          "enum": [
+            "Breakfast",
+            "Dosa",
+            "Chinese",
+            "Meals",
+            "Biryani",
+            "Egg Items",
+            "South Indian",
+            "Roti Items",
+            "Paratha & Chapati",
+            "Sandwich & Rolls",
+            "Chats",
+            "Bakery",
+            "Fresh Juice",
+            "Beverages",
+            "Dosa & Idli",
+            "Rice & Meals",
+            "Snacks & Vada"
+          ]
         },
         "photo": {
           "type": "string",

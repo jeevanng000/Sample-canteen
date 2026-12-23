@@ -564,17 +564,9 @@ test('filterAndSortMenuItems and computeCategorySalesBreakdown accurately filter
 import {
   evaluateOrderRateLimit,
   generateGstTaxBill,
-  PROTOTYPE_PORTALS,
-  PROTOTYPE_UNIFIED_MODE,
 } from './canteenLogic';
 
 test('2026 Kitchen-Accepted Physical GST Tax Invoice & Token Bill generates accurate 2.5% CGST + 2.5% SGST and token metadata', () => {
-  assert.equal(PROTOTYPE_UNIFIED_MODE, true);
-  assert.equal(PROTOTYPE_PORTALS.length, 3);
-  assert.deepEqual(
-    PROTOTYPE_PORTALS.map((p) => p.id),
-    ['order', 'kitchen', 'admin']
-  );
 
   const placedOrder: CanteenOrder = {
     id: 'ord_2026_108',
@@ -697,19 +689,27 @@ test('customizable Per-Hour (60m) and Per-30-Minute (30m) order rate limit enfor
   assert.equal(halfHourStatus.isLimitReached, false);
 });
 
-test('Simple local Bengaluru seed menu includes everyday canteen dishes across all 4 categories without hotel brand names', async () => {
+test('Sorted GD Palate seed menu covers all 14 board categories with unique IDs and accurate veg/non-veg tags', async () => {
   const { SEED_SOUTH_INDIAN_MENU } = await import('../data/seedMenu');
-  assert.ok(SEED_SOUTH_INDIAN_MENU.length >= 10);
-  const names = SEED_SOUTH_INDIAN_MENU.map((m) => m.name);
-  assert.ok(names.includes('Benne Masala Dosa'));
-  assert.ok(names.includes('Thatte Idli with Benne & Podi'));
-  assert.ok(names.includes('Akki Rotti & Kempu Chutney'));
-  assert.ok(names.includes('Bisi Bele Bath & Kara Boondi'));
-  assert.ok(names.includes('Donne Chicken Biryani'));
-  assert.ok(names.includes('Filter Coffee'));
-  // Ensure no copied hotel names remain
-  for (const name of names) {
-    assert.equal(/CTR|Bidadi|VV Puram|Chikmagalur|Gandhinagar|Military/i.test(name), false);
+  const { MENU_CATEGORIES } = await import('./canteenLogic');
+
+  assert.equal(SEED_SOUTH_INDIAN_MENU.length, 141);
+  assert.equal(MENU_CATEGORIES.length, 14);
+
+  const ids = new Set<string>();
+  const cats = new Set<string>();
+  for (const item of SEED_SOUTH_INDIAN_MENU) {
+    assert.ok(!ids.has(item.id), `Duplicate item id: ${item.id}`);
+    ids.add(item.id);
+    assert.match(item.id, /^[a-z0-9_]+$/);
+    assert.ok(item.price >= 10 && item.price <= 200, `Unexpected price for ${item.name}: ${item.price}`);
+    cats.add(item.category);
+    if (/chicken|egg/i.test(item.name)) {
+      assert.equal(item.isVeg, false, `Expected non-veg flag for ${item.name}`);
+    }
+  }
+  for (const cat of MENU_CATEGORIES) {
+    assert.ok(cats.has(cat), `Missing category: ${cat}`);
   }
 });
 
@@ -959,47 +959,31 @@ test('computeUpdatedMenuItemStock supports direct quantity typing, -1/+1/+10 adj
   assert.ok(restored.inventoryCount > 0);
 });
 
-test('SEED_SOUTH_INDIAN_MENU includes all Campus Cafeteria & Canteen Offerings within student-friendly price ranges', async () => {
+test('SEED_SOUTH_INDIAN_MENU matches exact GD Palate menu board prices and stock defaults', async () => {
   const { SEED_SOUTH_INDIAN_MENU } = await import('../data/seedMenu');
   const { resolveMenuItemInventoryCount } = await import('./canteenLogic');
 
   const byId = new Map(SEED_SOUTH_INDIAN_MENU.map((i) => [i.id, i]));
 
-  // South Indian Tiffin & Meals (₹35–₹90)
-  const idli = byId.get('item_idli_chutney');
-  assert.ok(idli && idli.price >= 35 && idli.price <= 90);
-  const dosa = byId.get('item_masala_dosa');
-  assert.ok(dosa && dosa.price >= 35 && dosa.price <= 90);
-  const steamedRice = byId.get('item_steamed_rice_sambar');
-  assert.ok(steamedRice && steamedRice.price >= 35 && steamedRice.price <= 90);
-
-  // Rice & Indo-Chinese Mains (₹35–₹90)
-  const vegBiryani = byId.get('item_campus_veg_biryani');
-  assert.ok(vegBiryani && vegBiryani.price >= 35 && vegBiryani.price <= 90);
-  const friedRice = byId.get('item_veg_fried_rice');
-  assert.ok(friedRice && friedRice.price >= 35 && friedRice.price <= 90);
-  const noodles = byId.get('item_veg_hakka_noodles');
-  assert.ok(noodles && noodles.price >= 35 && noodles.price <= 90);
-
-  // Snacks & Packaged Items (₹20–₹80)
-  const samosa = byId.get('item_crispy_samosa');
-  assert.ok(samosa && samosa.price >= 20 && samosa.price <= 80);
-  const sandwich = byId.get('item_veg_cheese_sandwich');
-  assert.ok(sandwich && sandwich.price >= 20 && sandwich.price <= 80);
-  const burger = byId.get('item_veggie_burger');
-  assert.ok(burger && burger.price >= 20 && burger.price <= 80);
-  const packaged = byId.get('item_packaged_snacks');
-  assert.ok(packaged && packaged.price >= 20 && packaged.price <= 80);
-
-  // Beverages (₹15–₹30)
-  const chai = byId.get('item_masala_chai');
-  assert.ok(chai && chai.price >= 15 && chai.price <= 30);
-  const coffee = byId.get('item_filter_coffee');
-  assert.ok(coffee && coffee.price >= 15 && coffee.price <= 30);
-  const watermelon = byId.get('item_watermelon_juice');
-  assert.ok(watermelon && watermelon.price >= 15 && watermelon.price <= 30);
-  const softDrink = byId.get('item_bottled_soft_drink');
-  assert.ok(softDrink && softDrink.price >= 15 && softDrink.price <= 30);
+  // Spot-check exact prices across every major column on the board
+  assert.equal(byId.get('gd_bf_combo')?.price, 120);
+  assert.equal(byId.get('gd_bf_idli_2')?.price, 35);
+  assert.equal(byId.get('gd_dosa_masala')?.price, 65);
+  assert.equal(byId.get('gd_dosa_ghee_onion')?.price, 90);
+  assert.equal(byId.get('gd_chi_gobi_manchurian')?.price, 105);
+  assert.equal(byId.get('gd_chi_schezwan_chicken_fr')?.price, 145);
+  assert.equal(byId.get('gd_meal_south_indian')?.price, 95);
+  assert.equal(byId.get('gd_bir_chicken')?.price, 110);
+  assert.equal(byId.get('gd_egg_boiled')?.price, 20);
+  assert.equal(byId.get('gd_si_chicken_curry')?.price, 140);
+  assert.equal(byId.get('gd_roti_butter_naan')?.price, 50);
+  assert.equal(byId.get('gd_par_chapati_single')?.price, 10);
+  assert.equal(byId.get('gd_sr_extra_cheese')?.price, 10);
+  assert.equal(byId.get('gd_chat_dahi_puri')?.price, 70);
+  assert.equal(byId.get('gd_bak_black_forest_cake')?.price, 40);
+  assert.equal(byId.get('gd_jui_apple_shake')?.price, 60);
+  assert.equal(byId.get('gd_bev_coffee')?.price, 20);
+  assert.equal(byId.get('gd_bev_hot_chocolate')?.price, 25);
 
   // Every available seeded item has positive default inventory; unavailable items resolve to 0
   for (const item of SEED_SOUTH_INDIAN_MENU) {
@@ -1374,39 +1358,26 @@ test('dish photo validator accepts all seed SVGs and valid HTTPS/raster data URI
   );
 });
 
-test('All-in-One Prototype routing parses portals cleanly while remaining blocked under studentOnly mode', async () => {
-  const {
-    isAllInOnePrototypeMode,
-    resolvePortalFromPath,
-    buildPrototypeRelativeUrl,
-    buildPrototypeHubUrl,
-  } = await import('./canteenLogic');
+test('Standalone portal routing resolves order, kitchen, admin, and gateway cleanly while studentOnly locks to order', async () => {
+  const { resolvePortalFromPath, buildPortalRelativeUrl, buildPortalShareUrl } = await import(
+    './canteenLogic'
+  );
 
-  assert.equal(isAllInOnePrototypeMode('?prototype=1'), true);
-  assert.equal(isAllInOnePrototypeMode('?prototype=all'), true);
-  assert.equal(isAllInOnePrototypeMode('?portal=prototype'), true);
-  assert.equal(isAllInOnePrototypeMode('', '#prototype'), true);
-  assert.equal(isAllInOnePrototypeMode('', '', '/prototype'), true);
-  assert.equal(isAllInOnePrototypeMode('?portal=kitchen'), false);
+  assert.equal(resolvePortalFromPath('/', '?portal=order'), 'order');
+  assert.equal(resolvePortalFromPath('/', '?portal=kitchen'), 'kitchen');
+  assert.equal(resolvePortalFromPath('/', '?portal=admin'), 'admin');
+  assert.equal(resolvePortalFromPath('/', '?portal=gateway'), 'gateway');
+  assert.equal(resolvePortalFromPath('/', '?studentOnly=1&portal=admin'), 'order');
+  assert.equal(resolvePortalFromPath('/', '?studentOnly=1&portal=kitchen'), 'order');
+  assert.equal(resolvePortalFromPath('/', '?studentOnly=1&portal=gateway'), 'order');
 
-  // Security invariant: ?studentOnly=1 MUST lock out prototype mode even if combined
-  assert.equal(isAllInOnePrototypeMode('?studentOnly=1&prototype=1'), false);
-  assert.equal(isAllInOnePrototypeMode('?mode=student&portal=prototype'), false);
-
-  assert.equal(resolvePortalFromPath('/', '?prototype=1'), 'order');
-  assert.equal(resolvePortalFromPath('/', '?prototype=1&portal=kitchen'), 'kitchen');
-  assert.equal(resolvePortalFromPath('/', '?prototype=1&portal=admin'), 'admin');
-  assert.equal(resolvePortalFromPath('/', '?prototype=1&portal=gateway'), 'gateway');
-  assert.equal(resolvePortalFromPath('/', '?studentOnly=1&prototype=1&portal=admin'), 'order');
-
-  assert.equal(buildPrototypeRelativeUrl(), '/?prototype=1');
-  assert.equal(buildPrototypeRelativeUrl('order'), '/?prototype=1');
-  assert.equal(buildPrototypeRelativeUrl('kitchen'), '/?prototype=1&portal=kitchen');
-  assert.equal(buildPrototypeRelativeUrl('admin'), '/?prototype=1&portal=admin');
-  assert.equal(buildPrototypeRelativeUrl('gateway'), '/?prototype=1&portal=gateway');
+  assert.equal(buildPortalRelativeUrl('order'), '/');
+  assert.equal(buildPortalRelativeUrl('kitchen'), '/?portal=kitchen');
+  assert.equal(buildPortalRelativeUrl('admin'), '/?portal=admin');
+  assert.equal(buildPortalRelativeUrl('gateway'), '/?portal=gateway');
   assert.equal(
-    buildPrototypeHubUrl('https://ais-dev-example.run.app/', 'kitchen'),
-    'https://ais-dev-example.run.app/?prototype=1&portal=kitchen'
+    buildPortalShareUrl('https://ais-pre-example.run.app/', 'gateway'),
+    'https://ais-pre-example.run.app/?portal=gateway'
   );
 });
 

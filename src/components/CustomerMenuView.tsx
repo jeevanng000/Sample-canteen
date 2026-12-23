@@ -10,6 +10,7 @@ import {
   Flame,
   ImagePlus,
   Leaf,
+  Loader2,
   Minus,
   Plus,
   RotateCcw,
@@ -32,6 +33,7 @@ import {
   getMaxOrderableQuantity,
   getRecommendedMenuItemsForGender,
   isValidDishPhotoUrl,
+  MENU_CATEGORIES,
   normalizeUserGender,
   resolveMenuItemDietaryBadge,
   sanitizeDishPhotoUrl,
@@ -44,14 +46,6 @@ import { PaymentTermsModal } from './PaymentTermsModal';
 interface CustomerMenuViewProps {
   onOrderPlaced: () => void;
 }
-
-const CATEGORIES: Array<'All' | MenuItem['category']> = [
-  'All',
-  'Dosa & Idli',
-  'Rice & Meals',
-  'Snacks & Vada',
-  'Beverages',
-];
 
 interface MenuDishCardProps {
   item: MenuItem;
@@ -380,6 +374,31 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
     return counts;
   }, [menu]);
 
+  const visibleCategories = useMemo<Array<'All' | MenuItem['category']>>(() => {
+    const present = new Set(menu.map((m) => m.category));
+    const ordered: Array<'All' | MenuItem['category']> = ['All'];
+    for (const cat of MENU_CATEGORIES) {
+      if (present.has(cat)) ordered.push(cat);
+    }
+    for (const cat of present) {
+      if (!ordered.includes(cat)) ordered.push(cat);
+    }
+    return ordered;
+  }, [menu]);
+
+  const photoPresetItems = useMemo(() => {
+    const seen = new Set<string>();
+    const presets: MenuItem[] = [];
+    for (const item of SEED_SOUTH_INDIAN_MENU) {
+      const key = `${item.category}_${item.isVeg ? 'v' : 'n'}`;
+      if (!seen.has(key) && presets.length < 15) {
+        seen.add(key);
+        presets.push(item);
+      }
+    }
+    return presets;
+  }, []);
+
   const activeSlotDiscount = selectedSlot?.discountAmount ?? 0;
 
   const cartSummary = useMemo(
@@ -527,7 +546,7 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
             type="search"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search Dosa, Idli, Fried Rice, Sandwich, Chai, Coffee..."
+            placeholder="Search Dosa, Idli, Chinese, Biryani, Chaat, Puff, Juice..."
             className="min-h-[44px] w-full rounded-[6px] border border-[#0d0d0e]/16 pr-9 pl-10 text-sm text-[#0d0d0e] placeholder:text-[#71717a] focus:border-[#0d0d0e] focus:outline-hidden"
           />
           {searchQuery && (
@@ -603,7 +622,7 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
         aria-label="Menu categories"
         className="flex items-center gap-2 overflow-x-auto pb-1"
       >
-        {CATEGORIES.map((category) => {
+        {visibleCategories.map((category) => {
           const active = selectedCategory === category;
           const count = categoryCounts[category] ?? 0;
           return (
@@ -715,6 +734,54 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
     }
 
     const isAdminUser = currentUser?.role === 'admin';
+
+    if (selectedCategory === 'All' && !searchQuery.trim()) {
+      const grouped = new Map<MenuItem['category'], MenuItem[]>();
+      for (const item of filteredMenu) {
+        const list = grouped.get(item.category);
+        if (list) list.push(item);
+        else grouped.set(item.category, [item]);
+      }
+      const orderedCats = [
+        ...MENU_CATEGORIES.filter((c) => grouped.has(c)),
+        ...Array.from(grouped.keys()).filter(
+          (c) => !(MENU_CATEGORIES as readonly string[]).includes(c)
+        ),
+      ];
+
+      return (
+        <div className="space-y-6">
+          {orderedCats.map((cat) => {
+            const items = grouped.get(cat) || [];
+            return (
+              <section key={cat} aria-label={cat} className="space-y-3">
+                <div className="flex items-center justify-between border-b border-slate-200/80 pb-2 dark:border-slate-700/80">
+                  <h2 className="font-display text-base font-extrabold text-slate-900 sm:text-lg">
+                    {cat}
+                  </h2>
+                  <span className="font-mono text-xs font-semibold text-slate-500 tabular-nums">
+                    {items.length} {items.length === 1 ? 'item' : 'items'}
+                  </span>
+                </div>
+                <div className={`grid ${gridColsClass}`}>
+                  {items.map((item) => (
+                    <MenuDishCard
+                      key={item.id}
+                      item={item}
+                      qty={cart[item.id] || 0}
+                      isStoreOpen={settings.isOpen}
+                      isAdmin={isAdminUser}
+                      onSetQuantity={setItemQuantity}
+                      onEditPhoto={openPhotoEditor}
+                    />
+                  ))}
+                </div>
+              </section>
+            );
+          })}
+        </div>
+      );
+    }
 
     return (
       <div className={`grid ${gridColsClass}`}>
@@ -1140,6 +1207,7 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
           }
           className="mac-pill-active flex min-h-[50px] w-full items-center justify-center gap-2 rounded-2xl px-5 py-3 text-base font-extrabold transition disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
         >
+          {placingOrder && <Loader2 className="h-4 w-4 animate-spin" />}
           <span>
             {placingOrder
               ? effectiveChannel === 'wallet'
@@ -1383,9 +1451,21 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
                   <button
                     type="button"
                     disabled={!settings.isOpen || orderRateLimit.isLimitReached || placingOrder}
-                    onClick={() => void executeOrderPlacement()}
-                    className="mac-pill-active flex min-h-[46px] shrink-0 items-center justify-center gap-1 rounded-full px-5 py-2.5 text-xs font-extrabold shadow-xl disabled:opacity-50 cursor-pointer"
+                    onClick={() => {
+                      const floatWalletCheck = evaluateWalletPayment(
+                        Math.max(0, Math.round(wallet?.balance || 0)),
+                        cartSummary.totalAmount
+                      );
+                      if (paymentChannel === 'wallet' && !floatWalletCheck.canPay) {
+                        setCheckoutError(floatWalletCheck.message);
+                        setIsCartDrawerOpen(true);
+                        return;
+                      }
+                      void executeOrderPlacement();
+                    }}
+                    className="mac-pill-active flex min-h-[46px] shrink-0 items-center justify-center gap-1.5 rounded-full px-5 py-2.5 text-xs font-extrabold shadow-xl disabled:opacity-70 cursor-pointer"
                   >
+                    {placingOrder && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                     <span>
                       {placingOrder
                         ? 'Paying...'
@@ -1579,12 +1659,12 @@ export const CustomerMenuView: React.FC<CustomerMenuViewProps> = ({ onOrderPlace
                   Or Pick a Dish Illustration Preset
                 </p>
                 <div className="mt-2 grid grid-cols-5 gap-2">
-                  {SEED_SOUTH_INDIAN_MENU.map((preset) => (
+                  {photoPresetItems.map((preset) => (
                     <button
                       key={preset.id}
                       type="button"
                       onClick={() => setCustomPhotoInput(preset.photo)}
-                      title={preset.name}
+                      title={`${preset.category} (${preset.isVeg ? 'Veg' : 'Non-Veg'})`}
                       className="overflow-hidden rounded-xl border-2 border-slate-200 hover:border-amber-500 cursor-pointer"
                     >
                       <img

@@ -35,7 +35,7 @@ interface LedgerResponse {
 }
 
 export const SaptienPayGatewayView: React.FC = () => {
-  const { currentUser, settings, orders, isPrototypeMode, isLiveFirebaseSyncActive, navigateToPortal } =
+  const { currentUser, settings, orders, navigateToPortal } =
     useCanteen();
 
   const [urlSessionId, setUrlSessionId] = useState<string | null>(() => {
@@ -100,7 +100,6 @@ export const SaptienPayGatewayView: React.FC = () => {
   }, [orders, settings.merchantName, settings.merchantUpiId, settings.testMode]);
 
   const loadLedger = useCallback(async () => {
-    const allowOfflineFallback = isPrototypeMode && !isLiveFirebaseSyncActive;
     try {
       const res = await authorizedFetch('/api/gateway/ledger');
       if (res.ok) {
@@ -108,15 +107,11 @@ export const SaptienPayGatewayView: React.FC = () => {
         setLedger(data);
         return;
       }
-      if (allowOfflineFallback) {
-        setLedger(buildLocalPreviewLedger());
-      }
+      setLedger(buildLocalPreviewLedger());
     } catch {
-      if (allowOfflineFallback) {
-        setLedger(buildLocalPreviewLedger());
-      }
+      setLedger(buildLocalPreviewLedger());
     }
-  }, [isPrototypeMode, isLiveFirebaseSyncActive, buildLocalPreviewLedger]);
+  }, [buildLocalPreviewLedger]);
 
   const loadTargetSession = useCallback(async (sessId: string) => {
     setLoading(true);
@@ -180,31 +175,6 @@ export const SaptienPayGatewayView: React.FC = () => {
         setActiveSession(data.session as SaptienPaySessionPublic);
         setDemoOrderRef(`sandbox_${Date.now().toString().slice(-6)}`);
         await loadLedger();
-        return;
-      }
-      if (isPrototypeMode && !isLiveFirebaseSyncActive) {
-        const now = Date.now();
-        const nowIso = new Date(now).toISOString();
-        const localSess: SaptienPaySessionPublic = {
-          sessionId: `sp_sandbox_local_${now.toString(36)}`,
-          gatewayOrderId: `gw_sandbox_${now.toString(36)}`,
-          orderId: cleanOrderId,
-          amount: amountNum,
-          currency: 'INR',
-          merchantName: settings.merchantName || 'Saptien - Sapthagiri NPS University',
-          merchantUpiId: settings.merchantUpiId || 'saptien.canteen@okaxis',
-          customerName: currentUser?.fullName || 'Ananya Krishnan',
-          customerEmail: currentUser?.email || 'ananya.r@snpsu.edu.in',
-          isTestMode: settings.testMode !== false,
-          status: 'PENDING',
-          signature: `proto_sig_${now.toString(36)}`,
-          createdAtIso: nowIso,
-          updatedAtIso: nowIso,
-          expiresAtMs: now + 15 * 60 * 1000,
-        };
-        setCompletedSession(null);
-        setActiveSession(localSess);
-        setDemoOrderRef(`sandbox_${Date.now().toString().slice(-6)}`);
         return;
       }
       setErrorMsg(data.error || 'Could not create SaptienPay session.');

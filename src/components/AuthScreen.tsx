@@ -24,8 +24,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
   const {
     activePortal,
     navigateToPortal,
-    isPrototypeMode,
-    enterPrototypeMode,
     firebaseProfile,
     loginWithEmail,
     signupWithEmail,
@@ -59,11 +57,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
 
   useEffect(() => {
     return () => {
-      if (!isPrototypeMode) {
-        setPreviewPalette(null);
-      }
+      setPreviewPalette(null);
     };
-  }, [setPreviewPalette, isPrototypeMode]);
+  }, [setPreviewPalette]);
 
   const handleSelectGender = (next: UserGender) => {
     setGender(next);
@@ -106,20 +102,32 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
             submitLabel: 'Enter Admin',
             accessLabel: 'Administrators Only',
           }
-        : {
-            indexTag: 'PORTAL 01 · CAMPUS DINING',
-            subtitle: 'Sapthagiri NPS University Canteen',
-            headline: 'Order ahead. Skip the queue.',
-            subtext:
-              'Open to students, faculty, parents, and campus visitors. Reserve your pickup slot, pay cleanly, and collect by token.',
-            formTitle: mode === 'login' ? 'Sign In' : 'Create Account',
-            formSubtext:
-              mode === 'login'
-                ? 'Use any valid email address (student, faculty, Gmail, or visitor).'
-                : 'All new accounts start with standard ordering access.',
-            submitLabel: mode === 'login' ? 'Continue to Menu' : 'Create Account',
-            accessLabel: 'Students, Faculty & Visitors',
-          };
+        : activePortal === 'gateway'
+          ? {
+              indexTag: 'PORTAL 04 · SAPTIENPAY GATEWAY',
+              subtitle: 'SaptienPay · Payment Console',
+              headline: 'Direct UPI sessions, receipts & ledger.',
+              subtext:
+                'Strictly restricted to Canteen Administrators. Inspect payment sessions, verify UTRs, and reconcile transactions.',
+              formTitle: 'Gateway Admin Sign In',
+              formSubtext: 'Enter your administrator email to open the SaptienPay Gateway console.',
+              submitLabel: 'Enter SaptienPay',
+              accessLabel: 'Administrators Only',
+            }
+          : {
+              indexTag: 'PORTAL 01 · CAMPUS DINING',
+              subtitle: 'Sapthagiri NPS University Canteen',
+              headline: 'Order ahead. Skip the queue.',
+              subtext:
+                'Open to students, faculty, parents, and campus visitors. Reserve your pickup slot, pay cleanly, and collect by token.',
+              formTitle: mode === 'login' ? 'Sign In' : 'Create Account',
+              formSubtext:
+                mode === 'login'
+                  ? 'Use any valid email address (student, faculty, Gmail, or visitor).'
+                  : 'All new accounts start with standard ordering access.',
+              submitLabel: mode === 'login' ? 'Continue to Menu' : 'Create Account',
+              accessLabel: 'Students, Faculty & Visitors',
+            };
 
   const themeOptions: {
     id: ThemePreference;
@@ -538,21 +546,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
               <p className="mt-6 text-center font-mono text-[10px] uppercase tracking-[0.12em] text-[#71717a] dark:text-[#8e8e98]">
                 Role-verified access · SNPSU Canteen
               </p>
-
-              {typeof window !== 'undefined' &&
-                !isStudentOnlyMode(window.location.search, window.location.hash) &&
-                !isPrototypeMode && (
-                  <div className="mt-3 text-center">
-                    <button
-                      type="button"
-                      data-testid="open-all-in-one-prototype-btn"
-                      onClick={() => enterPrototypeMode('order')}
-                      className="inline-flex min-h-[38px] items-center justify-center rounded-[6px] border border-[#0d0d0e]/15 bg-[#f8f8f9] px-3.5 py-2 font-mono text-[11px] font-semibold text-[#0d0d0e] hover:bg-[#ececef] dark:border-white/15 dark:bg-[#18181b] dark:text-[#f4f4f5] dark:hover:bg-[#27272a] cursor-pointer"
-                    >
-                      All-in-One Prototype Mode →
-                    </button>
-                  </div>
-                )}
             </div>
           </section>
         </div>

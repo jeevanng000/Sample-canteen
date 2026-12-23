@@ -312,11 +312,30 @@ const GOOGLE_SECURETOKEN_CERTS_URL =
 let cachedCerts: { certs: Record<string, string>; expiresAtMs: number } | null = null;
 const cachedUserRoles = new Map<string, { role: UserRole; expiresAtMs: number }>();
 
+const UPSTREAM_FETCH_TIMEOUT_MS = 8_000;
+
+async function fetchWithTimeout(
+  url: string,
+  init?: RequestInit,
+  timeoutMs: number = UPSTREAM_FETCH_TIMEOUT_MS
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      ...init,
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function getGoogleSecureTokenCerts(): Promise<Record<string, string>> {
   if (cachedCerts && Date.now() < cachedCerts.expiresAtMs) {
     return cachedCerts.certs;
   }
-  const resp = await fetch(GOOGLE_SECURETOKEN_CERTS_URL);
+  const resp = await fetchWithTimeout(GOOGLE_SECURETOKEN_CERTS_URL);
   if (!resp.ok) {
     throw new Error(`Unable to fetch Firebase public certificates (HTTP ${resp.status})`);
   }
@@ -378,7 +397,7 @@ async function fetchFirestoreDocAsCaller(
     const docUrl =
       `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}` +
       `/databases/${encodeURIComponent(firestoreDatabaseId)}/documents/${cleanSegments}`;
-    const resp = await fetch(docUrl, {
+    const resp = await fetchWithTimeout(docUrl, {
       headers: { Authorization: `Bearer ${rawIdToken}` },
     });
     if (!resp.ok) {
@@ -427,7 +446,7 @@ async function fetchFirestoreCollectionAsCaller(
     const colUrl =
       `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}` +
       `/databases/${encodeURIComponent(firestoreDatabaseId)}/documents/${cleanSegments}?pageSize=100`;
-    const resp = await fetch(colUrl, {
+    const resp = await fetchWithTimeout(colUrl, {
       headers: { Authorization: `Bearer ${rawIdToken}` },
     });
     if (!resp.ok) return [];
@@ -865,12 +884,15 @@ async function computeServerOrderQuote(params: {
   let subtotal = 0;
   let maxPrepTimeMinutes = 1;
 
-  for (const line of normalizedLines) {
-    const menuDoc = await fetchFirestoreDocAsCaller(
-      `menu/${line.itemId}`,
-      caller.rawIdToken || null,
-      options
-    );
+  const menuDocs = await Promise.all(
+    normalizedLines.map((line) =>
+      fetchFirestoreDocAsCaller(`menu/${line.itemId}`, caller.rawIdToken || null, options)
+    )
+  );
+
+  for (let i = 0; i < normalizedLines.length; i++) {
+    const line = normalizedLines[i];
+    const menuDoc = menuDocs[i];
     if (!menuDoc) {
       throw new HttpRequestError(404, `Menu item "${line.itemId}" was not found.`);
     }
@@ -2662,7 +2684,13 @@ export async function handleCanteenApiRequest(
       }
 
       const rawUtr = String(body.upiUtr || '').trim();
-      const requireUtr = isLiveMode;
+      const liveSettingsForAuth = isLiveMode
+        ? await resolveServerCanteenSettings(caller, options)
+        : null;
+      // Respect Admin's saved settings.requireUtrOnLiveUpi (never trust client body.requireUtr).
+      // Fail safe to requiring UTR when live settings cannot be verified.
+      const requireUtr =
+        isLiveMode && (liveSettingsForAuth ? liveSettingsForAuth.requireUtrOnLiveUpi !== false : true);
       let validatedUtr: string | undefined;
 
       if (rawUtr || (requireUtr && simulateOutcome === 'success')) {
@@ -2696,12 +2724,16 @@ export async function handleCanteenApiRequest(
         }
         instrumentLabel = validatedUtr
           ? `UPI · ${check.normalized} (UTR ${validatedUtr})`
-          : `UPI · ${check.normalized}`;
+          : isLiveMode
+            ? `UPI · ${check.normalized} (Pending Kitchen Check)`
+            : `UPI · ${check.normalized}`;
       } else if (allowedMethod === 'upi_qr') {
         const vpaLabel = session.merchantUpiId || 'Sandbox Simulation';
         instrumentLabel = validatedUtr
           ? `UPI QR -> ${vpaLabel} (UTR ${validatedUtr})`
-          : `UPI QR -> ${vpaLabel}`;
+          : isLiveMode
+            ? `UPI QR -> ${vpaLabel} (Pending Kitchen Check)`
+            : `UPI QR -> ${vpaLabel}`;
       } else if (allowedMethod === 'card') {
         const cardCheck = validateCardDetails({
           cardNumber: String(body.cardNumber || ''),
