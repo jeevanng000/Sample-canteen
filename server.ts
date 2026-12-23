@@ -22,7 +22,8 @@ const __dirname = path.dirname(__filename);
 
 const app = express();
 app.disable('x-powered-by');
-app.set('trust proxy', 1);
+const trustProxy = (process.env.TRUST_PROXY || '').trim().toLowerCase();
+app.set('trust proxy', trustProxy === 'true' || trustProxy === '1' ? 1 : false);
 const PORT = Number(process.env.PORT) || 3000;
 
 app.use(async (req: Request, res: Response, next: NextFunction) => {

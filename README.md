@@ -63,7 +63,7 @@ Every order and wallet ledger entry lives in **Cloud Firestore**, so what happen
 ```bash
 git clone https://github.com/jeevanng000/Sample-canteen.git
 cd Sample-canteen
-npm install --legacy-peer-deps   # needed because TypeScript 7 peer ranges trail Vite/plugin metadata
+npm ci --legacy-peer-deps        # reproducible install; legacy peer mode handles TypeScript 7 peer ranges
 cp .env.example .env             # add your own secrets — never commit .env
 npm run dev                      # starts Vite + API on http://localhost:3000
 
