@@ -100,8 +100,30 @@ function sha256Hex(content: string): string {
 
 function sanitizeSnapshot(raw: unknown): DurableServerSnapshot {
   const base = createEmptySnapshot();
-  if (!raw || typeof raw !== 'object') return base;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('Durable server state snapshot must be an object.');
+  }
   const obj = raw as Partial<DurableServerSnapshot>;
+  if (obj.version !== 2) {
+    throw new Error('Unsupported durable server state snapshot version.');
+  }
+  const requiredMaps = [
+    'saptienPaySessions',
+    'saptienPaySessionOwners',
+    'liveUpiUtrToOrderId',
+    'paymentLedger',
+    'paymentOrderOwners',
+    'wallets',
+    'walletTxns',
+    'walletRefundByOrderId',
+    'rateLimitBuckets',
+  ] as const;
+  for (const key of requiredMaps) {
+    const value = obj[key];
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      throw new Error(`Durable server state snapshot is missing a valid ${key} map.`);
+    }
+  }
   if (obj.saptienPaySessions && typeof obj.saptienPaySessions === 'object') {
     base.saptienPaySessions = { ...obj.saptienPaySessions };
   }
@@ -277,35 +299,54 @@ export class DurableServerStore {
         if (!resp.ok) {
           throw new Error(`Redis REST read failed (HTTP ${resp.status}). Refusing local fallback to prevent split-brain.`);
         }
-        const payload = (await resp.json().catch(() => ({}))) as { result?: string | null };
+        const payload = (await resp.json().catch(() => {
+          throw new Error('Redis REST read returned invalid JSON.');
+        })) as { result?: string | null };
+        if (
+          !payload ||
+          typeof payload !== 'object' ||
+          (payload.result !== null && typeof payload.result !== 'string')
+        ) {
+          throw new Error('Redis REST read returned an invalid state payload.');
+        }
         if (payload.result) {
-          this.hydrateFromSnapshot(sanitizeSnapshot(JSON.parse(payload.result)));
+          try {
+            this.hydrateFromSnapshot(sanitizeSnapshot(JSON.parse(payload.result)));
+          } catch (err) {
+            throw new Error('Redis REST returned an invalid durable state snapshot.', { cause: err });
+          }
         }
         return;
       }
 
       const filePath = getStateFilePath();
+      let raw: string;
       try {
-        if (!fs.existsSync(filePath)) {
+        raw = fs.readFileSync(filePath, 'utf8');
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
           this.loadedFromDisk = true;
           this.lastDiskMeta = '';
           this.lastDiskHash = '';
           return;
         }
-        const stat = fs.statSync(filePath);
-        const meta = `${stat.mtimeMs}:${stat.size}:${stat.ino}`;
-        // Read & compare SHA-256 hash when loaded so same-millisecond updates
-        // from another process are never silently skipped.
-        const raw = fs.readFileSync(filePath, 'utf8');
-        const hash = sha256Hex(raw);
-        if (!this.loadedFromDisk || meta !== this.lastDiskMeta || hash !== this.lastDiskHash) {
+        throw new Error('Could not read durable server state file.', { cause: err });
+      }
+
+      const stat = fs.statSync(filePath);
+      const meta = `${stat.mtimeMs}:${stat.size}:${stat.ino}`;
+      // Read & compare SHA-256 hash when loaded so same-millisecond updates
+      // from another process are never silently skipped.
+      const hash = sha256Hex(raw);
+      if (!this.loadedFromDisk || meta !== this.lastDiskMeta || hash !== this.lastDiskHash) {
+        try {
           const parsed = JSON.parse(raw);
           this.hydrateFromSnapshot(sanitizeSnapshot(parsed));
-          this.lastDiskMeta = meta;
-          this.lastDiskHash = hash;
-          this.loadedFromDisk = true;
+        } catch (err) {
+          throw new Error('Durable server state file contains an invalid snapshot.', { cause: err });
         }
-      } catch {
+        this.lastDiskMeta = meta;
+        this.lastDiskHash = hash;
         this.loadedFromDisk = true;
       }
     });
@@ -379,7 +420,7 @@ export class DurableServerStore {
         } catch {
           // ignore temp cleanup failure
         }
-        console.warn('Could not persist durable server state file:', err);
+        throw err;
       }
     });
   }

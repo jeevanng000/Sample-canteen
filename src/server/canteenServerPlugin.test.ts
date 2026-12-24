@@ -1360,6 +1360,21 @@ describe('Saptien server API security, authoritative pricing & durable state', (
     assert.equal(allowedB.status, 201);
   });
 
+  it('ignores forwarded IP headers unless TRUST_PROXY is explicitly enabled', async () => {
+    delete process.env.TRUST_PROXY;
+    for (let i = 0; i < 46; i++) {
+      const response = await invokeApi({
+        method: 'POST',
+        url: '/api/gateway/sessions',
+        remoteAddress: '10.0.0.1',
+        headers: { 'x-forwarded-for': `203.0.113.${i + 1}` },
+        canteenSettings: TEST_SETTINGS,
+        body: { orderId: `demo_untrusted_xff_${i}`, amount: 30 },
+      });
+      assert.equal(response.status, i === 45 ? 429 : 201);
+    }
+  });
+
   it('disables synthetic reconciliation hooks in production and clarifies live-UPI refunds go to Saptien Wallet', async () => {
     const liveUpiRefund = await invokeApi({
       method: 'POST',
@@ -1467,6 +1482,30 @@ describe('Saptien server API security, authoritative pricing & durable state', (
     } finally {
       if (fs.existsSync(tmpFile)) {
         fs.unlinkSync(tmpFile);
+      }
+    }
+  });
+
+  it('fails closed on corrupt or unwritable durable state files', async () => {
+    const invalidFile = path.resolve(process.cwd(), `.tmp-saptien-invalid-${process.pid}.json`);
+    try {
+      process.env.SAPTIEN_STORE_BACKEND = 'file';
+      process.env.SAPTIEN_STATE_FILE = invalidFile;
+      fs.writeFileSync(invalidFile, '{invalid json', 'utf8');
+
+      const corruptStore = new DurableServerStore();
+      await assert.rejects(() => corruptStore.syncIn(), /invalid/i);
+      fs.writeFileSync(invalidFile, '{"version":2}', 'utf8');
+      await assert.rejects(() => corruptStore.syncIn(), /invalid snapshot/i);
+
+      fs.unlinkSync(invalidFile);
+      fs.mkdirSync(invalidFile);
+      const unwritableStore = new DurableServerStore();
+      await assert.rejects(() => unwritableStore.persist());
+    } finally {
+      if (fs.existsSync(invalidFile)) {
+        if (fs.statSync(invalidFile).isDirectory()) fs.rmdirSync(invalidFile);
+        else fs.unlinkSync(invalidFile);
       }
     }
   });
