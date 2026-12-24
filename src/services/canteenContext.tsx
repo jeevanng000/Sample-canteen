@@ -1037,6 +1037,7 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const activeFirestoreUnsubsRef = useRef<Array<() => void>>([]);
   const activeListenersUidRef = useRef<string | null>(null);
   const authChangeSeqRef = useRef<number>(0);
+  const googleSignInInFlightRef = useRef<boolean>(false);
 
   const teardownFirestoreListeners = () => {
     const unsubs = activeFirestoreUnsubsRef.current;
@@ -2062,6 +2063,10 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const loginWithGoogle = async () => {
+    // Synchronous ref lock prevents double-taps from triggering concurrent
+    // signInWithPopup() calls (which crash Firebase Auth 13.1.0's PopupOperation).
+    if (googleSignInInFlightRef.current) return;
+    googleSignInInFlightRef.current = true;
     setAuthError(null);
     setAuthLoading(true);
     try {
@@ -2082,13 +2087,37 @@ export const CanteenProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
       setFirebaseProfile(profile);
     } catch (err: unknown) {
-      console.error('Google sign-in failed:', err);
       const code = firebaseErrCode(err);
-      setAuthError(
-        code ? describeFirebaseAuthError(code) : 'Google sign-in could not complete. Please try again.'
-      );
+      const rawMessage = err instanceof Error ? err.message : '';
+      const isCancelledPopup =
+        code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request';
+      const isPendingPromiseAssertion = rawMessage.includes('Pending promise was never set');
+
+      if (!isCancelledPopup && !isPendingPromiseAssertion) {
+        console.error('Google sign-in failed:', err);
+      }
+
+      if (isPendingPromiseAssertion) {
+        setAuthError(
+          'Google sign-in popup was interrupted — please tap Continue with Google once more.'
+        );
+      } else {
+        setAuthError(
+          code
+            ? describeFirebaseAuthError(code)
+            : describeFirebaseAuthError(rawMessage || 'Google sign-in could not complete. Please try again.')
+        );
+      }
     } finally {
       setAuthLoading(false);
+      // Brief cooldown prevents bounce-taps while Chrome finishes closing the popup.
+      if (typeof window !== 'undefined') {
+        window.setTimeout(() => {
+          googleSignInInFlightRef.current = false;
+        }, 250);
+      } else {
+        googleSignInInFlightRef.current = false;
+      }
     }
   };
 

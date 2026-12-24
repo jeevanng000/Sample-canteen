@@ -533,12 +533,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenGuide }) => {
                   type="button"
                   onClick={loginWithGoogle}
                   disabled={authLoading}
-                  className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-[6px] border border-[#0d0d0e]/18 bg-white px-4 py-2.5 text-xs font-semibold text-[#0d0d0e] hover:bg-[#f4f4f5] dark:border-white/18 dark:bg-[#141417] dark:text-[#f4f4f5] dark:hover:bg-[#1f1f23] cursor-pointer"
+                  className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-[6px] border border-[#0d0d0e]/18 bg-white px-4 py-2.5 text-xs font-semibold text-[#0d0d0e] hover:bg-[#f4f4f5] disabled:cursor-not-allowed disabled:opacity-50 dark:border-white/18 dark:bg-[#141417] dark:text-[#f4f4f5] dark:hover:bg-[#1f1f23] cursor-pointer"
                 >
                   <span>
-                    {activePortal === 'order'
-                      ? 'Continue with Google'
-                      : 'Continue with Google (Authorized Staff)'}
+                    {authLoading
+                      ? 'Opening Google sign-in...'
+                      : activePortal === 'order'
+                        ? 'Continue with Google'
+                        : 'Continue with Google (Authorized Staff)'}
                   </span>
                 </button>
               </div>

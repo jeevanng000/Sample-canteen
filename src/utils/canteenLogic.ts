@@ -359,8 +359,14 @@ export function describeFirebaseAuthError(error: unknown): string {
     case 'auth/requires-recent-login':
       return 'For security, please sign in again to continue.';
     case '':
+      if (rawMessage.includes('Pending promise was never set')) {
+        return 'Google sign-in popup was interrupted — please tap Continue with Google once more.';
+      }
       return rawMessage.trim() || 'Something went wrong signing in. Please try again.';
     default:
+      if (rawMessage.includes('Pending promise was never set')) {
+        return 'Google sign-in popup was interrupted — please tap Continue with Google once more.';
+      }
       return rawMessage.trim() || `Sign-in failed (${normalized}). Please try again.`;
   }
 }
