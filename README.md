@@ -71,6 +71,32 @@ npm run dev                      # starts Vite + API on http://localhost:3000
 npm run build && npm start
 ```
 
+### Optional MCP Client
+
+The REST API is also available to MCP clients through a read-only stdio bridge.
+Start the app with `npm run dev`, then configure your MCP client to launch the
+repository's `tsx` executable directly. The bridge exposes only
+`get_canteen_api_health` and `validate_customer_email`; it does not expose order,
+payment, wallet, or staff write operations. Do not start it through `npm run` in
+an MCP client because npm writes a banner to stdout.
+
+Set `SAPTIEN_API_BASE_URL` if the API is not at `http://127.0.0.1:3000`. For
+example, a Claude Desktop server entry can use:
+
+```json
+{
+  "mcpServers": {
+    "saptien-canteen": {
+      "command": "/absolute/path/to/Sample-canteen/node_modules/.bin/tsx",
+      "args": ["/absolute/path/to/Sample-canteen/src/mcp/server.ts"],
+      "env": {
+        "SAPTIEN_API_BASE_URL": "http://127.0.0.1:3000"
+      }
+    }
+  }
+}
+```
+
 ### Connecting Your Firebase Project
 
 1. In **Firebase Console → Authentication → Sign-in method**, turn on **Email/Password** (and **Google** if desired).

@@ -9,10 +9,11 @@
     "start": "node dist/server.js",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
+    "mcp": "tsx src/mcp/server.ts",
     "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit",
     "lint:rules": "eslint firestore.rules",
-    "test": "tsx --test src/utils/canteenLogic.test.ts src/utils/saptienPayLogic.test.ts src/server/canteenServerPlugin.test.ts firestore.rules.test.ts",
+    "test": "tsx --test src/utils/canteenLogic.test.ts src/utils/saptienPayLogic.test.ts src/server/canteenServerPlugin.test.ts src/mcp/server.test.ts firestore.rules.test.ts",
     "verify": "npm run typecheck && npm run test && npm run lint:rules"
   },
   "dependencies": {
